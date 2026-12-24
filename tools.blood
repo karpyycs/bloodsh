@@ -1,0 +1,799 @@
+/// The commands `quick.blood` can run: small ones in this process, larger ones as a program started
+/// directly. Each handles the options agents use and fails with `Skip` on any other.
+namespace bloodsh
+
+/// Where a step's input comes from.
+pub enum Feed { None, Pipe, File }
+
+/// Read-only programs from Git's `usr\bin` that can run as they are.
+const PROGRAMS: [str; 32] = ["ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const OWN: [str; 13] = ["echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
+
+pub fn known(name: str) -> bool {
+    for p in PROGRAMS { if p == name { return true } }
+    for p in OWN { if p == name { return true } }
+    false
+}
+
+pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    // What a tool here can't do, the real program may.
+    let mine: Option<Out> = match args[0] {
+        "echo" => .Some(echo(args)?),
+        "true" | ":" => .Some(Out { data: std.bytes.Bytes.new(), code: 0 }),
+        "false" => .Some(Out { data: std.bytes.Bytes.new(), code: 1 }),
+        "basename" => basename(args),
+        "cat" => cat(ctx, args, input)?,
+        "head" => head(ctx, args, input)?,
+        "tail" => tail(ctx, args, input)?,
+        "wc" => wc(ctx, args, input, feed)?,
+        "sort" => sort(ctx, args, input)?,
+        "uniq" => uniq(ctx, args, input)?,
+        "cut" => cut(ctx, args, input)?,
+        "tr" => tr(args, input),
+        "sed" => if sed_range(ctx, args, input)? is .Some(o) { .Some(o) } else { sed_change(ctx, args, input)? },
+        "awk" | "gawk" => if awk_same(ctx, args, input, sorted)? { .Some(program(ctx, ctx.sh.awk, args, input, feed, quiet, tag)?) } else { .None },
+        "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
+        "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
+        "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
+        "find" => .Some(find(ctx, args, input, quiet, tag)?),
+        "xargs" => .Some(xargs(ctx, args, input, quiet, tag)?),
+        _ => .None,
+    }
+    if move mine is .Some(o) { return o }
+    if !harmless(args) { fail Skip {} }
+    program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
+}
+
+/// Whether these arguments leave the program with nothing but reading to do.
+pub fn harmless(args: Vec<str>) -> bool {
+    match args[0] {
+        "sort" => {
+            for a in args[1..] { if a.starts_with("-") && (a.contains("o") || a.contains("T") || a.starts_with("--")) { return false } }
+            true
+        },
+        "uniq" => plain_args(args).len() < 2,
+        "tail" => {
+            for a in args[1..] { if a.starts_with("-") && (a.contains("f") || a.contains("F") || a.starts_with("--")) { return false } }
+            true
+        },
+        "awk" | "gawk" => awk_reads(args),
+        "sed" => sed_reads(args),
+        "find" => {
+            for a in args { for w in ["-exec", "-execdir", "-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from"] { if a == w { return false } } }
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn plain_args(args: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in args[1..] { if !a.starts_with("-") || a == "-" { out.push(a.clone()) } }
+    out
+}
+
+/// No `system`, no `getline`, no program file or extension, and no `>` or `|` inside a print.
+pub fn awk_reads(args: Vec<str>) -> bool {
+    for a in args[1..] {
+        if a.starts_with("-") && !a.starts_with("-F") && !a.starts_with("-v") { return false }
+        for w in ["system", "getline", "@load", "@include", "@/", "ENVIRON", "PROCINFO", "fflush", "close"] { if a.contains(w) { return false } }
+        let b = std.bytes.of_str(a)
+        let from: u64 = 0
+        loop {
+            let p = std.bytes.find(b, from, b.len(), std.bytes.of_str("print"))
+            if p >= b.len() { break }
+            let i = p
+            let text = false
+            while i < b.len() {
+                let c = b[i]
+                if text {
+                    if c == '\\' { i += 1 } else if c == '"' { text = false }
+                } else if c == '"' { text = true } else if c == ';' || c == '}' || c == '\n' { break } else if c == '>' || c == '|' { return false } else if c == '/' {
+                    // Division, or a pattern that could hold a quote: then nothing after may redirect.
+                    for d in b[i..] { if d == '>' || d == '|' { return false } }
+                }
+                i += 1
+            }
+            from = p + 5
+        }
+    }
+    true
+}
+
+/// Only `s` commands with plain flags, and line numbers with p, d or q. Never a file to write.
+pub fn sed_reads(args: Vec<str>) -> bool {
+    let i: u64 = 1
+    let given = false
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "-e" && i < args.len() {
+            if !script_reads(std.bytes.of_str(args[i])) { return false }
+            given = true
+            i += 1
+        } else if a == "-n" || a == "-E" || a == "-r" || a == "-nE" || a == "-nr" || a == "-En" || a == "-rn" { continue } else if a.starts_with("-") && a != "-" { return false } else if !given {
+            if !script_reads(std.bytes.of_str(a)) { return false }
+            given = true
+        }
+    }
+    given
+}
+
+priv fn script_reads(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == ' ' || c == ';' { i += 1; continue }
+        if c != 's' {
+            let from = i
+            while i < b.len() && ((b[i] >= '0' && b[i] <= '9') || b[i] == ',' || b[i] == '$') { i += 1 }
+            if i >= b.len() || !(b[i] == 'p' || b[i] == 'd' || b[i] == 'q') || (i == from && b[i] == 'q') { return false }
+            i += 1
+        } else {
+            if i + 1 >= b.len() { return false }
+            let d = b[i + 1]
+            let seen: u64 = 0
+            i += 2
+            while i < b.len() && seen < 2 {
+                // Whether a delimiter counts inside `[...]` is not worth guessing.
+                if b[i] == '[' && std.bytes.count_byte(b, d) != 3 { return false }
+                if b[i] == '\n' { return false }
+                if b[i] == '\\' { i += 1 } else if b[i] == d { seen += 1 }
+                i += 1
+            }
+            if seen < 2 { return false }
+            while i < b.len() && (b[i] == 'g' || b[i] == 'p' || b[i] == 'I' || (b[i] >= '0' && b[i] <= '9')) { i += 1 }
+        }
+        while i < b.len() && b[i] == ' ' { i += 1 }
+        if i < b.len() && b[i] != ';' { return false }
+    }
+    true
+}
+
+/// Whether Blood's awk prints exactly what Git's would: plain text, sane numbers, and nothing that
+/// shows the order of `for (k in a)`, unless `sort` comes next.
+priv fn awk_same(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, sorted: bool) -> bool needs { std.sys.Fs } fails { Skip } {
+    if ctx.sh.awk.len() == 0 || !awk_reads(args) { return false }
+    let script = ""
+    let i: u64 = 1
+    let files: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !ascii_text(std.bytes.of_str(a)) { return false }
+        if files == 0 && script.len() == 0 && a.starts_with("-") {
+            if a == "-F" || a == "-v" { i += 1 }
+            if i > args.len() || (a.starts_with("-v") && a.len() > 2) { return false }
+            continue
+        }
+        if script.len() == 0 { script = a.clone(); continue }
+        files += 1
+        if a.contains("=") { continue }
+        if a == "-" || !tame(read(ctx, a)?.view_of()) { return false }
+    }
+    if script.len() == 0 || (files == 0 && !tame(input.view_of())) { return false }
+    // A stray `\\/`, letters by number, other ways to split lines, huge numbers, and gawk's own extras.
+    for w in ["\\/", "%c", "RS", "RT", "**", "^=", "exp(", "rand", "FPAT", "FIELDWIDTHS", "IGNORECASE", "BINMODE", "LINT", "TEXTDOMAIN", "SYMTAB", "FUNCTAB", "asort", "gensub", "strftime", "systime", "mktime", "switch", "BEGINFILE", "ENDFILE", "nextfile", "printf %", "function", "func "] { if script.contains(w) { return false } }
+    let b = std.bytes.of_str(script)
+    for k in 1..b.len() { if b[k] == '^' && ((b[k - 1] >= '0' && b[k - 1] <= '9') || b[k - 1] == ' ' || b[k - 1] == ')' || letter(b[k - 1])) { return false } }
+    if !tame(b) { return false }
+    // Loops over an array may count, or print when the lines get sorted anyway.
+    let at: u64 = 0
+    loop {
+        let p = std.bytes.find(b, at, b.len(), std.bytes.of_str(" in "))
+        if p >= b.len() { break }
+        at = p + 4
+        let q = p
+        while q > 0 && (letter(b[q - 1]) || b[q - 1] == '_' || (b[q - 1] >= '0' && b[q - 1] <= '9')) { q -= 1 }
+        while q > 0 && b[q - 1] == ' ' { q -= 1 }
+        if q == 0 || b[q - 1] != '(' { continue }
+        q -= 1
+        while q > 0 && b[q - 1] == ' ' { q -= 1 }
+        if q < 3 || !std.bytes.eq(b[q - 3..q], std.bytes.of_str("for")) { continue }
+        let e = std.bytes.find_byte(b, p, b.len(), ')') + 1
+        while e < b.len() && (b[e] == ' ' || b[e] == '\n') { e += 1 }
+        let stop = e
+        while stop < b.len() && b[stop] != ';' && b[stop] != '}' && b[stop] != '\n' { stop += 1 }
+        let body = script[std.num.min(e, b.len())..stop]
+        let counts = body.ends_with("++") && word_like(body[..body.len() - 2])
+        if !(counts || (sorted && body.starts_with("print ") && !body.contains("++") && !body.contains("--") && !body.contains("="))) { return false }
+    }
+    if script.contains("for(") || script.contains("for (") { if script.contains("\tin") || script.contains("in\t") || script.contains("\nin ") || script.contains(" in\n") { return false } }
+    true
+}
+
+priv fn word_like(s: str) -> bool {
+    for c in std.bytes.of_str(s) { if !letter(c) && c != '_' { return false } }
+    s.len() > 0
+}
+
+/// ASCII without numbers so big that the two print them differently.
+priv fn tame(b: [u8]) -> bool {
+    if !ascii_text(b) || (b.len() > 0 && b[b.len() - 1] == '\r') { return false }
+    let run: u64 = 0
+    for i in 0..b.len() {
+        let c = b[i]
+        if c >= '0' && c <= '9' { run += 1; if run > 16 { return false }; continue }
+        if run > 0 && (c == 'e' || c == 'E') && i + 2 < b.len() {
+            // `1e30` standing alone, not part of an id.
+            let k = i + 1
+            if b[k] == '+' { k += 1 }
+            let digits: u64 = 0
+            while k < b.len() && b[k] >= '0' && b[k] <= '9' { k += 1; digits += 1 }
+            // Past three digits both print infinity.
+            if digits >= 2 && digits <= 3 && (k >= b.len() || !letter(b[k])) && !(i > run && letter(b[i - run - 1])) { return false }
+        }
+        run = 0
+    }
+    true
+}
+
+priv fn basename(args: Vec<str>) -> Option<Out> {
+    if args.len() < 2 || args.len() > 3 || args[1].starts_with("-") || args[1].len() == 0 || args[1].ends_with("/") { return .None }
+    let parts = args[1].split("/")
+    let s = parts[parts.len() - 1].clone()
+    if args.len() == 3 && s != args[2] && s.ends_with(args[2]) { s = s[..s.len() - args[2].len()].clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    out.push_byte('\n')
+    good(move out)
+}
+
+// Starting a program.
+
+/// A command line for Git's own programs. They fill in `*` and drop quotes from bare arguments, and
+/// read `\\\\` in quoted ones as one backslash, so every argument is quoted with that in mind.
+pub fn unix_args(args: [str]) -> str {
+    let s = ""
+    for a in args {
+        if s.len() > 0 { s.push(" ") }
+        s.push("\"")
+        s.push(a.replace("\\", "\\\\").replace("\"", "\\\""))
+        s.push("\"")
+    }
+    s
+}
+
+/// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
+pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    let c = std.sys.command(path)
+    let size: u64 = 0
+    for a in args[1..] { size += a.len() + 3; if !path.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
+    if path.starts_with(ctx.sh.unix) {
+        let line = unix_args(args[1..])
+        size = line.len()
+        c.raw_win_args = .Some(line)
+    }
+    if size > 30_000 { fail Skip {} }
+    c.cwd = ctx.cwd.clone()
+    c.env = .Some(ctx.sh.direct.clone())
+    let now = std.sys.Clock.now()
+    if now >= ctx.until { fail Skip { late: true } }
+    c.timeout_ns = ctx.until - now
+    if feed is .None {
+        let r = std.sys.run_bytes(c, 0) catch { std.sys.IoError { kind, .. } => fail Skip { late: kind is .TimedOut } }
+        if r.truncated || (r.stderr.len() > 0 && !quiet) { fail Skip {} }
+        return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status) }
+    }
+    // Output goes to a file so that writing the input can never wait on it.
+    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
+    defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
+    let code = fed(c, log, input) catch { std.sys.IoError { kind, .. } => fail Skip { late: kind is .TimedOut } }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    try {
+        std.sys.Fs.read_into("$log.out", mut out)?
+        std.sys.Fs.read_into("$log.err", mut err)?
+    } catch { _ => fail Skip {} }
+    if err.len() > 0 && !quiet { fail Skip {} }
+    Out { data: move out, code }
+}
+
+priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .File { path: "$log.out" },
+        stderr: .File { path: "$log.err" },
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    // `head` and the like may stop reading early.
+    child.write_all(input.view_of()) catch { _ => {} }
+    child.close_stdin()
+    exit_code(std.sys.IoChild.wait(move child)?)
+}
+
+priv fn git(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    if args.len() < 2 { fail Skip {} }
+    let reads = false
+    for w in ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "ls-tree", "cat-file"] { if args[1] == w { reads = true } }
+    if args[1] == "branch" && args.len() == 3 && (args[2] == "--show-current" || args[2] == "-a" || args[2] == "-v" || args[2] == "-vv") { reads = true }
+    if args[1] == "branch" && args.len() == 2 { reads = true }
+    if !reads { fail Skip {} }
+    for a in args { if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} } }
+    program(ctx, ctx.sh.git, args, input, feed, quiet, tag)?
+}
+
+priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    if ctx.sh.rg.len() == 0 || ctx.sh.own_rg { fail Skip {} }
+    // Bash rewrites arguments that look like its own paths.
+    for a in args { if a.starts_with("/") || a.contains(":/") || a.contains("=/") || a.starts_with("--pre") { fail Skip {} } }
+    program(ctx, ctx.sh.rg, args, input, feed, quiet, tag)?
+}
+
+// Text tools. Each answers `.None` for options it does not know.
+
+/// The input of a text tool: every file in turn, or what came down the pipe.
+priv fn sources(ctx: Ctx, files: Vec<str>, input: std.bytes.Bytes) -> std.bytes.Bytes needs { std.sys.Fs } fails { Skip } {
+    if files.len() == 0 { return input.clone() }
+    let all = std.bytes.Bytes.new()
+    for f in files { all.push_bytes(if f == "-" { input.clone() } else { read(ctx, f)? }.view_of()) }
+    all
+}
+
+priv fn good(move data: std.bytes.Bytes) -> Option<Out> { .Some(Out { data: move data, code: 0 }) }
+
+priv fn echo(args: Vec<str>) -> Out fails { Skip } {
+    let out = std.bytes.Bytes.new()
+    let from: u64 = 1
+    let line = true
+    if args.len() > 1 && args[1] == "-n" { from = 2; line = false }
+    if from < args.len() && args[from].starts_with("-") {
+        let only = args[from].len() > 1
+        for c in std.bytes.of_str(args[from])[1..] { if c != 'n' && c != 'e' && c != 'E' { only = false } }
+        if only { fail Skip {} }
+    }
+    for i in from..args.len() {
+        if i > from { out.push_byte(' ') }
+        out.push_str(args[i])
+    }
+    if line { out.push_byte('\n') }
+    Out { data: move out, code: 0 }
+}
+
+priv fn cat(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    for a in args[1..] { if a.starts_with("-") && a != "-" { return .None } }
+    good(sources(ctx, plain_args(args), input)?)
+}
+
+pub fn number(s: str) -> Option<u64> {
+    if s.len() == 0 || s.len() > 15 { return .None }
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) {
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// The options of head and tail.
+struct Ends { n: u64, bytes: bool, plus: bool, files: Vec<str> }
+
+priv fn ends(args: Vec<str>) -> Option<Ends> {
+    let e = Ends { n: 10, bytes: false, plus: false, files: [] }
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !a.starts_with("-") || a == "-" { e.files.push(a.clone()); continue }
+        let v = a[1..].clone()
+        if v.starts_with("n") || v.starts_with("c") {
+            e.bytes = v.starts_with("c")
+            v = v[1..].clone()
+            if v.len() == 0 {
+                if i >= args.len() { return .None }
+                v = args[i].clone()
+                i += 1
+            }
+            e.plus = v.starts_with("+")
+            if e.plus { v = v[1..].clone() }
+        }
+        let .Some(n) = number(v) else { return .None }
+        e.n = n
+    }
+    .Some(e)
+}
+
+/// The offset just after line `n`.
+priv fn after_lines(b: [u8], n: u64) -> u64 {
+    let i: u64 = 0
+    for _ in 0..n {
+        if i >= b.len() { return b.len() }
+        i = std.num.min(std.bytes.find_byte(b, i, b.len(), '\n') + 1, b.len())
+    }
+    i
+}
+
+/// Where the last `n` lines start.
+priv fn last_lines(b: [u8], n: u64) -> u64 {
+    if n == 0 { return b.len() }
+    let i = b.len()
+    if i > 0 && b[i - 1] == '\n' { i -= 1 }
+    let left = n
+    while i > 0 {
+        if b[i - 1] == '\n' {
+            left -= 1
+            if left == 0 { return i }
+        }
+        i -= 1
+    }
+    0
+}
+
+priv fn each_end(ctx: Ctx, e: Ends, input: std.bytes.Bytes, tail: bool) -> Out needs { std.sys.Fs } fails { Skip } {
+    let out = std.bytes.Bytes.new()
+    let files: Vec<str> = if e.files.len() == 0 { ["-"] } else { e.files.clone() }
+    for i in 0..files.len() {
+        let data = if files[i] == "-" { input.clone() } else { read(ctx, files[i])? }
+        let b = data.view_of()
+        if files.len() > 1 {
+            if i > 0 { out.push_byte('\n') }
+            out.push_str("==> ${if files[i] == "-" { "standard input" } else { files[i].clone() }} <==\n")
+        }
+        let cut = if tail && e.plus {
+            let skip = if e.n > 0 { e.n - 1 } else { 0 }
+            if e.bytes { std.num.min(skip, b.len()) } else { after_lines(b, skip) }
+        } else if tail {
+            if e.bytes { b.len() - std.num.min(e.n, b.len()) } else { last_lines(b, e.n) }
+        } else if e.bytes { std.num.min(e.n, b.len()) } else { after_lines(b, e.n) }
+        out.push_bytes(if tail { b[cut..] } else { b[..cut] })
+    }
+    Out { data: move out, code: 0 }
+}
+
+priv fn head(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let .Some(e) = ends(args) else { return .None }
+    if e.plus { return .None }
+    .Some(each_end(ctx, e, input, false)?)
+}
+
+priv fn tail(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let .Some(e) = ends(args) else { return .None }
+    // The real one refuses `tail -1 a b`.
+    if e.files.len() > 1 { for a in args[1..] { if a.len() > 1 && a.starts_with("-") && number(a[1..]) is .Some(_) { return .None } } }
+    .Some(each_end(ctx, e, input, true)?)
+}
+
+priv fn pad(mut out: std.bytes.Bytes, n: u64, width: u64) {
+    let len = "$n".len()
+    if len < width { for _ in len..width { out.push_byte(' ') } }
+    out.push_u64(n)
+}
+
+/// Unlike Bash's `find -exec wc {} +`, a long file list is never split, so there is one total.
+priv fn wc(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let l = false
+    let w = false
+    let c = false
+    for a in args[1..] {
+        if !a.starts_with("-") { continue }
+        if a.len() < 2 { return .None }
+        for f in std.bytes.of_str(a)[1..] { match f { 'l' => l = true, 'w' => w = true, 'c' => c = true, _ => return .None } }
+    }
+    if !l && !w && !c { l = true; w = true; c = true }
+    let one = (l && !w && !c) || (w && !l && !c) || (c && !l && !w)
+    let files = plain_args(args)
+    let rows: Vec<(u64, u64, u64)> = []
+    let sum = (0u64, 0u64, 0u64)
+    let piped = files.len() == 0
+    for i in 0..(if piped { 1 } else { files.len() }) {
+        let data = if piped { input.clone() } else { read(ctx, files[i])? }
+        let b = data.view_of()
+        let words: u64 = 0
+        if w {
+            if !std.bytes.is_ascii(b) { return .None }
+            let inside = false
+            for x in b {
+                let space = x == ' ' || (x >= 9 && x <= 13)
+                if !space && !inside { words += 1 }
+                inside = !space
+            }
+        }
+        let r = (std.bytes.count_byte(b, '\n'), words, b.len())
+        sum = (sum.0 + r.0, sum.1 + r.1, sum.2 + r.2)
+        rows.push(r)
+    }
+    let width = if rows.len() == 1 && one { 1 } else if piped && !(feed is .File) { 7 } else { "${sum.2}".len() }
+    let out = std.bytes.Bytes.new()
+    for i in 0..rows.len() + (if rows.len() > 1 { 1 } else { 0 }) {
+        let r = if i < rows.len() { rows[i] } else { sum }
+        let first = true
+        if l { pad(mut out, r.0, width); first = false }
+        if w { if !first { out.push_byte(' ') }; pad(mut out, r.1, width); first = false }
+        if c { if !first { out.push_byte(' ') }; pad(mut out, r.2, width) }
+        if !piped { out.push_byte(' '); out.push_str(if i < rows.len() { files[i].clone() } else { "total" }) }
+        out.push_byte('\n')
+    }
+    good(move out)
+}
+
+/// The lines of `b` as offsets, without their line breaks.
+priv fn spans(b: [u8]) -> Vec<(u64, u64)> {
+    let v: Vec<(u64, u64)> = Vec.with_capacity(std.bytes.count_byte(b, '\n') + 1)
+    let i: u64 = 0
+    while i < b.len() {
+        let e = std.bytes.find_byte(b, i, b.len(), '\n')
+        v.push((i, e))
+        i = e + 1
+    }
+    v
+}
+
+/// A line's leading whole number, or `.None` when it has a fraction or too many digits.
+priv fn leading(b: [u8]) -> Option<i64> {
+    let i: u64 = 0
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    let minus = i < b.len() && b[i] == '-'
+    if minus { i += 1 }
+    let n: i64 = 0
+    let from = i
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' {
+        if i - from > 16 { return .None }
+        n = n * 10 + (b[i] - '0').to_i64()
+        i += 1
+    }
+    if i < b.len() && (b[i] == '.' || b[i] == ',') { return .None }
+    .Some(if minus { 0 - n } else { n })
+}
+
+/// A `-k` key: fields `from` to `to`, where 0 is the end of the line.
+struct Key { from: u64, to: u64, numeric: bool = false, back: bool = false, own: bool = false }
+
+/// Where a key is in a line, and its number.
+struct Spot { lo: u64, hi: u64, n: i64 }
+
+struct Row { from: u64, to: u64, id: u64 }
+
+/// `2`, `2,3`, `1,1nr`
+priv fn sort_key(s: str) -> Option<Key> {
+    let k = Key { from: 0, to: 0 }
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    for part in 0..2 {
+        let n: u64 = 0
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' && n < 1000 { n = n * 10 + (b[i] - '0').to_u64(); i += 1 }
+        if n == 0 { return .None }
+        if part == 0 { k.from = n } else { k.to = n }
+        while i < b.len() && (b[i] == 'n' || b[i] == 'r') {
+            if b[i] == 'n' { k.numeric = true } else { k.back = true }
+            k.own = true
+            i += 1
+        }
+        if i >= b.len() { return .Some(k) }
+        if b[i] != ',' || part == 1 { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// The position after `n` fields. Without a separator the blanks before a field belong to it.
+priv fn after(b: [u8], from: u64, end: u64, n: u64, gap: u8, last: bool) -> u64 {
+    let i = from
+    let left = n
+    while left > 0 && i < end {
+        left -= 1
+        if gap != 0u8 {
+            while i < end && b[i] != gap { i += 1 }
+            if i < end && !(last && left == 0) { i += 1 }
+        } else {
+            while i < end && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+            while i < end && b[i] != ' ' && b[i] != '\t' { i += 1 }
+        }
+    }
+    i
+}
+
+priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let numeric = false
+    let back = false
+    let once = false
+    let gap = 0u8
+    let keys: Vec<Key> = []
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !a.starts_with("-") || a == "-" { files.push(a.clone()); continue }
+        if a.starts_with("-k") || a.starts_with("-t") {
+            let v = a[2..].clone()
+            if v.len() == 0 {
+                if i >= args.len() { return .None }
+                v = args[i].clone()
+                i += 1
+            }
+            if a.starts_with("-t") {
+                if v.len() != 1 || gap != 0u8 { return .None }
+                gap = v.byte(0)
+            } else if sort_key(v) is .Some(k) { keys.push(k) } else { return .None }
+            continue
+        }
+        for f in std.bytes.of_str(a)[1..] { match f { 'n' => numeric = true, 'r' => back = true, 'u' => once = true, _ => return .None } }
+    }
+    if files.len() > 1 { return .None }
+    let plain_line = keys.len() == 0
+    if plain_line { keys.push(Key { from: 1, to: 0 }) }
+    let some_number = false
+    for k in 0..keys.len() {
+        if !keys[k].own { keys[k].numeric = numeric; keys[k].back = back }
+        if keys[k].numeric { some_number = true }
+    }
+    let data = sources(ctx, files, input)?
+    let b = data.view_of()
+    let rows: Vec<Row> = []
+    let spots: Vec<Spot> = []
+    let simple = plain_line && !some_number
+    for s in spans(b) {
+        rows.push(Row { from: s.0, to: s.1, id: rows.len() * keys.len() })
+        if simple { continue }
+        for k in keys {
+            let lo = after(b, s.0, s.1, k.from - 1, gap, false)
+            let hi = if k.to == 0 { s.1 } else { std.num.max(lo, after(b, s.0, s.1, k.to, gap, true)) }
+            let n: i64 = 0
+            if k.numeric {
+                let .Some(v) = leading(b[lo..hi]) else { return .None }
+                n = v
+            }
+            spots.push(Spot { lo, hi, n })
+        }
+    }
+    if simple {
+        rows.sort_by { x, y =>
+            let o = std.bytes.cmp(b[x.from..x.to], b[y.from..y.to])
+            if back { turn(o) } else { o }
+        }
+    } else {
+        rows.sort_by { x, y =>
+            let o = by_keys(b, keys, spots, x.id, y.id)
+            // Equal keys fall back to the whole line, except with -u, which keeps the first.
+            if !once && o is .Equal {
+                o = std.bytes.cmp(b[x.from..x.to], b[y.from..y.to])
+                if back { o = turn(o) }
+            }
+            o
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(b.len() + 1)
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if once && i > 0 {
+            let q = rows[i - 1]
+            if if simple { std.bytes.eq(b[q.from..q.to], b[r.from..r.to]) } else { by_keys(b, keys, spots, q.id, r.id) is .Equal } { continue }
+        }
+        out.push_bytes(b[r.from..r.to])
+        out.push_byte('\n')
+    }
+    good(move out)
+}
+
+priv fn turn(o: Ordering) -> Ordering { match o { .Less => .Greater, .Greater => .Less, .Equal => .Equal } }
+
+priv fn by_keys(b: [u8], keys: [Key], spots: [Spot], x: u64, y: u64) -> Ordering {
+    for k in 0..keys.len() {
+        let p = spots[x + k]
+        let q = spots[y + k]
+        let o = if keys[k].numeric { p.n.cmp(q.n) } else { std.bytes.cmp(b[p.lo..p.hi], b[q.lo..q.hi]) }
+        if o is .Equal { continue }
+        return if keys[k].back { turn(o) } else { o }
+    }
+    .Equal
+}
+
+priv fn uniq(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let count = false
+    let twice = false
+    for a in args[1..] { if a == "-c" { count = true } else if a == "-d" { twice = true } else if a.starts_with("-") && a != "-" { return .None } }
+    let files = plain_args(args)
+    if files.len() > 1 { fail Skip {} }
+    let data = sources(ctx, files, input)?
+    let b = data.view_of()
+    let v = spans(b)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < v.len() {
+        let j = i + 1
+        while j < v.len() && std.bytes.eq(b[v[i].0..v[i].1], b[v[j].0..v[j].1]) { j += 1 }
+        if !twice || j - i > 1 {
+            if count { pad(mut out, j - i, 7); out.push_byte(' ') }
+            out.push_bytes(b[v[i].0..v[i].1])
+            out.push_byte('\n')
+        }
+        i = j
+    }
+    good(move out)
+}
+
+priv fn cut(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let gap: u8 = '\t'
+    let list = ""
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a.starts_with("-d") || a.starts_with("-f") {
+            let v = a[2..].clone()
+            if v.len() == 0 {
+                if i >= args.len() { return .None }
+                v = args[i].clone()
+                i += 1
+            }
+            if a.starts_with("-f") { list = v } else {
+                if v.len() != 1 { return .None }
+                gap = v.byte(0)
+            }
+        } else if a.starts_with("-") && a != "-" { return .None } else { files.push(a.clone()) }
+    }
+    let want: Vec<(u64, u64)> = []
+    for part in list.split(",") {
+        let ab = part.split("-")
+        if ab.len() > 2 { return .None }
+        let .Some(lo) = number(ab[0]) else { return .None }
+        let hi = lo
+        if ab.len() == 2 {
+            if ab[1].len() == 0 { hi = 1_000_000_000 } else {
+                let .Some(h) = number(ab[1]) else { return .None }
+                hi = h
+            }
+        }
+        if lo == 0 || hi < lo { return .None }
+        want.push((lo, hi))
+    }
+    let data = sources(ctx, files, input)?
+    let b = data.view_of()
+    let out = std.bytes.Bytes.new()
+    for s in spans(b) {
+        let at_field: u64 = 1
+        let from = s.0
+        let any = false
+        if std.bytes.find_byte(b, s.0, s.1, gap) == s.1 { out.push_bytes(b[s.0..s.1]) } else {
+            loop {
+                let e = std.bytes.find_byte(b, from, s.1, gap)
+                for r in want { if at_field >= r.0 && at_field <= r.1 {
+                    if any { out.push_byte(gap) }
+                    out.push_bytes(b[from..e])
+                    any = true
+                    break
+                } }
+                if e >= s.1 { break }
+                from = e + 1
+                at_field += 1
+            }
+        }
+        out.push_byte('\n')
+    }
+    good(move out)
+}
+
+/// `tr -d` with one character, the way agents tidy up a count.
+priv fn tr(args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> {
+    if args.len() != 3 || args[1] != "-d" { return .None }
+    let c: u8 = if args[2] == "\\n" { '\n' } else if args[2] == "\\r" { '\r' } else if args[2].len() == 1 && args[2] != "\\" { args[2].byte(0) } else { return .None }
+    let out = std.bytes.Bytes.new()
+    for x in input.view_of() { if x != c { out.push_byte(x) } }
+    good(move out)
+}
+
+/// `sed -n '10,20p'`
+priv fn sed_range(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    if args.len() < 3 || args.len() > 4 || args[1] != "-n" || !args[2].ends_with("p") { return .None }
+    let range = args[2][..args[2].len() - 1].clone()
+    let ab = range.split(",")
+    if ab.len() > 2 { return .None }
+    let .Some(lo) = number(ab[0]) else { return .None }
+    let hi = lo
+    if ab.len() == 2 {
+        if ab[1] == "$" { hi = 1_000_000_000_000 } else {
+            let .Some(h) = number(ab[1]) else { return .None }
+            hi = std.num.max(h, lo)
+        }
+    }
+    if lo == 0 || (args.len() == 4 && args[3].starts_with("-")) { return .None }
+    let data = unix(if args.len() == 4 && args[3] != "-" { read(ctx, args[3])? } else { input.clone() })
+    let b = data.view_of()
+    let from = after_lines(b, lo - 1)
+    let rest = b[from..]
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(rest[..if hi > b.len() { rest.len() } else { after_lines(rest, hi - lo + 1) }])
+    good(move out)
+}

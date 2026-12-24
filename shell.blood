@@ -14,6 +14,17 @@ pub struct Shell {
     pub env: Vec<str>
     pub tmp: str
     pub pid: u32
+    /// Git's `usr\bin`, `git.exe`, and Blood's grep and awk, for commands that skip Bash.
+    pub unix: str
+    pub git: str
+    pub rg: str
+    pub awk: str
+    /// The user installed an rg of their own.
+    pub own_rg: bool
+    /// `env` for programs started without Bash.
+    pub direct: Vec<str>
+    /// `BLOODSH_QUICK`: `off` always uses Bash, `only` never does (for tests).
+    pub mode: str
 }
 
 /// One command to run.
@@ -72,7 +83,14 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let tools = "${folder(std.sys.Process.self_path()?)}\\tools" catch { _ => "" }
     env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$path;$tools")
     let rg = "$tools\\rg.exe"
-    if std.sys.Fs.exists(rg) catch { _ => false } {
+    let direct = env.clone()
+    direct.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
+    let own_rg = false
+    for dir in path.split(";") { if dir.len() > 0 && (std.sys.Fs.exists("$dir\\rg.exe") catch { _ => false }) { own_rg = true } }
+    if !(std.sys.Fs.exists(rg) catch { _ => false }) { rg = "" }
+    let awk = "$tools\\awk.exe"
+    if !(std.sys.Fs.exists(awk) catch { _ => false }) { awk = "" }
+    if rg.len() > 0 {
         env.push("BLOODSH_RG=$rg")
         env.push("BASH_FUNC_grep%%=$GREP")
     }
@@ -81,7 +99,7 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
     clean(tmp)
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid() })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode: std.sys.Env.var("BLOODSH_QUICK") ?? "" })
 }
 
 /// The folder a Windows path is in.
@@ -102,13 +120,18 @@ priv fn clean(tmp: str) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Runs `job` and reads back at most `budget` bytes of what it printed.
-pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let begun = std.sys.Clock.now()
+    let fast: Option<Out> = if sh.mode == "off" { .None } else { try { .Some(quick(sh, job)?) } catch { Skip { .. } => .None } }
+    if sh.mode == "only" && !(fast is .Some(_)) { return Done { text: "needs bash", code: 199, ms: 0, timed_out: false } }
+    if move fast is .Some(o) {
+        if show_bytes(sh, job, o.data, budget) is .Some(text) { return Done { text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
+    }
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
     let script = "$log.sh"
     let long = job.cmd.len() > LONG_CMD
     let c = std.sys.command(sh.bash)
-    if !long { c.args.push("-c") }
-    c.args.push(if long { script.clone() } else { job.cmd.clone() })
+    c.raw_win_args = .Some(if long { unix_args([script.clone()]) } else { unix_args(["-c", job.cmd.clone()]) })
     c.cwd = job.cwd.clone()
     c.env = .Some(sh.env.clone())
     c.stdout = std.sys.Stream.File { path: log.clone() }
@@ -142,12 +165,24 @@ pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process
     done.text = if problem.len() > 0 { problem } else {
         read_log(log, budget, mut whole) catch { e => "bloodsh could not read the output: $e" }
     }
+    done.text = tidy(done.text)
     // A cut output stays on disk for the agent to read; so does one a kept program still writes.
     if whole && !job.keep { std.sys.Fs.remove(log) catch { _ => {} } }
     done
 }
 
-priv fn exit_code(e: std.sys.Exit) -> u64 {
+/// Output that never touched the disk, cut to the budget with the whole of it saved, like the rest.
+priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64) -> Option<str> needs { std.sys.Fs } {
+    if data.len() <= budget { return .Some(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(data.clone()))) }
+    let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
+    let whole = false
+    try {
+        std.sys.Fs.write(log, std.bytes.Bytes.into_vec(data.clone()))?
+        .Some(read_log(log, budget, mut whole)?)
+    } catch { _ => .None }
+}
+
+pub fn exit_code(e: std.sys.Exit) -> u64 {
     match e {
         .Code { code } => code.to_u64(),
         .Signal { number } => 128 + number.to_u64(),
@@ -212,4 +247,52 @@ pub fn cut_middle(first: str, last: str, size: u64, path: str) -> str {
     s.push("[... $left bytes cut, full output: $path ...]\n")
     s.push(last[start..last.len()])
     s
+}
+
+/// Drops what only costs the reader: colour codes, all but the last state of a progress bar, and
+/// the same line over and over. A note says what was left out.
+pub fn tidy(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    let line = std.bytes.Bytes.new()
+    let before = std.bytes.Bytes.new()
+    let same: u64 = 0
+    while i < b.len() {
+        let e = std.bytes.find_byte(b, i, b.len(), '\n')
+        let end = std.num.min(e + 1, b.len())
+        line.clear()
+        let from = i
+        // Carriage returns inside the line, not the one of a Windows line end.
+        let stop = if e > i && b[e - 1] == '\r' { e - 1 } else { e }
+        let turns = std.bytes.count_byte(b[i..stop], '\r')
+        if turns >= 4 {
+            line.push_str("[$turns earlier states of this line left out] ")
+            from = i + (std.bytes.rfind_byte(b[i..stop], '\r') ?? 0) + 1
+        }
+        while from < end {
+            if b[from] == 0x1Bu8 && from + 1 < end && b[from + 1] == '[' {
+                let k = from + 2
+                while k < end && ((b[k] >= '0' && b[k] <= '9') || b[k] == ';') { k += 1 }
+                if k < end && (b[k] == 'm' || b[k] == 'K') { from = k + 1; continue }
+            }
+            line.push_byte(b[from])
+            from += 1
+        }
+        if line.len() > 1 && std.bytes.eq(line.view_of(), before.view_of()) { same += 1 } else {
+            again(before, same, mut out)
+            same = 0
+            out.push_bytes(line.view_of())
+            before.clear()
+            before.push_bytes(line.view_of())
+        }
+        i = end
+    }
+    again(before, same, mut out)
+    std.bytes.Bytes.into_str(move out) catch { _ => text.clone() }
+}
+
+/// The repeats of a line: written out when few, counted when many.
+priv fn again(line: std.bytes.Bytes, same: u64, mut out: std.bytes.Bytes) {
+    if same * line.len() > 60 && same > 3 { out.push_str("[the same line $same more times]\n") } else { for _ in 0..same { out.push_bytes(line.view_of()) } }
 }

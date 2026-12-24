@@ -37,3 +37,13 @@ test "the folder of a Windows path" {
     assert folder("C:/tools/bloodsh.exe") == "C:/tools"
     assert folder("bloodsh.exe") == ""
 }
+
+test "tidy drops colours, old progress and repeats, and says so" {
+    assert tidy("a\n\u{1B}[31mred\u{1B}[0m\n") == "a\nred\n"
+    assert tidy("1%\r2%\r3%\r4%\r5% done\nx\n") == "[4 earlier states of this line left out] 5% done\nx\n"
+    assert tidy("a\r\nb\r\n") == "a\r\nb\r\n"
+    assert tidy("x\nx\nx\nx\nx\n") == "x\nx\nx\nx\nx\n"
+    let l = "warning: something long enough\n"
+    assert tidy("$l$l$l$l${l}end") == "$l[the same line 4 more times]\nend"
+    assert tidy("") == ""
+}

@@ -22,7 +22,7 @@ if (!$Uninstall) {
     Get-ChildItem "$To\*.old" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     if (Test-Path "$To\bloodsh.exe") { Move-Item "$To\bloodsh.exe" "$To\bloodsh-$(Get-Random).old" }
     Copy-Item "$PSScriptRoot\bloodsh.exe" $To -Force
-    Copy-Item "$PSScriptRoot\tools\rg.exe" "$To\tools" -Force -ErrorAction SilentlyContinue
+    Copy-Item "$PSScriptRoot\tools\*.exe" "$To\tools" -Force -ErrorAction SilentlyContinue
 }
 if ((Test-Path $file) -and !(Test-Path "$file.before-bloodsh")) { Copy-Item $file "$file.before-bloodsh" }
 

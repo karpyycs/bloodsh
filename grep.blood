@@ -50,8 +50,9 @@ pub const GREP: str = r#"() {
   fi
   if [[ $same && $BLOODSH_RG ]]; then
     o=(--no-config --no-ignore --hidden --no-mmap --no-unicode --encoding none --path-separator / --sort path "${o[@]}" -e "$p" -- "${dirs[@]}")
+    # grep drops Windows line ends and Blood's grep keeps them.
     if [[ $list ]]; then MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" --binary "${o[@]}"; return; fi
-    MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" "${o[@]}"; a=$?
+    MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" "${o[@]}" | sed 's/\r$//'; a=${PIPESTATUS[0]}
     # Only binary files may match: say so on stderr as grep does, never among the results.
     ((a == 1)) || return $a
     MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" --binary "${o[@]}" >&2

@@ -1,0 +1,573 @@
+/// Reads the part of Bash's language that `quick.blood` can run. Anything unsure is `Skip`.
+namespace bloodsh
+
+/// A piece of a word. `live` text was not quoted, so it may be split and its `*` filled in.
+pub enum Bit {
+    Text { s: str, live: bool },
+    Var { name: str, live: bool },
+    Size { name: str },
+    Run { list: Vec<Chain>, live: bool },
+    Sum { expr: str },
+}
+
+pub struct Word { bits: Vec<Bit> }
+
+/// `name=value`
+pub struct Set { name: str, word: Word }
+
+pub struct Body { list: Vec<Chain> }
+
+pub enum Act {
+    Plain,
+    /// `{ ...; }`, or `( ... )` which keeps its variables to itself.
+    Group { body: Vec<Chain>, apart: bool },
+    For { name: str, words: Vec<Word>, body: Vec<Chain> },
+    While { cond: Vec<Chain>, body: Vec<Chain>, flip: bool },
+    /// One more body than tests means an `else`.
+    If { tests: Vec<Body>, bodies: Vec<Body> },
+}
+
+/// One program of a pipeline, or a loop or `if` in its place.
+pub struct Step {
+    act: Act
+    words: Vec<Word>
+    sets: Vec<Set>
+    /// `2>/dev/null` and `>/dev/null`
+    quiet: bool
+    silent: bool
+    /// `< file`, or with `here` the text itself. None or one.
+    input: Vec<Word>
+    here: bool
+}
+
+pub enum Link { First, And, Or }
+
+pub struct Pipe { link: Link, steps: Vec<Step> }
+
+/// Pipelines joined by `&&` and `||`.
+pub struct Chain { pipes: Vec<Pipe> }
+
+/// Where the reader is, and where to continue after the text of a `<<`.
+struct Pos { i: u64, from: u64 = 0, to: u64 = 0 }
+
+pub fn parse(cmd: str) -> Vec<Chain> fails { Skip } {
+    let b = std.bytes.of_str(cmd)
+    let p = Pos { i: 0 }
+    let list = list_of(b, mut p, 0)?
+    if p.i < b.len() || p.to > 0 { fail Skip {} }
+    list
+}
+
+/// The text of a word without anything to fill in.
+pub fn fixed(w: Word) -> Option<str> {
+    let s = ""
+    for b in w.bits {
+        match b {
+            .Text { s: t, live } => {
+                if live && has_star(std.bytes.of_str(t)) { return .None }
+                s.push(t)
+            },
+            _ => return .None,
+        }
+    }
+    .Some(s)
+}
+
+priv fn byte(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0u8 } }
+
+priv fn ends_word(b: [u8], i: u64) -> bool {
+    if i >= b.len() { return true }
+    match b[i] { ' ' | '\t' | '\n' | ';' | '&' | '|' | ')' | '<' | '>' => true, _ => false }
+}
+
+priv fn blanks(b: [u8], mut p: Pos) {
+    while p.i < b.len() && (b[p.i] == ' ' || b[p.i] == '\t') { p.i += 1 }
+    if byte(b, p.i) == '#' { while p.i < b.len() && b[p.i] != '\n' { p.i += 1 } }
+}
+
+/// Past a line end, and past the text of a `<<` that began on that line.
+priv fn newline(b: [u8], mut p: Pos) {
+    if p.to > 0 && p.from == p.i { p.i = p.to; p.to = 0 } else { p.i += 1 }
+}
+
+priv fn lines(b: [u8], mut p: Pos) {
+    loop {
+        blanks(b, mut p)
+        if byte(b, p.i) != '\n' { return }
+        newline(b, mut p)
+    }
+}
+
+/// The keyword at this spot, if it is one that ends or splits a list.
+priv fn stop(b: [u8], i: u64) -> str {
+    for w in ["then", "do", "done", "fi", "elif", "else", "}"] {
+        let t = std.bytes.of_str(w)
+        if i + t.len() <= b.len() && std.bytes.eq(b[i..i + t.len()], t) && ends_word(b, i + t.len()) { return w.clone() }
+    }
+    ""
+}
+
+priv fn word_here(b: [u8], i: u64, w: str) -> bool {
+    let t = std.bytes.of_str(w)
+    i + t.len() <= b.len() && std.bytes.eq(b[i..i + t.len()], t) && ends_word(b, i + t.len())
+}
+
+priv fn must(b: [u8], mut p: Pos, w: str) fails { Skip } {
+    lines(b, mut p)
+    if !word_here(b, p.i, w) { fail Skip {} }
+    p.i += w.len()
+}
+
+priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
+    if depth > 20 { fail Skip {} }
+    let out: Vec<Chain> = []
+    loop {
+        lines(b, mut p)
+        if p.i >= b.len() || b[p.i] == ')' || stop(b, p.i).len() > 0 { break }
+        let pipes: Vec<Pipe> = []
+        let link: Link = .First
+        loop {
+            let steps: Vec<Step> = []
+            loop {
+                steps.push(step_of(b, mut p, depth)?)
+                blanks(b, mut p)
+                if byte(b, p.i) != '|' || byte(b, p.i + 1) == '|' || byte(b, p.i + 1) == '&' { break }
+                p.i += 1
+                lines(b, mut p)
+            }
+            pipes.push(Pipe { link, steps })
+            let c = byte(b, p.i)
+            if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
+            link = if c == '&' { .And } else { .Or }
+            p.i += 2
+            lines(b, mut p)
+        }
+        out.push(Chain { pipes })
+        let c = byte(b, p.i)
+        if c == ';' {
+            p.i += 1
+            if byte(b, p.i) == ';' || byte(b, p.i) == '&' { fail Skip {} }
+        } else if p.i < b.len() && c != '\n' && c != ')' { fail Skip {} }
+    }
+    out
+}
+
+/// A list that may not be empty.
+priv fn some_list(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
+    let l = list_of(b, mut p, depth + 1)?
+    if l.len() == 0 { fail Skip {} }
+    l
+}
+
+priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
+    blanks(b, mut p)
+    let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false }
+    let plain_step = false
+    if byte(b, p.i) == '(' {
+        if byte(b, p.i + 1) == '(' { fail Skip {} }
+        p.i += 1
+        let body = some_list(b, mut p, depth)?
+        if byte(b, p.i) != ')' { fail Skip {} }
+        p.i += 1
+        s.act = .Group { body, apart: true }
+    } else if word_here(b, p.i, "{") {
+        p.i += 1
+        let body = some_list(b, mut p, depth)?
+        must(b, mut p, "}")?
+        s.act = .Group { body, apart: false }
+    } else if word_here(b, p.i, "while") || word_here(b, p.i, "until") {
+        let flip = b[p.i] == 'u'
+        p.i += 5
+        let cond = some_list(b, mut p, depth)?
+        must(b, mut p, "do")?
+        let body = some_list(b, mut p, depth)?
+        must(b, mut p, "done")?
+        s.act = .While { cond, body, flip }
+    } else if word_here(b, p.i, "if") {
+        let tests: Vec<Body> = []
+        let bodies: Vec<Body> = []
+        p.i += 2
+        loop {
+            tests.push(Body { list: some_list(b, mut p, depth)? })
+            must(b, mut p, "then")?
+            bodies.push(Body { list: some_list(b, mut p, depth)? })
+            lines(b, mut p)
+            if word_here(b, p.i, "elif") { p.i += 4; continue }
+            if word_here(b, p.i, "else") { p.i += 4; bodies.push(Body { list: some_list(b, mut p, depth)? }) }
+            must(b, mut p, "fi")?
+            break
+        }
+        s.act = .If { tests, bodies }
+    } else if word_here(b, p.i, "for") {
+        p.i += 3
+        blanks(b, mut p)
+        let name = name_at(b, p.i)
+        if !may_set(name) { fail Skip {} }
+        p.i += name.len()
+        must(b, mut p, "in")?
+        let words: Vec<Word> = []
+        loop {
+            blanks(b, mut p)
+            let c = byte(b, p.i)
+            if c == ';' { p.i += 1; break }
+            if c == '\n' { break }
+            if ends_word(b, p.i) { fail Skip {} }
+            words.push(word_of(b, mut p, depth)?)
+        }
+        must(b, mut p, "do")?
+        let body = some_list(b, mut p, depth)?
+        must(b, mut p, "done")?
+        s.act = .For { name, words, body }
+    } else { plain_step = true }
+    loop {
+        blanks(b, mut p)
+        let c = byte(b, p.i)
+        if p.i >= b.len() || c == '\n' || c == ';' || c == '|' || c == ')' { break }
+        if redirect(b, mut p, mut s, depth)? { continue }
+        if c == '&' { break }
+        if !plain_step { fail Skip {} }
+        if s.words.len() == 0 {
+            let name = name_at(b, p.i)
+            if name.len() > 0 && byte(b, p.i + name.len()) == '=' {
+                p.i += name.len() + 1
+                let w = Word { bits: [] }
+                if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
+                if name != "IFS" && !may_set(name) { fail Skip {} }
+                for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
+                s.sets.push(Set { name, word: w })
+                continue
+            }
+        }
+        let from = p.i
+        s.words.push(word_of(b, mut p, depth)?)
+        // `5>file` names a file number, not a word.
+        if byte(b, p.i) == '<' || byte(b, p.i) == '>' {
+            let digits = true
+            for d in b[from..p.i] { if d < '0' || d > '9' { digits = false } }
+            if digits { fail Skip {} }
+        }
+    }
+    if plain_step && s.words.len() == 0 {
+        if s.sets.len() == 0 || s.input.len() > 0 || s.quiet || s.silent { fail Skip {} }
+        for x in s.sets { if x.name == "IFS" { fail Skip {} } }
+    }
+    s
+}
+
+/// `2>/dev/null`, `>/dev/null`, `2>&1`, `< file`, `<<END` and `<<< text`. Never a real file to write.
+priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { Skip } {
+    let i = p.i
+    let c = byte(b, i)
+    if c == '<' {
+        if s.input.len() > 0 { fail Skip {} }
+        if byte(b, i + 1) == '<' && byte(b, i + 2) != '<' { p.i += 2; here(b, mut p, mut s, depth)?; return true }
+        let text = byte(b, i + 1) == '<'
+        p.i += if text { 3 } else { 1 }
+        if byte(b, p.i) == '(' || byte(b, p.i) == '&' || byte(b, p.i) == '>' { fail Skip {} }
+        blanks(b, mut p)
+        if ends_word(b, p.i) { fail Skip {} }
+        let w = word_of(b, mut p, depth)?
+        if text { w.bits.push(.Text { s: "\n", live: false }) } else if w.bits.len() == 1 && w.bits[0] is .Text { .. } && !(fixed(w) is .Some(_)) { fail Skip {} }
+        s.here = text
+        s.input.push(w)
+        return true
+    }
+    let which: u8 = if c == '>' { '1' } else if (c == '1' || c == '2' || c == '&') && byte(b, i + 1) == '>' { c } else { return false }
+    p.i += if c == '>' { 1 } else { 2 }
+    if which == '2' && byte(b, p.i) == '&' && byte(b, p.i + 1) == '1' {
+        p.i += 2
+        // After `>/dev/null` this sends errors there too. Otherwise any error goes to Bash.
+        s.quiet = s.silent
+    } else {
+        blanks(b, mut p)
+        let to = std.bytes.of_str("/dev/null")
+        if p.i + to.len() > b.len() || !std.bytes.eq(b[p.i..p.i + to.len()], to) { fail Skip {} }
+        p.i += to.len()
+        if which != '1' { s.quiet = true }
+        if which != '2' { s.silent = true }
+    }
+    if !ends_word(b, p.i) { fail Skip {} }
+    true
+}
+
+/// `<<END`: the lines up to `END` are the input.
+priv fn here(b: [u8], mut p: Pos, mut s: Step, depth: u64) fails { Skip } {
+    if p.to > 0 || byte(b, p.i) == '-' { fail Skip {} }
+    blanks(b, mut p)
+    let from = p.i
+    let .Some(mark) = fixed(word_of(b, mut p, depth)?) else { fail Skip {} }
+    let quoted = false
+    for c in b[from..p.i] { if c == '\'' || c == '"' || c == '\\' { quoted = true } }
+    let line = std.bytes.find_byte(b, p.i, b.len(), '\n')
+    if mark.len() == 0 || line >= b.len() { fail Skip {} }
+    let at = line + 1
+    loop {
+        if at >= b.len() { fail Skip {} }
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        if std.bytes.eq(b[at..end], std.bytes.of_str(mark)) {
+            p.from = line
+            p.to = std.num.min(end + 1, b.len())
+            let body = b[line + 1..at]
+            let w = Word { bits: [] }
+            if quoted { w.bits.push(.Text { s: std.bytes.to_str(body) catch { _ => fail Skip {} }, live: false }) } else {
+                let q = Pos { i: 0 }
+                quoted_bits(body, mut q, mut w, true, depth)?
+            }
+            s.here = true
+            s.input.push(w)
+            return
+        }
+        at = end + 1
+    }
+}
+
+// Words.
+
+priv fn plain(c: u8) -> bool {
+    match c {
+        '$' | '`' | '(' | ')' | '{' | '}' | '[' | '&' | '>' | '<' | '|' | ';' | '\n' | '\r' | ' ' | '\t' | '\'' | '"' | '\\' | 0 => false,
+        _ => true,
+    }
+}
+
+pub fn name_at(b: [u8], i: u64) -> str {
+    let e = i
+    while e < b.len() && (letter(b[e]) || b[e] == '_' || (e > i && b[e] >= '0' && b[e] <= '9')) { e += 1 }
+    std.bytes.to_str(b[i..e]) catch { _ => "" }
+}
+
+/// Names that mean nothing special to Bash or the programs it starts.
+priv fn may_set(name: str) -> bool {
+    if name.len() == 0 { return false }
+    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PS4", "PAGER", "EDITOR", "_"] { if name == w { return false } }
+    for w in ["BASH", "LC_", "OPT", "HIST", "COMP", "EPOCH", "GREP", "GIT", "AWK", "RIPGREP", "MSYS2", "BLOODSH", "LS_"] { if name.starts_with(w) { return false } }
+    true
+}
+
+priv fn put(mut w: Word, s: [u8], live: bool) fails { Skip } {
+    w.bits.push(.Text { s: std.bytes.to_str(s) catch { _ => fail Skip {} }, live })
+}
+
+priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
+    let w = Word { bits: [] }
+    let n = b.len()
+    if byte(b, p.i) == '~' { fail Skip {} }
+    // `[` on its own is a command.
+    if byte(b, p.i) == '[' && ends_word(b, p.i + 1) { put(mut w, b[p.i..p.i + 1], false)?; p.i += 1; return w }
+    while p.i < n {
+        let c = b[p.i]
+        if c == '\'' {
+            let end = std.bytes.find_byte(b, p.i + 1, n, '\'')
+            if end >= n { fail Skip {} }
+            put(mut w, b[p.i + 1..end], false)?
+            p.i = end + 1
+        } else if c == '"' {
+            p.i += 1
+            put(mut w, b[p.i..p.i], false)?
+            quoted_bits(b, mut p, mut w, false, depth)?
+        } else if c == '\\' {
+            if p.i + 1 >= n || b[p.i + 1] == '\r' { fail Skip {} }
+            if b[p.i + 1] == '\n' { fail Skip {} }
+            let e = p.i + 2
+            while e < n && (b[e] & 0xC0u8) == 0x80u8 { e += 1 }
+            put(mut w, b[p.i + 1..e], false)?
+            p.i = e
+        } else if c == '$' { dollar(b, mut p, mut w, true, depth)? } else if c == '{' && byte(b, p.i + 1) == '}' {
+            put(mut w, b[p.i..p.i + 2], false)?
+            p.i += 2
+        } else if ends_word(b, p.i) { break } else if plain(c) {
+            let from = p.i
+            while p.i < n && plain(b[p.i]) { p.i += 1 }
+            put(mut w, b[from..p.i], true)?
+        } else { fail Skip {} }
+    }
+    if w.bits.len() == 0 { fail Skip {} }
+    w
+}
+
+/// What stands between double quotes, up to the closing one, or all of the text of a `<<`.
+priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) fails { Skip } {
+    let t = std.bytes.Bytes.new()
+    loop {
+        if p.i >= b.len() { if whole { break }; fail Skip {} }
+        let c = b[p.i]
+        if c == '"' && !whole { p.i += 1; break }
+        if c == '`' { fail Skip {} }
+        if c == '\\' {
+            let d = byte(b, p.i + 1)
+            if d == '\n' { fail Skip {} }
+            if d == '\\' || d == '$' || d == '`' || (d == '"' && !whole) { t.push_byte(d); p.i += 2; continue }
+        }
+        if c == '$' {
+            let d = byte(b, p.i + 1)
+            if letter(d) || d == '_' || d == '{' || d == '(' || d == '?' {
+                put(mut w, t.view_of(), false)?
+                t.clear()
+                dollar(b, mut p, mut w, false, depth)?
+                continue
+            }
+            if (d >= '0' && d <= '9') || d == '*' || d == '@' || d == '#' || d == '-' || d == '$' || d == '!' || d == '[' { fail Skip {} }
+        }
+        t.push_byte(c)
+        p.i += 1
+    }
+    put(mut w, t.view_of(), false)?
+}
+
+/// `$name`, `${name}`, `${#name}`, `$(...)`, `$((...))`, `$?` and `$'\n'`.
+priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails { Skip } {
+    let c = byte(b, p.i + 1)
+    if letter(c) || c == '_' {
+        let name = name_at(b, p.i + 1)
+        p.i += 1 + name.len()
+        w.bits.push(.Var { name, live })
+    } else if c == '?' {
+        p.i += 2
+        w.bits.push(.Var { name: "?", live })
+    } else if c == '{' {
+        let size = byte(b, p.i + 2) == '#'
+        let name = name_at(b, p.i + if size { 3 } else { 2 })
+        p.i += name.len() + if size { 3 } else { 2 }
+        if name.len() == 0 || byte(b, p.i) != '}' { fail Skip {} }
+        p.i += 1
+        w.bits.push(if size { .Size { name } } else { .Var { name, live } })
+    } else if c == '(' && byte(b, p.i + 2) == '(' {
+        let from = p.i + 3
+        let i = from
+        let open: u64 = 0
+        loop {
+            if i >= b.len() { fail Skip {} }
+            if b[i] == '(' { open += 1 }
+            if b[i] == ')' { if open == 0 { break }; open -= 1 }
+            i += 1
+        }
+        if byte(b, i + 1) != ')' { fail Skip {} }
+        w.bits.push(.Sum { expr: std.bytes.to_str(b[from..i]) catch { _ => fail Skip {} } })
+        p.i = i + 2
+    } else if c == '(' {
+        p.i += 2
+        let list = list_of(b, mut p, depth + 1)?
+        if list.len() == 0 || byte(b, p.i) != ')' { fail Skip {} }
+        p.i += 1
+        w.bits.push(.Run { list, live })
+    } else if c == '\'' && live {
+        let t = std.bytes.Bytes.new()
+        p.i += 2
+        loop {
+            let d = byte(b, p.i)
+            if p.i >= b.len() { fail Skip {} }
+            p.i += 1
+            if d == '\'' { break }
+            if d == '\\' {
+                match byte(b, p.i) { 'n' => t.push_byte('\n'), 't' => t.push_byte('\t'), 'r' => t.push_byte('\r'), '\\' => t.push_byte('\\'), '\'' => t.push_byte('\''), _ => fail Skip {} }
+                p.i += 1
+            } else { t.push_byte(d) }
+        }
+        put(mut w, t.view_of(), false)?
+    } else if live && ends_word(b, p.i + 1) {
+        put(mut w, b[p.i..p.i + 1], false)?
+        p.i += 1
+    } else { fail Skip {} }
+}
+
+// Sums: whole numbers, names, + - * / %, comparisons and brackets.
+
+pub fn names_in(expr: str) -> Vec<str> {
+    let b = std.bytes.of_str(expr)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < b.len() {
+        let n = name_at(b, i)
+        if n.len() > 0 { i += n.len(); out.push(n) } else { i += 1 }
+    }
+    out
+}
+
+pub fn sum(expr: str, st: State) -> i64 fails { Skip } {
+    let b = std.bytes.of_str(expr)
+    let p = Pos { i: 0 }
+    let v = level(b, mut p, 0, st)?
+    blanks(b, mut p)
+    if p.i < b.len() { fail Skip {} }
+    v
+}
+
+priv fn level(b: [u8], mut p: Pos, at: u64, st: State) -> i64 fails { Skip } {
+    if at == 4 { return atom(b, mut p, st)? }
+    let v = level(b, mut p, at + 1, st)?
+    loop {
+        while byte(b, p.i) == ' ' { p.i += 1 }
+        let c = byte(b, p.i)
+        let d = byte(b, p.i + 1)
+        let op = match at {
+            0 => if (c == '=' || c == '!') && d == '=' { c } else { 0u8 },
+            1 => if c == '<' && d != '<' { if d == '=' { 'l' } else { '<' } } else if c == '>' && d != '>' { if d == '=' { 'g' } else { '>' } } else { 0u8 },
+            2 => if (c == '+' || c == '-') && d != c && d != '=' { c } else { 0u8 },
+            _ => if (c == '*' || c == '/' || c == '%') && d != c && d != '=' { c } else { 0u8 },
+        }
+        if op == 0u8 { return v }
+        p.i += if at == 0 || op == 'l' || op == 'g' { 2 } else { 1 }
+        let r = level(b, mut p, at + 1, st)?
+        // Small numbers only: nothing here can run over.
+        if v > 1_000_000_000 || v < -1_000_000_000 || r > 1_000_000_000 || r < -1_000_000_000 { fail Skip {} }
+        v = match op {
+            '+' => v + r,
+            '-' => v - r,
+            '*' => v * r,
+            '/' | '%' => {
+                if r == 0 { fail Skip {} }
+                // Toward zero, as in C.
+                let q = v.abs() / r.abs()
+                if (v < 0) != (r < 0) { q = -q }
+                if op == '/' { q } else { v - q * r }
+            },
+            _ => {
+                let yes = match op { '=' => v == r, '!' => v != r, '<' => v < r, '>' => v > r, 'l' => v <= r, _ => v >= r }
+                if yes { 1 } else { 0 }
+            },
+        }
+    }
+}
+
+priv fn atom(b: [u8], mut p: Pos, st: State) -> i64 fails { Skip } {
+    while byte(b, p.i) == ' ' { p.i += 1 }
+    let c = byte(b, p.i)
+    if c == '-' && byte(b, p.i + 1) != '-' { p.i += 1; return 0 - atom(b, mut p, st)? }
+    if c == '(' {
+        p.i += 1
+        let v = level(b, mut p, 0, st)?
+        while byte(b, p.i) == ' ' { p.i += 1 }
+        if byte(b, p.i) != ')' { fail Skip {} }
+        p.i += 1
+        return v
+    }
+    if c == '$' && !letter(byte(b, p.i + 1)) { fail Skip {} }
+    if c == '$' { p.i += 1 }
+    let name = name_at(b, p.i)
+    if name.len() > 0 {
+        p.i += name.len()
+        let .Some(v) = value(st, name) else { fail Skip {} }
+        return whole(v) ?? fail Skip {}
+    }
+    let from = p.i
+    while byte(b, p.i) >= '0' && byte(b, p.i) <= '9' { p.i += 1 }
+    whole(std.bytes.to_str(b[from..p.i]) catch { _ => "" }) ?? fail Skip {}
+}
+
+/// A plain decimal number. A leading 0 would mean octal to Bash.
+pub fn whole(s: str) -> Option<i64> {
+    let neg = s.starts_with("-")
+    let t = if neg { s[1..].clone() } else { s.clone() }
+    if t.len() == 0 || t.len() > 15 || (t.len() > 1 && t.starts_with("0")) { return .None }
+    let v: i64 = 0
+    for c in std.bytes.of_str(t) {
+        if c < '0' || c > '9' { return .None }
+        v = v * 10 + (c - '0').to_i64()
+    }
+    .Some(if neg { -v } else { v })
+}
+
+pub fn has_star(q: [u8]) -> bool {
+    for c in q { if c == '*' || c == '?' || c == '[' { return true } }
+    false
+}
