@@ -27,7 +27,7 @@ put('with space/g h.py', b'foo spaced\n')
 put('empty.py', b'')
 put('[odd]/{x}.py', b'foo odd\n')
 put('blank.txt', b'\n\nfoo\n\n')
-put('cr.txt', b'foo\rfoo old mac\r')
+put('cr.txt', b'foo\rfoo old mac')
 
 pats = ["foo", "FOO", "'foo('", "'foo.bar'", "'^foo'", "'^def foo'", "'f.*r'", "'{ name: x'", "TODO", "'a|b'", "'foo$'", "'fo\\+'", "'foo\\|TODO'",
         "'[fF]oo'", "zzz", "'caf\u00e9'", "'\"Dep'", "'foo '", "' foo'", "'^'", "'.'", "'o*'", "'x?'", "'a+'", "'/foo'", "'\\bfoo\\b'", "'^^foo'", "'f..'", "'^.*foo'", "'*foo'", "-- foo", "-e foo", "-e foo -e TODO"]
@@ -46,7 +46,7 @@ def norm(s):
     """Sorted lines, without what the two may word or place differently: text shown before a NUL byte
     is met, group separators, and the text of a pattern error."""
     out = []
-    for l in s.replace('\ufffd', '?').splitlines():
+    for l in s.replace('\ufffd', '?').split('\n'):
         # bloodsh mentions binary files only when nothing else matched.
         if re.search(r'binary file matches|stopped searching binary file', l): continue
         elif re.match(r'(bgrep: regex|grep: Unmatched)', l): l = 'BAD PATTERN'
