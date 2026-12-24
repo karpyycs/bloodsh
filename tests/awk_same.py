@@ -43,7 +43,7 @@ def big(s):
     if b[2] or b[0]==2: return ('refused' if b[0]==2 or a[2] or b'order' in b[2] else 'WRONG'),p,s
     return ('same' if a[:2]==b[:2] and not a[2] else 'warned' if a[:2]==b[:2] else 'WRONG'),p,s
 N=int(sys.argv[1]) if len(sys.argv)>1 else 600
-with ThreadPoolExecutor(8) as ex: R=list(ex.map(one,range(N)))+list(ex.map(big,range(int(os.environ.get('SEED','0'))*100000,int(os.environ.get('SEED','0'))*100000+N)))
+with ThreadPoolExecutor(8) as ex: R=list(ex.map(one,range(N)))+list(ex.map(big,range(N)))
 shutil.rmtree(T,ignore_errors=True)
 print(collections.Counter(x[0] for x in R))
 for k in ('WRONG','refused'): print(k,collections.Counter(x[1][:70] for x in R if x[0]==k).most_common(9))

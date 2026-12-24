@@ -1,4 +1,4 @@
-"""Checks that grep inside bloodsh finds what the real grep finds. Pass a folder to search it too."""
+"""Checks that grep inside bloodsh finds what the real grep finds."""
 import os, re, shutil, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp
@@ -61,23 +61,19 @@ def check(cwd, cs):
     with ThreadPoolExecutor(4) as ex:
         for f in [ex.submit(group, cwd, cs[i:i + 3], f'g{i}-') for i in range(0, len(cs), 3)]: f.result()
 def group(cwd, part, tag):
-    if True:
-        cmds = []
-        for c in part:
-            cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds)}'),
-                     f'{{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds) + 1}')]
-        m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
-        for k, c in enumerate(part):
-            a, b = (open(f'{out}/{tag}{2 * k + j}', encoding='utf-8', errors='replace').read() for j in (0, 1))
-            os.remove(f'{out}/{tag}{2 * k}'); os.remove(f'{out}/{tag}{2 * k + 1}'); ran[0] += '\nrc ' in '\n' + b
-            a, b = norm(a), norm(b)
-            if a != b: bad.append((c, sorted(set(a) ^ set(b))[:4], len(a), len(b)))
+    cmds = []
+    for c in part:
+        cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds)}'),
+                 f'{{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds) + 1}')]
+    m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
+    for k, c in enumerate(part):
+        a, b = (open(f'{out}/{tag}{2 * k + j}', encoding='utf-8', errors='replace').read() for j in (0, 1))
+        os.remove(f'{out}/{tag}{2 * k}'); os.remove(f'{out}/{tag}{2 * k + 1}'); ran[0] += '\nrc ' in '\n' + b
+        a, b = norm(a), norm(b)
+        if a != b: bad.append((c, sorted(set(a) ^ set(b))[:4], len(a), len(b)))
 sys.stdout.reconfigure(encoding='utf-8')
 check(d, cases)
 n = len(cases)
-if len(sys.argv) > 1:
-    more = [f"grep -rn {p} ." for p in ("spawn_io", "'pub fn'", "'^pub fn'", "'Dep { name: \"regex\"'", "TODO")] + ["grep -rn spawn_io . | wc -l", "grep -rn 'pub fn' std | wc -l", "grep -rl --include='*.blood' spawn_io .", "grep -rnE 'spawn_io|IoChild' std", "grep -rni clock std", "grep -rnw fails std"]
-    check(sys.argv[1], more); n += len(more)
 for b in bad[:40]: print('DIFFERENT', *b, sep='\n    ')
 print(f'{n - len(bad)}/{n} the same, {ran[0]} ran')
 for x in (d, out): shutil.rmtree(x, ignore_errors=True)

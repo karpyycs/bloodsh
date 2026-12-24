@@ -66,7 +66,6 @@ C += [f"grep -rn '{p}' ." for p in (r'f\{1\}oo', '{ x', r'\(foo\)', '[f]oo (', r
 C += ['wc *', 'wc -l * 2>/dev/null', 'wc -w src/*.py uni.txt', 'wc -c a.txt nope b.txt', 'find . -type f -exec wc -c {} +', "find src -name '*.py' | xargs wc", 'cd src && ls && ls ..', 'for d in src void; do ls $d; done', 'x=$(ls src); echo $x', 'ls | while read f; do echo "<$f>"; done', 'ls -a src | head -3', 'ls src > /dev/null; echo $?']
 C += open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'cases.txt'), encoding='utf-8', newline='\n').read().rstrip('\n').split('\n%%\n')
 # Real commands from a file, one JSON string a line.
-if os.environ.get('CASES'): C = [json.loads(l) for l in open(os.environ['CASES'], encoding='utf-8')]
 # Random patterns for sed, grep and awk.
 R = random.Random(int(os.environ.get('SEED', '7')))
 def pat(ere):
@@ -77,12 +76,12 @@ def pat(ere):
     if R.random() < .6: p = R.choice(['', '.*', 'ms=']) + o + p + c + R.choice(['', '.*', ' '])
     return R.choice(['', '', '^']) + p + R.choice(['', '', '$'])
 kk = lambda: '-k' + R.choice(['1', '2', '3', '1,1', '2,2', '2,3', '3,3', '1,2', '4']) + R.choice(['', 'n', 'nr', 'r', 'rn'])
-for _ in range(int(os.environ.get('FUZZ', '500')) // 4):
+for _ in range(125):
     C.append(f"sort {R.choice(['', '-t= ', '-t: ', "-t ' ' ", '-t , '])}{' '.join(kk() for _ in range(R.randrange(1, 4)))} {R.choice(['', '-n ', '-r ', '-u ', '-nr '])}{R.choice(['a.txt', 'b.txt', 'app-1.log', 'col.csv', 'tab.tsv', 'int.txt', 'crlf.txt'])}")
 C += [f'grep -rc {p} {f}' for p in ('foo', "'^foo'", 'zzz') for f in ('src', '.', 'void')] + ['grep -rch foo src', 'grep -rci FOO src']
 C += [f'find {w} {x}' for w in ('.', 'src') for x in ('! -type f ! -type d', '-iname "*.PY"', '-iname "b*" -type f', '! -iname "*.TXT" ! -name ".*" -type f', '-type f ! -name "*.py" ! -name "*.txt"', '-not -type d -maxdepth 1')]
 T = ['a.txt', 'b.txt', 'app-1.log', 'uni.txt', 'crlf.txt', 'tab.tsv', 'src/m.py']
-for _ in range(int(os.environ.get('FUZZ', '0' if 'CASES' in os.environ else '500'))):
+for _ in range(500):
     e = R.random() < .5
     f = R.choice(T)
     n = R.random() < .4
@@ -134,7 +133,7 @@ slow, fast, only = server('off'), server(''), server('only')
 bad, direct = [], [0]
 # Bash can need many seconds for one command on a small, busy machine: cut off, it proves nothing.
 def check(c):
-    a, b, o = (m.call('run', t=90, cmd=c, cwd=os.environ.get('CASES_DIR', d), timeout_ms=60000) for m in (slow, fast, only))
+    a, b, o = (m.call('run', t=90, cmd=c, cwd=d, timeout_ms=60000) for m in (slow, fast, only))
     if 'full output' in a: a, b = (re.sub(r'\d+-\d+\.txt', 'LOG', x) for x in (a, b))
     direct[0] += o != 'needs bash\n[exit 199]'
     if norm(c, a) != norm(c, b):
@@ -144,10 +143,9 @@ def check(c):
 FAST = ['ls', 'ls -la long', 'ls -lh long', 'cat a.txt | wc -l', "find src -type f -name '*.py' | wc -l", "find . -name '*.py' -exec wc -l {} +", 'grep -rn foo src', 'grep -n foo a.txt | head -3', "awk '$3==\"ERROR\"{c++} END{print c+0}' app-*.log", "cat app-*.log | sed -n 's/.*ms=\\([0-9]*\\).*/\\1/p' | sort -nr | head -3", "sort -t= -k3 -rn app-1.log | uniq -c | head -3",
         "sed -n '2,5p' a.txt; head -3 b.txt; tail -2 b.txt", "grep -ho 'ms=[0-9]*' app-*.log | cut -d= -f2 | sort -n | tail -1", 'for f in *.txt; do n=$(wc -l < "$f"); if [ "$n" -gt 5 ]; then echo "$f $n"; fi; done', "find src -name '*.py' -print0 | xargs -0 wc -l", 'm=0; while IFS= read -r f; do n=$(wc -l < "$f"); [ "$n" -gt "$m" ] && m=$n; done <<E\n$(find src -type f -name "*.py" -print)\nE\necho $m', 'cd src && ls',
         'pwd; ls -la', "find . -type f -iname '*.PY' ! -name '*.py'", 'grep -rn foo src | grep -i FOO']
-if 'CASES' not in os.environ:
-    for c in FAST:
-        if only.call('run', cmd=c, cwd=d) == 'needs bash\n[exit 199]': bad.append((c, 'should not need Bash', ''))
-        if slow.call('run', cmd=c, cwd=d) != fast.call('run', cmd=c, cwd=d): bad.append((c, 'differs', ''))
+for c in FAST:
+    if only.call('run', cmd=c, cwd=d) == 'needs bash\n[exit 199]': bad.append((c, 'should not need Bash', ''))
+    if slow.call('run', cmd=c, cwd=d) != fast.call('run', cmd=c, cwd=d): bad.append((c, 'differs', ''))
 t = time.time()
 PART = os.environ.get('PART')
 if PART: C = [c for i, c in enumerate(C) if i % 3 == int(PART)]
@@ -156,5 +154,5 @@ with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, C))
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
 print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s')
 shutil.rmtree(d, ignore_errors=True)
-if len(sys.argv) < 2 and 'CASES' not in os.environ and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
+if len(sys.argv) < 2 and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
 sys.exit(bool(bad))
