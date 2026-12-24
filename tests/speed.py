@@ -11,7 +11,9 @@ where = os.path.abspath(args[0] if args else '.')
 here = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bloodsh.exe')
 installed = os.path.expanduser(r'~\.bloodsh\bloodsh.exe')
 exe = installed if os.path.exists(installed) else here
-bash = os.path.join(os.path.dirname(os.path.dirname(shutil.which('git') or r'C:\Program Files\Git\cmd\git.exe')), 'bin', 'bash.exe')
+git = shutil.which('git') or r'C:\Program Files\Git\cmd\git.exe'
+# git.exe is one or two folders below the one that has bin\bash.exe.
+bash = next((b for b in (os.path.join(os.path.dirname(git), *up, 'bin', 'bash.exe') for up in (['..'], ['..', '..'])) if os.path.exists(b) and 'mingw' not in os.path.abspath(b)), 'bash')
 ps = '--powershell' in sys.argv
 shell = ['powershell', '-NoLogo', '-NoProfile', '-NonInteractive', '-Command'] if ps else [bash, '-c']
 name = 'PowerShell' if ps else 'Git Bash'
