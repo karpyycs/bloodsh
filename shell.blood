@@ -180,7 +180,9 @@ priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64) -> O
     let whole = false
     try {
         std.sys.Fs.write(log, std.bytes.Bytes.into_vec(data.clone()))?
-        .Some(read_log(log, budget, mut whole)?)
+        let text = read_log(log, budget, mut whole)?
+        if whole { std.sys.Fs.remove(log)? }
+        .Some(text)
     } catch { _ => .None }
 }
 
@@ -216,6 +218,7 @@ priv fn run_kept(c: std.sys.Command, ms: u64, mut running: bool) -> std.sys.Exit
 }
 
 /// The file at `path` if it fits in `budget` bytes, else its start and end with a note between.
+/// Cutting costs the reader another look, so what is cut at all is cut well below the budget.
 priv fn read_log(path: str, budget: u64, mut whole: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close(move fd) catch { _ => {} }
@@ -226,14 +229,83 @@ priv fn read_log(path: str, budget: u64, mut whole: bool) -> str needs { std.sys
         whole = true
         return std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move b))
     }
-    let head = budget / 3
-    let tail = budget - head
+    let keep = std.num.max(budget * 6 / 10, 1_200)
+    let head = keep / 3
+    let tail = keep - head
+    if size <= 16_777_216 {
+        let _ = std.sys.Fs.read_at(fd, 0, size, mut b)?
+        if size <= 1_048_576 {
+            // Without its repeats it may fit.
+            let t = tidy(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(b.clone())))
+            if t.len() <= budget { whole = true; return t }
+        }
+        if cut_lines(b.view_of(), head, tail, path) is .Some(t) { return t }
+        b.clear()
+    }
     let _ = std.sys.Fs.read_at(fd, 0, head, mut b)?
     let first = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move b))
     let e = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(fd, size - tail, tail, mut e)?
     let last = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move e))
     cut_middle(first, last, size, path)
+}
+
+/// The first and last lines of `b`, which lines are missing, and the errors among those. `None` if
+/// the lines are too long for that.
+pub fn cut_lines(b: [u8], head: u64, tail: u64, path: str) -> Option<str> {
+    let a = std.num.min(head, b.len())
+    while a > 0 && b[a - 1] != '\n' { a -= 1 }
+    let z = std.bytes.find_byte(b, b.len() - std.num.min(tail, b.len()), b.len(), '\n') + 1
+    if a == 0 || z >= b.len() || z <= a { return .None }
+    let from = std.bytes.count_byte(b[0..a], '\n') + 1
+    let to = from + std.bytes.count_byte(b[a..z], '\n') - 1
+    let all = to + std.bytes.count_byte(b[z..], '\n') + (if b[b.len() - 1] == '\n' { 0 } else { 1 })
+    let s = std.bytes.Bytes.new()
+    s.push_bytes(b[0..a])
+    s.push_str("[... lines $from-$to of $all cut, full output: $path ...]\n")
+    let bad = errors_in(b, a, z)
+    if bad.len() > 0 {
+        s.push_str("[errors in the cut lines:]\n")
+        let line = from
+        let at = a
+        for p in bad {
+            line += std.bytes.count_byte(b[at..p], '\n')
+            at = p
+            let e = std.bytes.find_byte(b, p, z, '\n')
+            s.push_str("$line: ")
+            s.push_bytes(b[p..std.num.min(e, p + 200)])
+            s.push_byte('\n')
+        }
+        s.push_str("[line ${to + 1} on:]\n")
+    }
+    s.push_bytes(b[z..])
+    .Some(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move s)))
+}
+
+/// Where the first lines that speak of an error start. None when there are many: then it is a file
+/// about errors, not a run that had one.
+priv fn errors_in(b: [u8], lo: u64, hi: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for w in ["error", "Error", "ERROR", "failed", "Failed", "FAILED", "panic", "fatal", "Fatal", "FATAL", "Traceback", "Exception"] {
+        let i = lo
+        let n: u64 = 0
+        loop {
+            let p = std.bytes.find(b, i, hi, std.bytes.of_str(w))
+            if p >= hi { break }
+            n += 1
+            if n > 20 { return [] }
+            while p > lo && b[p - 1] != '\n' { p -= 1 }
+            found.push(p)
+            i = std.bytes.find_byte(b, p, hi, '\n') + 1
+            if i >= hi { break }
+        }
+    }
+    found.sort()
+    let once: Vec<u64> = []
+    for p in found { if once.len() == 0 || once[once.len() - 1] != p { once.push(p) } }
+    if once.len() > 20 { return [] }
+    while once.len() > 6 { let _ = once.pop() catch { _ => 0 } }
+    once
 }
 
 /// Joins the kept start and end of a long output on whole lines.

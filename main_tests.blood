@@ -19,6 +19,13 @@ test "a long output is cut on whole lines" {
     assert s == "one\ntwo\n[... 80 bytes cut, full output: f.txt ...]\nseven\neight\n"
 }
 
+test "a cut names its lines, and shows an error from them" {
+    let b = std.bytes.of_str("one\ntwo\nthree\nmy error\nfive\nsix\nseven\n")
+    assert cut_lines(b, 5, 7, "f") == .Some("one\n[... lines 2-6 of 7 cut, full output: f ...]\n[errors in the cut lines:]\n4: my error\n[line 7 on:]\nseven\n")
+    assert cut_lines(std.bytes.of_str("a\nb\nc\nd\ne"), 2, 3, "f") == .Some("a\n[... lines 2-4 of 5 cut, full output: f ...]\ne")
+    assert cut_lines(std.bytes.of_str("aaaaaaaaaaaa"), 3, 3, "f") is .None
+}
+
 test "an output without line breaks is still cut" {
     assert cut_middle("aaa", "bbb", 10, "f") == "aaa\n[... 4 bytes cut, full output: f ...]\nbbb"
 }

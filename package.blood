@@ -1,7 +1,7 @@
 /// bloodsh: a small, fast shell for AI coding agents on Windows, served over MCP.
 Package {
     name: "bloodsh"
-    version: "0.3.2"
+    version: "0.3.3"
     entry: "bloodsh.main"
     toolchain: "0.0.21"
 }
