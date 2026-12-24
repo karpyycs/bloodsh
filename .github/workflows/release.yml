@@ -1,0 +1,112 @@
+# Builds, tests and releases bloodsh. Change the version in main.blood and package.blood, push, done:
+# it does nothing while that version is already released. "Run workflow" only builds and tests.
+name: release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release
+
+env:
+  BLOOD: 0.0.21
+  BLOOD_SHA256: 14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664
+  # The source tools/awk.patch is made for, and the LLVM tools/awk.profdata is from.
+  BLOOD_COMMIT: 52e79c6de39fa6ab954ca3c5b2a026854b825a0e
+  LLVM: 23.1.7
+  LLVM_SHA256: 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' main.blood)
+          echo "$v" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
+          grep -q "\"$v\"" package.blood || { echo "::error::main.blood says $v, package.blood does not"; exit 1; }
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          if echo "$tags" | grep -Fqx "v$v"; then new=false; else new=true; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "new=$new" >> "$GITHUB_OUTPUT"
+          echo "version $v, new: $new"
+
+  build:
+    needs: version
+    if: needs.version.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The usual one has a short name (RUNNER~1), which Bash and Windows spell differently.
+      TEMP: C:\t
+      TMP: C:\t
+      PYTHONUTF8: 1
+    steps:
+      - run: mkdir -p /c/t
+      - uses: actions/checkout@v7
+      - id: tools
+        uses: actions/cache@v6
+        with:
+          path: |
+            tools/rg.exe
+            tools/awk.exe
+          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'tools/awk.profdata') }}
+      - name: Install Blood and LLVM
+        run: |
+          mkdir -p /c/dl /c/llvm && cd /c/dl
+          get() { curl -fsSL --retry 5 -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
+          get blood.zip "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-windows-x86_64.zip" $BLOOD_SHA256 & b=$!
+          get llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/clang%2Bllvm-$LLVM-x86_64-pc-windows-msvc.tar.zst" $LLVM_SHA256 & l=$!
+          wait $b; wait $l
+          /c/Windows/System32/tar.exe -xf llvm.tar.zst -C 'C:\llvm' --strip-components 1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/bin/lld.exe' '*/lib/clang/*'
+          curl -fsSL --retry 5 -o install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.ps1"
+          echo 'BLOOD_CC=C:\llvm\bin\clang.exe' >> "$GITHUB_ENV"
+          cygpath -w /c/llvm/bin >> "$GITHUB_PATH"
+          cygpath -w ~/.blood/bin >> "$GITHUB_PATH"
+          export BLOOD_CC='C:\llvm\bin\clang.exe' PATH="/c/llvm/bin:$PATH"
+          pwsh -NoProfile -File install.ps1 -ArchivePath 'C:\dl\blood.zip' -ExpectedSha256 $BLOOD_SHA256
+      - name: Get Blood's source
+        if: steps.tools.outputs.cache-hit != 'true'
+        run: |
+          git init -q /c/blood-src && cd /c/blood-src
+          git config core.autocrlf false
+          git fetch -q --depth 1 https://github.com/anomalyco/blood $BLOOD_COMMIT
+          git checkout -q FETCH_HEAD
+      - name: Build, test and package
+        env:
+          BLOOD_SRC: C:\blood-src
+        run: |
+          blood -V; clang --version | head -1; git --version; /usr/bin/gawk --version | head -1
+          sh package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bloodsh
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    needs: [version, build]
+    if: needs.version.outputs.new == 'true' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: bloodsh
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: gh release create "v$V" "bloodsh-$V-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --notes "Unzip it, then follow the README."
