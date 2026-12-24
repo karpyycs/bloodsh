@@ -31,3 +31,9 @@ test "a batch label is one short line" {
 test "text is quoted for JSON" {
     assert quote("a\"b\n") == "\"a\\\"b\\n\""
 }
+
+test "the folder of a Windows path" {
+    assert folder("C:\\tools\\bloodsh.exe") == "C:\\tools"
+    assert folder("C:/tools/bloodsh.exe") == "C:/tools"
+    assert folder("bloodsh.exe") == ""
+}

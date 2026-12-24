@@ -39,6 +39,8 @@ def basics():
     check('no output', r == '[no output]', r)
     r = m.call('run', cmd='pwd', cwd='C:\\Windows')
     check('working folder', r == '/c/Windows\n', r)
+    r = m.call('run', cmd='rg --version | head -1; type grep | head -1; echo "path /b" | grep -c /b')
+    check('search tools are there', re.match(r'(b?grep|ripgrep) .*\ngrep is a function\n1\n$', r), r)
     r = m.call('run', cmd='pwd', cwd='C:\\nope')
     check('missing folder explains itself', 'could not start' in r, r)
     r = m.call('run', cmd="printf 'caf\\xc3\\xa9 \\xff \"q\" \\\\ \\t|'")
