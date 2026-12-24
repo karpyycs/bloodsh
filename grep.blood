@@ -1,0 +1,61 @@
+/// `grep -r` inside a command goes to Blood's own grep, which searches many files at once.
+namespace bloodsh
+
+/// A Bash function named `grep`, handed to every command through its environment. It takes over
+/// only recursive searches of folders whose flags and pattern mean the same in both programs.
+/// Everything else runs the real `grep` with the arguments untouched.
+pub const GREP: str = r#"() {
+  local LC_ALL=C a v p r= inc= exc= kind=basic word= list= same=1 pats=() dirs=() o=() args=("$@")
+  while (($#)); do
+    a=$1; shift
+    case $a in
+      --include=?*) inc=1; o+=(-g "${a#*=}") ;;
+      --exclude=*[!/]) exc=1; o+=(-g "!${a#*=}") ;;
+      --exclude-dir=*[!/]) exc=1; o+=(-g "!${a#*=}/") ;;
+      --color=never|--color=auto) ;;
+      -e) (($#)) || { same=; break; }; pats+=("$1"); shift ;;
+      -[ABCm]) [[ ${1-} == [0-9]* ]] || { same=; break; }; o+=("$a" "$1"); shift ;;
+      -[ABCm][0-9]*) o+=("$a") ;;
+      -*[!rnilwFEH]*[!rnilwFEH]*) same=; break ;;
+      -[rnilwFEH]*)
+        v=${a#-}
+        while [[ $v ]]; do
+          case $v in
+            r*) r=1 ;;
+            F*) kind=fixed ;;
+            E*) kind=extended ;;
+            w*) word=1; o+=(-w) ;;
+            l*) list=1; o+=(-l) ;;
+            [niH]*) o+=("-${v:0:1}") ;;
+            *) same=; break 2 ;;
+          esac
+          v=${v:1}
+        done ;;
+      -*) same=; break ;;
+      *) if ((${#pats[@]})); then dirs+=("$a"); else pats=("$a"); fi ;;
+    esac
+  done
+  [[ $r && ! ($inc && $exc) ]] && ((${#dirs[@]} && ${#pats[@]} == 1)) || same=
+  for a in "${dirs[@]}"; do [[ -d $a && $a != [/-]* && $a != *'\'* && $a != *//* ]] || same=; done
+  p=${pats[0]-}
+  [[ $p && $p != *[!\ -~]* && ! ($word && $p == *[!A-Za-z0-9_]*) ]] || same=
+  if [[ $kind == fixed ]] || { [[ $kind == basic && $p != *[]['.^$*\']* ]]; }; then o+=(-F)
+  else
+    # Only what both regex languages read alike: words, dots, .* and a leading ^; | and () with -E.
+    v=${p#^}; v=${v//.\*/}
+    case $kind in
+      basic) [[ $v == *[]['^$*\+?(){}|']* ]] && same= ;;
+      *) [[ $v == *[]['^$*\+?{}']* || $v == *'||'* || $v == '|'* || $v == *'|' || $v == *'()'* ]] && same= ;;
+    esac
+  fi
+  if [[ $same && $BLOODSH_RG ]]; then
+    o=(--no-config --no-ignore --hidden --no-mmap --no-unicode --encoding none --path-separator / --sort path "${o[@]}" -e "$p" -- "${dirs[@]}")
+    if [[ $list ]]; then MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" --binary "${o[@]}"; return; fi
+    MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" "${o[@]}"; a=$?
+    # Only binary files may match: say so on stderr as grep does, never among the results.
+    ((a == 1)) || return $a
+    MSYS2_ARG_CONV_EXCL='*' "$BLOODSH_RG" --binary "${o[@]}" >&2
+  else
+    command grep "${args[@]}"
+  fi
+}"#

@@ -69,14 +69,26 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" { env.push("$key=$value") }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
-    let here = std.path.parent(std.sys.Process.self_path()?) catch { _ => "" }
-    env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$path;$here\\tools")
+    let tools = "${folder(std.sys.Process.self_path()?)}\\tools" catch { _ => "" }
+    env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$path;$tools")
+    let rg = "$tools\\rg.exe"
+    if std.sys.Fs.exists(rg) catch { _ => false } {
+        env.push("BLOODSH_RG=$rg")
+        env.push("BASH_FUNC_grep%%=$GREP")
+    }
     env.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
     let base = std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
     clean(tmp)
     .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid() })
+}
+
+/// The folder a Windows path is in.
+pub fn folder(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) != '\\' && path.byte(end - 1) != '/' { end -= 1 }
+    if end == 0 { "" } else { path[0..end - 1].clone() }
 }
 
 /// Removes output files older than a day. Best effort: another bloodsh may be doing the same.
