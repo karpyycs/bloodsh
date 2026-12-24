@@ -1,0 +1,33 @@
+namespace bloodsh
+
+priv fn done(text: str, code: u64) -> Done { Done { text: text.clone(), code, ms: 1, timed_out: false } }
+
+test "a clean run shows only its output" {
+    assert show_one(done("hi\n", 0), 1000) == "hi\n"
+    assert show_one(done("", 0), 1000) == "[no output]"
+}
+
+test "a failure shows its exit code" {
+    assert show_one(done("bad", 3), 1000) == "bad\n[exit 3]"
+    let d = done("part\n", 124)
+    d.timed_out = true
+    assert show_one(d, 700) == "part\n[stopped after 700 ms]"
+}
+
+test "a long output is cut on whole lines" {
+    let s = cut_middle("one\ntwo\nthr", "ix\nseven\neight\n", 100, "f.txt")
+    assert s == "one\ntwo\n[... 80 bytes cut, full output: f.txt ...]\nseven\neight\n"
+}
+
+test "an output without line breaks is still cut" {
+    assert cut_middle("aaa", "bbb", 10, "f") == "aaa\n[... 4 bytes cut, full output: f ...]\nbbb"
+}
+
+test "a batch label is one short line" {
+    assert first_line("ls -la") == "ls -la"
+    assert first_line("cat <<E\nx\nE") == "cat <<E..."
+}
+
+test "text is quoted for JSON" {
+    assert quote("a\"b\n") == "\"a\\\"b\\n\""
+}

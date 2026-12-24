@@ -1,0 +1,117 @@
+"""Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
+import os, re, subprocess, sys, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
+from mcp_client import Mcp
+
+EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
+m = Mcp([EXE])
+bad = []
+
+
+def check(name, ok, seen=''):
+    print('ok  ' if ok else 'FAIL', name, '' if ok else ascii(seen)[:300])
+    if not ok:
+        bad.append(name)
+
+
+def timed(*a, **k):
+    t = time.perf_counter()
+    r = m.call(*a, **k)
+    return r, time.perf_counter() - t
+
+
+def alive(secs):
+    """Whether a `sleep <secs>` started by a test is still running."""
+    q = "Get-CimInstance Win32_Process -Filter \"Name='sleep.exe'\" | % CommandLine"
+    out = subprocess.run(['powershell', '-NoProfile', '-Command', q], capture_output=True, text=True).stdout
+    return any(line.rstrip().endswith(str(secs)) for line in out.splitlines())
+
+
+def basics():
+    names = [t['name'] for t in m.req('tools/list')['result']['tools']]
+    check('two tools', names == ['run', 'run_batch'], names)
+
+    r = m.call('run', cmd='echo hi')
+    check('plain output', r == 'hi\n', r)
+    r = m.call('run', cmd='ls /nope; exit 3')
+    check('exit code and stderr', r.endswith('[exit 3]') and 'No such file' in r, r)
+    r = m.call('run', cmd='true')
+    check('no output', r == '[no output]', r)
+    r = m.call('run', cmd='pwd', cwd='C:\\Windows')
+    check('working folder', r == '/c/Windows\n', r)
+    r = m.call('run', cmd='pwd', cwd='C:\\nope')
+    check('missing folder explains itself', 'could not start' in r, r)
+    r = m.call('run', cmd="printf 'caf\\xc3\\xa9 \\xff \"q\" \\\\ \\t|'")
+    check('odd bytes and quotes', r == 'caf\u00e9 \ufffd "q" \\ \t|', r)
+    r = m.call('run', cmd="cat <<'E'\n$HOME `x` \"y\" 'z'\nE")
+    check('heredoc is untouched', r == '$HOME `x` "y" \'z\'\n', r)
+    r = m.call('run', cmd="echo '" + 'x' * 60000 + "' | wc -c")
+    check('60,000 character command', r.strip() == '60001', r)
+    r = m.call('run', cmd='if then')
+    check('syntax error', 'syntax error' in r and '[exit 2]' in r, r)
+
+
+def hangs():
+    r, t = timed('run', cmd='sleep 47 & echo hi')
+    check('background program does not hold the call', r == 'hi\n' and t < 2, (r, t))
+    check('and it ends with the call', not alive(47))
+    r, t = timed('run', cmd='sleep 6 & echo hi', keep=True)
+    check('keep returns at once', r == 'hi\n' and t < 2, (r, t))
+    check('keep leaves it running', alive(6))
+    r, t = timed('run', cmd='sleep 5; echo no', keep=True, timeout_ms=600)
+    check('keep in the foreground is let go', 'left on' in r and t < 2, (r, t))
+    r, t = timed('run', cmd='cat; echo eof')
+    check('input is empty, not awaited', r == 'eof\n' and t < 2, (r, t))
+    r, t = timed('run', cmd='python -c "input()"; echo done')
+    check('python input() is not awaited', 'done' in r and t < 3, (r, t))
+    r, t = timed('run', cmd='echo start; sleep 48; echo no', timeout_ms=700)
+    check('time limit keeps earlier output', r == 'start\n[stopped after 700 ms]' and t < 2, (r, t))
+    check('time limit ends the program', not alive(48))
+
+
+def load():
+    r, t = timed('run', cmd='seq 1 2000000')
+    path = re.search(r'full output: (.+?) \.\.\.\]', r)
+    size = os.path.getsize(path.group(1)) if path else 0
+    check('14 MB output is cut and saved', len(r) < 17000 and r.startswith('1\n2\n') and r.endswith('2000000\n') and size == 14888896, (len(r), size, t))
+
+    r, t = timed('run_batch', cmds=['sleep 1; echo %d' % i for i in range(12)])
+    check('12 commands run together', t < 2.5 and [int(x) for x in re.findall(r'^\d+$', r, re.M)] == list(range(12)), (t, r))
+    r = m.call('run_batch', cmds=['echo a', 'exit 4', 'echo c'])
+    check('one failure does not stop the rest', r == '== 1: echo a\na\n== 2: exit 4\n[exit 4]\n== 3: echo c\nc\n', r)
+    r, t = timed('run_batch', cmds=['seq 1 100000'] * 5)
+    check('batch output stays small', len(r) < 18000, len(r))
+
+    slow = m.start('tools/call', {'name': 'run', 'arguments': {'cmd': 'sleep 3; echo slow'}})
+    r, t = timed('run', cmd='echo quick')
+    check('a slow call does not block another', r == 'quick\n' and t < 1, (r, t))
+    check('and the slow one still answers', slow.get(timeout=10)['result']['content'][0]['text'] == 'slow\n')
+    qs = [m.start('tools/call', {'name': 'run', 'arguments': {'cmd': f'echo {i}'}}) for i in range(200)]
+    got = [q.get(timeout=60)['result']['content'][0]['text'] for q in qs]
+    check('200 calls at once, none mixed up', got == [f'{i}\n' for i in range(200)], got[:5])
+    qs = [m.start('tools/call', {'name': 'run_batch', 'arguments': {'cmds': [f'echo {i}-{j}' for j in range(8)]}}) for i in range(24)]
+    ok = all(all(f'\n{i}-{j}\n' in q.get(timeout=60)['result']['content'][0]['text'] if j == 0 else True for j in range(8)) for i, q in enumerate(qs))
+    check('24 batches at once', ok)
+
+    check('unknown tool', 'error' in m.call('nope'))
+    check('missing argument', 'error' in m.call('run'))
+    check('unknown method', m.req('resources/list')['error']['code'] == -32601)
+    check('only JSON on stdout', not m.bad, m.bad)
+
+
+# The first two groups don't affect each other's timing; the load tests run alone.
+with ThreadPoolExecutor() as pool:
+    for job in [pool.submit(basics), pool.submit(hangs)]:
+        job.result()
+load()
+
+m.start('tools/call', {'name': 'run', 'arguments': {'cmd': 'sleep 49'}})
+time.sleep(.5)
+m.p.stdin.close()
+m.p.wait(5)
+time.sleep(.3)
+check('closing the client ends everything', not alive(49))
+left = [f for f in os.listdir(os.path.join(tempfile.gettempdir(), 'bloodsh')) if f.startswith(f'{m.p.pid}-')]
+print(f'{len(left)} output files left behind')
+print('FAILED: ' + ', '.join(bad) if bad else 'all passed')
+sys.exit(bool(bad))
