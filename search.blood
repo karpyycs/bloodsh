@@ -166,7 +166,7 @@ priv fn word_only(p: str) -> bool {
     true
 }
 
-pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     // The real grep never writes, so it can take whatever is not understood here.
     let real = "${ctx.sh.unix}\\grep.exe"
     let .Some(g) = grep_args(args) else { return program(ctx, real, args, input, feed, quiet, tag)? }
@@ -228,7 +228,7 @@ priv fn grep_here(ctx: Ctx, g: Grep, kind: Kind, input: std.bytes.Bytes) -> Opti
 
 /// `grep -r` for what Blood's grep can't say itself: it finds the files, and they are read here or by
 /// the real grep.
-priv fn grep_found(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn grep_found(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     if ctx.sh.rg.len() == 0 || g.files.len() > 1 || g.count || g.invert || (g.hush && g.list) { return .None }
     let top = if g.files.len() == 0 { "." } else { g.files[0].clone() }
     if !plain_folder(ctx, top) { return .None }
@@ -303,7 +303,7 @@ priv fn must_hold(g: Grep) -> str {
         if to > from && (c == '*' || c == '?' || c == '{' || (c == '\\' && (next == '?' || next == '{'))) { to -= 1 }
         if open == 0 && to > from && to - from > best.len() { best = g.pattern[from..to].clone() }
         if c == '\\' {
-            if next == '(' || next == '{' { open += 1 } else if (next == ')' || next == '}') && open > 0 { open -= 1 }
+            if !g.extended { if next == '(' || next == '{' { open += 1 } else if (next == ')' || next == '}') && open > 0 { open -= 1 } }
             i += 2
         } else if c == '[' {
             i += 1
@@ -315,7 +315,7 @@ priv fn must_hold(g: Grep) -> str {
             }
             i += 1
         } else {
-            if c == '(' || c == '{' { open += 1 } else if (c == ')' || c == '}') && open > 0 { open -= 1 }
+            if g.extended { if c == '(' || c == '{' { open += 1 } else if (c == ')' || c == '}') && open > 0 { open -= 1 } }
             i += 1
         }
         from = i
@@ -364,7 +364,7 @@ priv fn rg_args(g: Grep, kind: Kind, binary: bool) -> Vec<str> {
 }
 
 /// `grep -r`, by Blood's grep. The same rules as the Bash function in `grep.blood`.
-priv fn grep_tree(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn grep_tree(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     if kind is .Other || ctx.sh.rg.len() == 0 || g.files.len() == 0 || (g.count && g.list) || g.invert || g.only || g.hush || g.text { return .None }
     if kind is .Start && holds(g.pattern, "(){}+?|") { return .None }
     for f in g.files { if !plain_folder(ctx, f) { return .None } }
@@ -400,7 +400,6 @@ priv fn grep_text(ctx: Ctx, g: Grep, look: Look, input: std.bytes.Bytes) -> Opti
         let data = if f == "-" { input.clone() } else { read(ctx, f)? }
         data = no_returns(move data)
         let b = data.view_of()
-        if (look is .Made { .. } || look is .Any { .. }) && !ascii_text(b) { return .None }
         // Binary or broken text gets a notice instead of its lines.
         if std.bytes.find_byte(b, 0, b.len(), 0) < b.len() || !std.bytes.is_valid_utf8(b) { fail Skip {} }
         let shown = if f == "-" { "(standard input)" } else { f.clone() }
@@ -412,6 +411,8 @@ priv fn grep_text(ctx: Ctx, g: Grep, look: Look, input: std.bytes.Bytes) -> Opti
             lower(mut folded)
         }
         let hay = if g.fold { folded.view_of() } else { b }
+        if look is .Made { r } { if !ascii_text(b) && !plain_where(r, hay) { return .None } }
+        if look is .Any { all } { if !ascii_text(b) { for r in all { if !plain_where(r, hay) { return .None } } } }
         let n = grep_one(g, look, b, hay, needle.view_of(), if named { shown } else { "" }, mut work, mut out)
         if work.work > TOO_MUCH { fail Skip {} }
         if n > 0 { hit = true; if g.hush { break } }
@@ -429,6 +430,20 @@ priv fn lower(mut b: std.bytes.Bytes) {
     for i in 0..b.len() {
         let c = b.byte(i)
         if c >= 'A' && c <= 'Z' { b.set(i, c + 32) }
+    }
+}
+
+/// Patterns only read ASCII: whether every line that could match `r` is just that.
+priv fn plain_where(r: Pattern, hay: [u8]) -> bool {
+    if r.need.len() == 0 || std.bytes.find_byte(hay, 0, hay.len(), 0) < hay.len() { return false }
+    let i: u64 = 0
+    loop {
+        let q = std.bytes.find(hay, i, hay.len(), std.bytes.of_str(r.need))
+        if q >= hay.len() { return true }
+        let e = std.bytes.find_byte(hay, q, hay.len(), '\n')
+        if !std.bytes.is_ascii(hay[line_start(hay, i, q)..e]) { return false }
+        i = e + 1
+        if i >= hay.len() { return true }
     }
 }
 
@@ -590,7 +605,7 @@ priv fn find_args(args: Vec<str>) -> Option<Find> {
     .Some(f)
 }
 
-pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     let .Some(f) = find_args(args) else {
         if !harmless(args) { fail Skip {} }
         return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
@@ -657,7 +672,7 @@ priv fn walk(ctx: Ctx, f: Find, shown: str, dir: str, depth: u64, mut found: Vec
 }
 
 /// Runs one of our own commands over a list of files.
-priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     // `find` and `xargs` inside each other are for Bash.
     if !can_repeat(run[0]) { fail Skip {} }
     let args = run.clone()
@@ -667,7 +682,7 @@ priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: s
 }
 
 /// Runs a command once for each file, its name in place of `mark`. The code is 1 if any was not 0.
-priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     if run[0].contains(mark) || !can_repeat(run[0]) { fail Skip {} }
     let out = std.bytes.Bytes.new()
     let code: u64 = 0
@@ -682,7 +697,7 @@ priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: boo
     Out { data: move out, code }
 }
 
-pub fn xargs(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+pub fn xargs(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     let i: u64 = 1
     let zero = false
     let maybe = false

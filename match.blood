@@ -17,7 +17,7 @@ pub struct Pattern {
     start: bool
     end: bool
     /// Text every match holds, to pass over lines quickly.
-    need: str
+    pub need: str
     /// The shortest possible match.
     pub least: u64
 }
