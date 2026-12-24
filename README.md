@@ -5,6 +5,7 @@ A shell for AI agents on Windows, kind of like [fastsh](https://github.com/Qwink
 - **It's fast.** Bash is slow to start on Windows, so bloodsh mostly avoids starting it.
 - **It batches.** The agent can fire off a pile of commands at once and get one reply back with everything.
 - **It's small.** Just two tools: `run` and `run_batch`.
+- **It's light on tokens.** Lists name each folder once, `ls -l` drops the columns nobody reads, and long output gets cut, with the full thing saved to a file. About 25% fewer tokens than fastsh over 82 real calls.
 - **It gives the same answers as Bash.** Over 14,000 test commands are checked against real Git Bash.
 
 ## Speed

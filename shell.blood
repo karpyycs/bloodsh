@@ -25,6 +25,8 @@ pub struct Shell {
     pub direct: Vec<str>
     /// `BLOODSH_QUICK`: `off` always uses Bash, `only` never does (for tests).
     pub mode: str
+    /// `BLOODSH_PLAIN=1`: never shortened by `compact` (for tests).
+    pub plain: bool
 }
 
 /// One command to run.
@@ -96,6 +98,7 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     if !(std.sys.Fs.exists(rg) catch { _ => false }) { rg = "" }
     let awk = "$tools\\awk.exe"
     if !(std.sys.Fs.exists(awk) catch { _ => false }) { awk = "" }
+    let plain = (std.sys.Env.var("BLOODSH_PLAIN") ?? "") == "1"
     let mode = std.sys.Env.var("BLOODSH_QUICK") ?? ""
     // `off` is what the tests compare with: nothing of ours in it.
     if rg.len() > 0 && mode != "off" {
@@ -109,7 +112,7 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
     clean(tmp)
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain })
 }
 
 /// The folder a Windows path is in.
@@ -259,6 +262,20 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     done
 }
 
+/// Cuts an output shorter than it was, the whole of it saved like the rest.
+pub fn cut_again(sh: Shell, job: Job, d: Done, budget: u64) -> Done needs { std.sys.Fs } {
+    let now = d.clone()
+    let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
+    let whole = false
+    let size: u64 = 0
+    try {
+        if !d.cut { std.sys.Fs.write(log, std.bytes.of_str(d.text))? }
+        now.text = tidy(read_log(log, budget, mut whole, mut size)?)
+        now.cut = true
+    } catch { _ => return d.clone() }
+    now
+}
+
 /// Output that never touched the disk, cut to the budget with the whole of it saved, like the rest.
 priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64, mut whole: bool) -> Option<str> needs { std.sys.Fs } {
     if data.len() <= budget { return .Some(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(data.clone()))) }
@@ -316,7 +333,7 @@ priv fn read_log(path: str, budget: u64, mut whole: bool, mut size: u64) -> str 
         whole = true
         return std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move b))
     }
-    let keep = std.num.max(budget * 6 / 10, 1_200)
+    let keep = std.num.max(budget * 6 / 10, std.num.min(budget * 8 / 10, 1_200))
     let head = keep / 3
     let tail = keep - head
     if size <= 16_777_216 {
@@ -355,6 +372,8 @@ pub fn cut_lines(b: [u8], head: u64, tail: u64, path: str) -> Option<str> {
         s.push_str("[errors in the cut lines:]\n")
         let line = from
         let at = a
+        // Never more of these than a quarter of what was kept, but always one.
+        let room = (head + tail) / 4
         for p in bad {
             line += std.bytes.count_byte(b[at..p], '\n')
             at = p
@@ -362,6 +381,8 @@ pub fn cut_lines(b: [u8], head: u64, tail: u64, path: str) -> Option<str> {
             s.push_str("$line: ")
             s.push_bytes(b[p..std.num.min(e, p + 200)])
             s.push_byte('\n')
+            if room < std.num.min(e - p, 200) + 100 { break }
+            room -= std.num.min(e - p, 200)
         }
         s.push_str("[line ${to + 1} on:]\n")
     }
@@ -382,8 +403,9 @@ priv fn errors_in(b: [u8], lo: u64, hi: u64) -> Vec<u64> {
             n += 1
             if n > 20 { return [] }
             while p > lo && b[p - 1] != '\n' { p -= 1 }
-            found.push(p)
             i = std.bytes.find_byte(b, p, hi, '\n') + 1
+            // A lone name such as `src/error.c` is part of a list.
+            if std.bytes.find_byte(b, p, i - 1, ' ') < i - 1 { found.push(p) }
             if i >= hi { break }
         }
     }

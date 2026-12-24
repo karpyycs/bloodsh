@@ -7,7 +7,7 @@ pub shareable extern service Info {
     fn scan(dir: [u8], shown: [u8], rules: [u8], want: [u8], how: u64, mut out: [u8]) -> i64 = "bloodsh_scan"
 }
 
-const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+pub const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 /// More files than this are quicker in one real `ls`.
 const LONG_MOST: u64 = 300
 

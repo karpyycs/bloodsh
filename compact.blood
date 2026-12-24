@@ -1,0 +1,119 @@
+/// Says the same in fewer tokens, only in what the agent reads: a pipe or a file never sees this.
+/// Lines in a row that share a folder or a file name it once, and `ls -l` keeps what differs.
+namespace bloodsh
+
+/// `BLOODSH_PLAIN=1` turns it off: the tests compare every byte with Bash.
+pub fn compact(cmd: str, text: str) -> str {
+    let ws = words_of(cmd)
+    // What these print may be a file, and that is shown as it is.
+    for w in ["cat", "sed", "diff", "show", "tee", "patch"] { if has(ws, w) { return text.clone() } }
+    let ls = has(ws, "ls")
+    let search = has(ws, "grep") || has(ws, "rg")
+    let paths = search || ls || has(ws, "find") || has(ws, "ls-files")
+    if !paths { return text.clone() }
+    let lines = text.split("\n")
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < lines.len() {
+        let n: u64 = 0
+        if ls {
+            // `total` goes with the rows under it.
+            let from = if lines[i].starts_with("total ") { i + 1 } else { i }
+            while from + n < lines.len() && !(short_row(lines[from + n]) is .None) { n += 1 }
+            if n >= 3 {
+                for l in lines[from..from + n] { if short_row(l) is .Some(s) { if s.len() > 0 { out.push_str(s); out.push_byte('\n') } } }
+                i = from + n
+                continue
+            }
+        }
+        for kind in 0..2 {
+            if kind == 0 && !search { continue }
+            let cut = if kind == 0 { file_end(lines[i]) } else { folder_end(lines[i]) }
+            if cut < 8 { continue }
+            let top = lines[i][..cut].clone()
+            n = 1
+            while i + n < lines.len() && lines[i + n].starts_with(top) && (if kind == 0 { file_end(lines[i + n]) } else { folder_end(lines[i + n]) }) == cut { n += 1 }
+            if n < (if kind == 0 { 2 } else { 3 }) { n = 0; continue }
+            out.push_str(top)
+            out.push_str(if kind == 0 { "\n" } else { ":\n" })
+            for l in lines[i..i + n] { out.push_byte(' '); out.push_str(l[cut..].clone()); out.push_byte('\n') }
+            break
+        }
+        if n > 1 { i += n; continue }
+        out.push_str(lines[i])
+        if i + 1 < lines.len() { out.push_byte('\n') }
+        i += 1
+    }
+    let s = std.bytes.Bytes.into_str(move out) catch { _ => return text.clone() }
+    // A group ends its last line, whether or not the text did.
+    if !text.ends_with("\n") && s.ends_with("\n") { s = s[..s.len() - 1].clone() }
+    s
+}
+
+priv fn has(ws: Vec<str>, w: str) -> bool { for x in ws { if x == w { return true } }; false }
+
+priv fn words_of(cmd: str) -> Vec<str> {
+    let v: Vec<str> = []
+    let b = std.bytes.of_str(cmd)
+    let from: u64 = 0
+    for i in 0..b.len() + 1 {
+        if i < b.len() && (letter(b[i]) || (b[i] >= '0' && b[i] <= '9') || b[i] == '-' || b[i] == '_' || b[i] == '.' || b[i] >= 128) { continue }
+        if i > from { v.push(cmd[from..i].clone()) }
+        from = i + 1
+    }
+    v
+}
+
+/// `src/a.c:12:text`: where the file's name ends, its colon included. 0 for any other line.
+priv fn file_end(l: str) -> u64 {
+    let b = std.bytes.of_str(l)
+    for i in 0..b.len() {
+        if b[i] == ' ' || b[i] == '\t' { return 0 }
+        if b[i] != ':' || i == 0 { continue }
+        let k = i + 1
+        while k < b.len() && b[k] >= '0' && b[k] <= '9' { k += 1 }
+        if k > i + 1 && k < b.len() && b[k] == ':' { return i + 1 }
+    }
+    0
+}
+
+/// `src/lib/a.c`, and nothing else on the line: where the folder ends, its slash included.
+priv fn folder_end(l: str) -> u64 {
+    let b = std.bytes.of_str(l)
+    let at: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == ' ' || b[i] == '\t' || b[i] == ':' || b[i] == '\r' { return 0 }
+        if b[i] == '/' { at = i + 1 }
+    }
+    if at == b.len() { 0 } else { at }
+}
+
+/// A row of `ls -l` as `size date name`, with `/` after a folder and `*` after a program. Empty for
+/// `.` and `..`. None when it says something out of the ordinary, such as a read-only file.
+pub fn short_row(l: str) -> Option<str> {
+    if l.len() < 40 { return .None }
+    let mode = l[..l.floor_char_boundary(11)].clone()
+    let dir = mode == "drwxr-xr-x "
+    let run = mode == "-rwxr-xr-x "
+    if !dir && !run && mode != "-rw-r--r-- " { return .None }
+    let b = std.bytes.of_str(l)
+    // Words and where they start.
+    let at: Vec<u64> = []
+    for i in 0..b.len() { if b[i] != ' ' && (i == 0 || b[i - 1] == ' ') { at.push(i) } }
+    for m in 5..std.num.min(at.len(), 9) {
+        let p = at[m]
+        if m + 3 >= at.len() || at[m + 1] < p + 4 || !month(l, p) { continue }
+        let size = l[at[m - 1]..p].trim()
+        if size.len() == 0 || std.bytes.of_str(size)[0] < '0' || std.bytes.of_str(size)[0] > '9' { continue }
+        if !dir && l[at[1]..at[2]].trim() != "1" { return .None }
+        let name_at = at[m + 2]
+        while name_at < b.len() && b[name_at] != ' ' { name_at += 1 }
+        let name = l[name_at + 1..].clone()
+        if name == "." || name == ".." { return .Some("") }
+        let when = "${l[p..p + 3]} ${l[at[m + 1]..at[m + 2]].trim()} ${l[at[m + 2]..name_at]}"
+        return .Some(if dir { "$when $name${if name.ends_with("/") { "" } else { "/" }}" } else { "$size $when $name${if run && !name.ends_with("*") { "*" } else { "" }}" })
+    }
+    .None
+}
+
+priv fn month(l: str, p: u64) -> bool { for m in MONTHS { if l[p..].starts_with("$m ") { return true } }; false }

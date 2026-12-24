@@ -1,5 +1,5 @@
 """Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
-import os, re, subprocess, sys, tempfile, time
+import json, os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp, stats_rows
 
@@ -50,6 +50,14 @@ def basics():
     check('heredoc is untouched', r == '$HOME `x` "y" \'z\'\n', r)
     r = m.call('run', cmd="echo '" + 'x' * 60000 + "' | wc -c")
     check('60,000 character command', r.strip() == '60001', r)
+    # As an agent gets it: Antigravity files away a reply over about 9 KB.
+    real = Mcp([EXE], env={'BLOODSH_PLAIN': ''})
+    for cmds in (['seq 1 3000'] * 12, ['echo hi'] + ['cat main.blood'] * 8, ['seq 1 1600'], ['cat main.blood'] * 20):
+        r = real.req('tools/call', {'name': 'run_batch', 'arguments': {'cmds': cmds, 'cwd': os.getcwd()}})
+        size = len(json.dumps(r, separators=(',', ':'), ensure_ascii=False).encode())
+        check(f'{len(cmds)} long outputs fit one reply', size < 9200, size)
+    r = real.call('run', cmd='mkdir -p a/long/one; touch a/long/one/x a/long/one/y a/long/one/z; find a -type f | sort; find a -type f | sort | tail -1', cwd=tempfile.mkdtemp())
+    check('a list names its folder once', r == 'a/long/one/:\n x\n y\n z\n z\n', r)
     r = m.call('run', cmd='if then')
     check('syntax error', 'syntax error' in r and '[exit 2]' in r, r)
 

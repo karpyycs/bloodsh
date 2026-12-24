@@ -1,9 +1,10 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.3.9"
+const VERSION: str = "0.4.0"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
-const DEFAULT_BUDGET: u64 = 10_000
+const DEFAULT_BUDGET: u64 = 8_400
+const REPLY_MOST: u64 = 8_900
 /// Tool calls that can run at once.
 const WORKERS: u64 = 16
 
@@ -146,7 +147,8 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
     let limit = std.num.clamp(a.u64_or("timeout_ms", DEFAULT_TIMEOUT_MS)?, 1, 3_600_000)
     if name == "run" {
         let job = Job { cmd: a.field("cmd")?.as_str()?, cwd, timeout_ms: limit, keep: a.bool_or("keep", false)?, id: "$seq" }
-        let d = run_job(sh, job, DEFAULT_BUDGET)
+        let d = fit(sh, [job.clone()], [run_job(sh, job, DEFAULT_BUDGET)])[0].clone()
+        if !sh.plain { d.text = compact(job.cmd, d.text) }
         let shown = show_one(d, limit)
         note.add(d)
         note.sent = shown.len()
@@ -161,11 +163,14 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
     if jobs.len() == 0 { return text(id, "no commands", true) }
     let share = std.num.max(DEFAULT_BUDGET / jobs.len(), 1_500)
     let results = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(sh, j, share) }
+    let results = fit(sh, jobs, results)
     let s = ""
     for i in 0..jobs.len() {
         s.push("== ${i + 1}: ${first_line(jobs[i].cmd)}\n")
-        s.push(show_one(results[i], limit))
-        note.add(results[i])
+        let d = results[i].clone()
+        if !sh.plain { d.text = compact(jobs[i].cmd, d.text) }
+        s.push(show_one(d, limit))
+        note.add(d)
         if !s.ends_with("\n") { s.push("\n") }
     }
     note.sent = s.len()
@@ -183,9 +188,37 @@ pub fn show_one(d: Done, limit: u64) -> str {
     if s.len() == 0 { "[no output]" } else { s }
 }
 
+/// Antigravity puts a reply over about 9 KB in a file, and reading that is another turn. This cuts the
+/// longest outputs until all of them fit, counted the way they are sent.
+priv fn fit(sh: Shell, jobs: Vec<Job>, results: Vec<Done>) -> Vec<Done> needs { std.sys.Fs } {
+    let sizes: Vec<u64> = []
+    for d in results { sizes.push(quote(d.text).len() + 50) }
+    let most = fair_share(sizes, REPLY_MOST)
+    let all: Vec<Done> = []
+    for i in 0..results.len() {
+        let d = results[i]
+        // Less what the note about the cut takes.
+        all.push(if sizes[i] > most { cut_again(sh, jobs[i], d, std.num.max(most, 400) * d.text.len() / sizes[i] - 150 * d.text.len() / sizes[i]) } else { d.clone() })
+    }
+    all
+}
+
+/// The size over which outputs are cut so that all of them fit in `budget`: small ones stay whole.
+pub fn fair_share(sizes: Vec<u64>, budget: u64) -> u64 {
+    let v = sizes.clone()
+    v.sort()
+    let left = budget
+    for i in 0..v.len() {
+        let each = left / (v.len() - i)
+        if v[i] > each { return std.num.max(each, 300) }
+        left -= v[i]
+    }
+    budget
+}
+
 pub fn first_line(cmd: str) -> str {
     let end = cmd.find("\n") catch { _ => cmd.len() }
-    let cut = cmd.floor_char_boundary(std.num.min(end, 80))
+    let cut = cmd.floor_char_boundary(std.num.min(end, 40))
     if cut < cmd.len() { "${cmd[0..cut]}..." } else { cmd.clone() }
 }
 
