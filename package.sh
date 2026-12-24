@@ -7,12 +7,15 @@ if [ ! -f tools/rg.exe ]; then
   out=$(cygpath -m "$PWD/tools/rg.exe")
   (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build bgrep.main -o "$out")
 fi
-python tests/e2e.py
+python tests/e2e.py &
+e2e=$!
+python tests/grep_same.py
+wait $e2e
 v=$(./bloodsh.exe --version | cut -d' ' -f2)
 d=dist/bloodsh-$v
 rm -rf "$d"
 mkdir -p "$d/tools"
-cp bloodsh.exe install.ps1 LICENSE "$d/"
+cp -r bloodsh.exe install.ps1 LICENSE agent "$d/"
 cp tools/rg.exe tools/RG-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist
