@@ -4,6 +4,8 @@
 param([ValidateSet('all', 'opencode', 'antigravity')][string]$App = 'all', [switch]$Uninstall, [switch]$Only, [string]$ConfigDir = "$env:USERPROFILE\.config\opencode", [string]$Antigravity = "$env:USERPROFILE\.gemini\config", [string]$To = "$env:USERPROFILE\.bloodsh")
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object Text.UTF8Encoding $false
+# Blood runs only as many things at once as there are cores. Commands mostly wait, so allow more.
+$threads = [pscustomobject]@{ BLOOD_THREADS = '16' }
 $opencode = $App -ne 'antigravity'
 # Its `.gemini` folder shows that Antigravity is here.
 $gravity = $App -ne 'opencode' -and (Test-Path (Split-Path $Antigravity))
@@ -44,7 +46,7 @@ if ($opencode) {
     $c.mcp.servers.PSObject.Properties.Remove('bloodsh')
     $keep = @($c.permissions | Where-Object { $_ -and !($_.action -eq 'shell' -and $_.resource -eq '*' -and $_.effect -eq 'deny') })
     if (!$Uninstall) {
-        Set-Prop $c.mcp.servers 'bloodsh' ([pscustomobject]@{ type = 'local'; command = @("$To\bloodsh.exe"); codemode = $false; timeout = [pscustomobject]@{ execution = 3600000 } })
+        Set-Prop $c.mcp.servers 'bloodsh' ([pscustomobject]@{ type = 'local'; command = @("$To\bloodsh.exe"); environment = $threads; codemode = $false; timeout = [pscustomobject]@{ execution = 3600000 } })
         if ($Only) { $keep += [pscustomobject]@{ action = 'shell'; resource = '*'; effect = 'deny' } }
     }
     if ($keep.Count) { Set-Prop $c 'permissions' $keep } else { $c.PSObject.Properties.Remove('permissions') }
@@ -70,7 +72,7 @@ if ($gravity) {
     Clear-Folder $plugin
     if (!$Uninstall) {
         New-Item -ItemType Directory -Force "$plugin\rules" | Out-Null
-        $server = [pscustomobject]@{ mcpServers = [pscustomobject]@{ bloodsh = [pscustomobject]@{ command = "$To\bloodsh.exe"; args = @() } } }
+        $server = [pscustomobject]@{ mcpServers = [pscustomobject]@{ bloodsh = [pscustomobject]@{ command = "$To\bloodsh.exe"; args = @(); env = $threads } } }
         [IO.File]::WriteAllText("$plugin\plugin.json", '{ "name": "bloodsh" }', $utf8)
         [IO.File]::WriteAllText("$plugin\mcp_config.json", ($server | ConvertTo-Json -Depth 8), $utf8)
         [IO.File]::WriteAllText("$plugin\rules\AGENTS.md", $rule, $utf8)

@@ -1,7 +1,8 @@
-import subprocess,json,threading,time,queue
+import subprocess,json,threading,time,queue,os
+ENV={'BLOOD_THREADS':'16'}  # what install.ps1 puts in the app's config
 class Mcp:
     def __init__(s,argv,client='bench'):
-        s.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        s.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,**ENV})
         s.n=0;s.w={};s.l=threading.Lock();s.bad=[]
         threading.Thread(target=s._r,daemon=True).start()
         s.info=s.req('initialize',{'protocolVersion':'2025-06-18','capabilities':{},'clientInfo':{'name':client,'version':'1'}})

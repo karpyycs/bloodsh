@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
+BEGAN = time.time() - 1
 m = Mcp([EXE])
 bad = []
 
@@ -113,7 +114,7 @@ m.p.stdin.close()
 m.p.wait(5)
 time.sleep(.3)
 check('closing the client ends everything', not alive(49))
-left = [f for f in os.listdir(os.path.join(tempfile.gettempdir(), 'bloodsh')) if f.startswith(f'{m.p.pid}-')]
+left = [f for f in os.listdir(os.path.join(tempfile.gettempdir(), 'bloodsh')) if f.startswith(f'{m.p.pid}-') and os.path.getmtime(os.path.join(tempfile.gettempdir(), 'bloodsh', f)) >= BEGAN]
 print(f'{len(left)} output files left behind')
 print('FAILED: ' + ', '.join(bad) if bad else 'all passed')
 sys.exit(bool(bad))

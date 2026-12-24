@@ -77,6 +77,8 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         let key = e.key.to_str() catch { _ => continue }
         let value = e.value.to_str() catch { _ => continue }
         let upper = std.text.ascii_upper_str(key)
+        // Meant for bloodsh itself: the installer sets it.
+        if upper == "BLOOD_THREADS" && value == "16" { continue }
         if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" { env.push("$key=$value") }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
