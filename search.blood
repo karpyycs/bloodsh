@@ -179,6 +179,7 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
     let .Some(g) = grep_args(args) else { return program(ctx, real, args, input, feed, quiet, tag)? }
     let kind = kind_of(g)
     if g.recursive && !leaves_out(g) {
+        if grep_known(ctx, g, kind)? is .Some(o) { return o }
         if grep_small(ctx, g, kind)? is .Some(o) { return o }
         if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o }
         if grep_found(ctx, g, kind, tag)? is .Some(o) { return o }
@@ -233,6 +234,81 @@ priv fn grep_here(ctx: Ctx, g: Grep, kind: Kind, input: std.bytes.Bytes) -> Opti
     }
     if all.len() == 1 { return grep_text(ctx, g, .Made { r: all[0].clone() }, input)? }
     grep_text(ctx, g, .Any { all }, input)?
+}
+
+/// Files with a match up to which they are read here.
+const KNOWN_FILES: u64 = 300
+/// Room for the names of files with a match.
+const NAMES_MOST: u64 = 100_000
+
+/// `grep -r` without starting anything: `scan.c` finds the files that hold the text, and they are read here.
+priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys.Fs, Info } fails { Skip } {
+    if g.word || g.count || g.invert || g.text || (g.hush && g.list) { return .None }
+    let want: Vec<str> = []
+    let ps: Vec<str> = [g.pattern.clone()]
+    for p in g.more { ps.push(p.clone()) }
+    for p in ps {
+        if kind is .Text { want.push(p.clone()); continue }
+        if kind is .Start && g.more.len() == 0 { want.push(p[1..].clone()); continue }
+        // One text for each side of `a|b`.
+        let sides: Vec<str> = if g.extended && !g.fixed && !holds(p, "()[]\\") { p.split("|") } else { [p.clone()] }
+        for s in sides {
+            let one = g.clone()
+            one.pattern = s.clone()
+            want.push(must_hold(one))
+        }
+    }
+    for w in want { if w.len() == 0 || !std.bytes.is_ascii(std.bytes.of_str(w)) || w.contains("\n") { return .None } }
+    let rules: Vec<str> = []
+    let i: u64 = 0
+    while i < g.rest.len() {
+        if g.rest[i] != "-g" || holds(g.rest[i + 1], "[\\{\n") { return .None }
+        rules.push(g.rest[i + 1].clone())
+        i += 2
+    }
+    let texts = std.text.join(want, "\n")
+    let filters = std.text.join(rules, "\n")
+    let fold: u64 = if g.fold { 1 } else { 0 }
+    let files: Vec<str> = []
+    let tops: Vec<(str, str)> = []
+    if g.files.len() == 0 { tops.push((ctx.cwd.clone(), "")) }
+    for f in g.files {
+        if !plain_folder(ctx, f) { return .None }
+        tops.push((winpath(ctx, f) catch { _ => return .None }, if f.ends_with("/") { f.clone() } else { "$f/" }))
+    }
+    let buf = std.buf.filled<u8>(NAMES_MOST, 0)
+    for (dir, shown) in tops {
+        let n = Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST))
+        if n < 0 { return .None }
+        let here: Vec<str> = []
+        let named = std.bytes.Bytes.new()
+        named.push_bytes(std.buf.slice<u8>(buf, 0, n.to_u64()))
+        for f in (named.to_str() catch { _ => return .None }).split("\n") { if f.len() > 0 { if !std.bytes.is_ascii(std.bytes.of_str(f)) { return .None }; here.push(f.clone()) } }
+        here.sort_by { a, b => folder_cmp(a, b) }
+        for f in here { files.push(f.clone()) }
+    }
+    let out = Out { data: std.bytes.Bytes.new(), code: 1 }
+    if files.len() > 0 {
+        if g.list && kind is .Text && !g.fold {
+            for f in files { out.data.push_str(f); out.data.push_byte('\n') }
+            out.code = 0
+        } else {
+            if files.len() > KNOWN_FILES { return .None }
+            let own = g.clone()
+            own.recursive = false
+            own.files = files
+            own.rest = []
+            if g.names == 0 { own.names = 1 }
+            let .Some(o) = (try { grep_here(ctx, own, kind, std.bytes.Bytes.new())? } catch { Skip { late } => if late { fail Skip { late: true } } else { .None } }) else { return .None }
+            out = o
+        }
+    }
+    if g.no_binary || (out.code == 0 && !g.list) || out.code > 1 { return .Some(out) }
+    // `-l` names binary files too, and when only they match grep has its own words for that.
+    for (dir, shown) in tops {
+        if Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold + 2, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST)) != 0 { return .None }
+    }
+    .Some(out)
 }
 
 /// `grep -r` for what Blood's grep can't say itself: it finds the files, and they are read here or by

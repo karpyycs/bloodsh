@@ -13,22 +13,28 @@ A shell for AI agents on Windows, kind of like [fastsh](https://github.com/Qwink
 
 | | total | typical call |
 |---|---|---|
-| bloodsh | 7.5 s | 37 ms |
+| bloodsh | 7.5 s | 36 ms |
 | fastsh | 26.3 s | 94 ms |
 
 Some everyday ones, in milliseconds:
 
 | | Git Bash | fastsh | bloodsh |
 |---|---|---|---|
-| `ls -la` | 49 | 0.4 | 1.1 |
+| `ls -la` | 49 | 0.4 | 0.5 |
 | `cat file \| head -20` | 57 | 0.6 | 0.2 |
 | `awk '{print $1}' file` | 51 | 0.5 | 0.2 |
 | `mkdir`, `touch` and `rm` in one go | 103 | 1.5 | 1.0 |
 | `find` piped to `xargs wc -l` | 149 | 14 | 15 |
 | `git status --short` | 64 | 35 | 34 |
-| `grep -rn` through this repo | 1465 | 3 | 37 |
+| `grep -rn` through this repo | 1465 | 3 | 9 |
 
-fastsh still wins on searching big folders. bloodsh wins on longer scripts, mostly `awk` and pipes.
+fastsh still wins on searching big folders, but it leaves binary files out and bloodsh doesn't. bloodsh wins on longer scripts, mostly `awk` and pipes.
+
+Try it yourself against opencode's default shell (needs Python):
+
+```sh
+python tests/speed.py
+```
 
 ## Install
 

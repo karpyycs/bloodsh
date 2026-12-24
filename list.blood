@@ -1,7 +1,11 @@
 /// `ls -l`, `-la`, `-lh`: the same lines as Git's `ls`.
 namespace bloodsh
 
-pub shareable extern service Info { fn read(path: [u8], mut out: [u64]) -> i32 = "bloodsh_info"; }
+pub shareable extern service Info {
+    fn read(path: [u8], mut out: [u64]) -> i32 = "bloodsh_info"
+    fn owner(new: [u8], mut out: [u8]) -> u64 = "bloodsh_owner"
+    fn scan(dir: [u8], shown: [u8], rules: [u8], want: [u8], how: u64, mut out: [u8]) -> i64 = "bloodsh_scan"
+}
 
 const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 /// More files than this are quicker in one real `ls`.
@@ -25,11 +29,24 @@ pub fn learn_owner(ctx: Ctx, o: Out) needs { std.sys.Fs } {
     }
 }
 
+priv fn the_owner(ctx: Ctx) -> Option<str> needs { std.sys.Fs, Info } {
+    let buf = std.buf.filled<u8>(256, 0)
+    let n = Info.owner(std.bytes.of_str(""), mut std.buf.slice_mut<u8>(mut buf, 0, 256))
+    if n == 0 {
+        let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(owner_file(ctx)) catch { _ => return .None })
+        let _ = Info.owner(std.bytes.of_str(text), mut std.buf.slice_mut<u8>(mut buf, 0, 256))
+        return .Some(text)
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.buf.slice<u8>(buf, 0, n))
+    .Some(b.to_str() catch { _ => return .None })
+}
+
 /// The lines for `names`, which are in the folder `ctx.cwd` or, with `dir`, in that. `total` for a whole folder.
 pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) -> Option<Out> needs { std.sys.Fs, Info } {
     if names.len() > LONG_MOST { return .None }
     for e in ctx.sh.direct { if e.starts_with("TZ=") || e.starts_with("BLOCK_SIZE=") || e.starts_with("LS_") || e.starts_with("TIME_STYLE=") || e.starts_with("BLOCKSIZE=") || e.starts_with("QUOTING_STYLE=") { return .None } }
-    let owner = std.sys.decode_utf8_lossy(std.sys.Fs.read(owner_file(ctx)) catch { _ => return .None })
+    let .Some(owner) = the_owner(ctx) else { return .None }
     if owner.len() < 3 { return .None }
     let rows: Vec<Line> = []
     let blocks: u64 = 0

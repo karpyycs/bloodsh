@@ -30,6 +30,7 @@ pids=
 python tests/direct.py & pids="$pids $!"
 python tests/grep_same.py & pids="$pids $!"
 python tests/grep_big.py & pids="$pids $!"
+python tests/changed.py & pids="$pids $!"
 python tests/write_same.py & pids="$pids $!"
 python tests/awk_same.py & pids="$pids $!"
 for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; done
