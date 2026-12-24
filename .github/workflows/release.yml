@@ -66,7 +66,8 @@ jobs:
         run: |
           mkdir -p /c/dl /c/llvm && cd /c/dl
           get() { curl -fsSL --retry 5 -o "$1" "$2" && echo "$3  $1" | sha256sum -c -; }
-          get blood.zip "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-windows-x86_64.zip" $BLOOD_SHA256 & b=$!
+          z=blood-$BLOOD-windows-x86_64.zip
+          get $z "https://github.com/anomalyco/blood/releases/download/v$BLOOD/$z" $BLOOD_SHA256 & b=$!
           get llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/clang%2Bllvm-$LLVM-x86_64-pc-windows-msvc.tar.zst" $LLVM_SHA256 & l=$!
           wait $b; wait $l
           # It needs more memory to unpack than tar allows itself.
@@ -74,9 +75,12 @@ jobs:
           curl -fsSL --retry 5 -o install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.ps1"
           echo 'BLOOD_CC=C:\llvm\bin\clang.exe' >> "$GITHUB_ENV"
           cygpath -w /c/llvm/bin >> "$GITHUB_PATH"
-          cygpath -w ~/.blood/bin >> "$GITHUB_PATH"
+          cygpath -w /c/blood/bin >> "$GITHUB_PATH"
           export BLOOD_CC='C:\llvm\bin\clang.exe' PATH="/c/llvm/bin:$PATH"
-          pwsh -NoProfile -File install.ps1 -ArchivePath 'C:\dl\blood.zip' -ExpectedSha256 $BLOOD_SHA256
+          # The installer wants a list of checksums beside the zip.
+          echo "$BLOOD_SHA256  $z" > SHA256SUMS.txt
+          pwsh -NoProfile -File install.ps1 -ArchivePath C:/dl/$z -ExpectedSha256 $BLOOD_SHA256 -InstallRoot C:/blood -NoPathUpdate
+          /c/blood/bin/blood -V
       - name: Get Blood's source
         if: steps.tools.outputs.cache-hit != 'true'
         run: |
