@@ -1,0 +1,182 @@
+/// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
+namespace bloodsh
+
+const VERSION: str = "0.1.0"
+const DEFAULT_TIMEOUT_MS: u64 = 120_000
+const DEFAULT_BUDGET: u64 = 16_000
+/// Tool calls that can run at once.
+const WORKERS: u64 = 16
+
+const TOOLS: str = """
+[{"name":"run","description":"Run one bash command (Git Bash on Windows). Starting a program is slow here: never loop a program over files, pass many files to one (find ... -exec wc -l {} +, one awk). Use rg, not grep -r. Use run_batch for 2+ independent commands.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"let programs started with & keep running, e.g. dev servers"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time and get every result in one reply. Do all reads, searches and checks you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
+"""
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    if std.sys.Env.arg(0) is .Some(a) {
+        if a == "--version" {
+            std.sys.Stdio.write_out("bloodsh $VERSION\n") catch { _ => {} }
+            return 0
+        }
+    }
+    let .Some(sh) = open_shell() else {
+        std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
+        return 1
+    }
+    provide { std.tasks.PoolTasks } { serve(sh) }
+    0
+}
+
+/// One message waiting for a worker.
+priv struct Request {
+    line: str
+    seq: u64
+}
+
+/// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
+/// in one agent never blocks another.
+priv fn serve(sh: Shell) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let out = Mutex.new(0u64)
+    let queue = std.sync.Channel.unbounded<Request>()
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { workers.push_linear(fork { work(sh, queue, out) }) }
+        read_requests(queue)
+        // The client is gone: end now. Windows ends every running command with this process.
+        std.sys.Process.exit(0)
+        queue.close()
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    std.sync.Channel.release(move queue)
+    let _ = Mutex.into_inner(move out)
+}
+
+priv fn work(sh: Shell, queue: std.sync.Channel<Request>, out: Mutex<u64>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    while (try queue.recv()).ok() is .Some(r) { answer(sh, r.line, r.seq, out) }
+}
+
+priv fn read_requests(queue: std.sync.Channel<Request>) needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.new()
+    let seq: u64 = 0
+    loop {
+        let got = std.sys.Stdio.read_in(mut buf) catch { _ => 0 }
+        if got == 0 { return }
+        let from: u64 = 0
+        while line_end(buf, from) is .Some(end) {
+            let line = std.sys.decode_utf8_lossy(buf.view_of()[from..end].to_vec())
+            from = end + 1
+            if line.trim().len() == 0 { continue }
+            seq += 1
+            let _ = queue.send(Request { line, seq })
+        }
+        if from > 0 {
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(buf.view_of()[from..buf.len()])
+            buf = move rest
+        }
+    }
+}
+
+priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
+    let v = b.view_of()
+    for i in from..v.len() {
+        if v[i] == '\n' { return .Some(i) }
+    }
+    .None
+}
+
+/// Handles one message and writes the reply, if it needs one.
+priv fn answer(sh: Shell, line: str, seq: u64, out: Mutex<u64>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let reply = handle(sh, line, seq)
+    if reply.len() == 0 { return }
+    reply.push("\n")
+    out.with { mut n =>
+        n += 1
+        std.sys.Stdio.write_out(reply) catch { _ => {} }
+    }
+}
+
+/// The reply to one JSON-RPC message, or `""` for a notification.
+pub fn handle(sh: Shell, line: str, seq: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let id = "null"
+    try {
+        let msg = std.json.Cursor.new(line)
+        let .Some(raw_id) = msg.get_field("id")? else { return "" }
+        id = std.sys.decode_utf8_lossy(raw_id.raw()?.to_vec())
+        let method = msg.str_or("method", "")?
+        match method {
+            "initialize" => {
+                let v = "2025-06-18"
+                if msg.get_field("params")? is .Some(p) { v = p.str_or("protocolVersion", v)? }
+                let info = "\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodsh\",\"version\":"
+                ok(id, "{\"protocolVersion\":${quote(v)},$info\"$VERSION\"}}")
+            },
+            "ping" => ok(id, "{}"),
+            "tools/list" => ok(id, "{\"tools\":$TOOLS}"),
+            "tools/call" => call(sh, id, msg.field("params")?, seq)?,
+            _ => error(id, "-32601", "unknown method: $method"),
+        }
+    } catch {
+        std.json.Bad { .. } => error(id, "-32602", "bad request: check the arguments"),
+    }
+}
+
+priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.json.Bad } {
+    let name = p.field("name")?.as_str()?
+    let a = p.field("arguments")?
+    let cwd = a.str_or("cwd", "")?
+    let limit = std.num.clamp(a.u64_or("timeout_ms", DEFAULT_TIMEOUT_MS)?, 1, 3_600_000)
+    if name == "run" {
+        let job = Job { cmd: a.field("cmd")?.as_str()?, cwd, timeout_ms: limit, keep: a.bool_or("keep", false)?, id: "$seq" }
+        let d = run_job(sh, job, DEFAULT_BUDGET)
+        return text(id, show_one(d, limit), false)
+    }
+    if name != "run_batch" { return error(id, "-32602", "unknown tool: $name") }
+    let jobs: Vec<Job> = []
+    let list = a.field("cmds")?
+    while list.next_elem()? is .Some(c) {
+        jobs.push(Job { cmd: c.as_str()?, cwd: cwd.clone(), timeout_ms: limit, keep: false, id: "$seq-${jobs.len()}" })
+    }
+    if jobs.len() == 0 { return text(id, "no commands", true) }
+    let share = std.num.max(DEFAULT_BUDGET / jobs.len(), 1_500)
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(sh, j, share) }
+    let s = ""
+    for i in 0..jobs.len() {
+        s.push("== ${i + 1}: ${first_line(jobs[i].cmd)}\n")
+        s.push(show_one(results[i], limit))
+        if !s.ends_with("\n") { s.push("\n") }
+    }
+    text(id, s, false)
+}
+
+/// The output, plus a line only when something went wrong: a clean run costs no extra tokens.
+pub fn show_one(d: Done, limit: u64) -> str {
+    let s = d.text.clone()
+    if d.timed_out || d.code != 0 {
+        if s.len() > 0 && !s.ends_with("\n") { s.push("\n") }
+        if d.timed_out { s.push("[stopped after $limit ms]") } else { s.push("[exit ${d.code}]") }
+    }
+    if d.running { s.push("[still running after $limit ms, left on]") }
+    if s.len() == 0 { "[no output]" } else { s }
+}
+
+pub fn first_line(cmd: str) -> str {
+    let end = cmd.find("\n") catch { _ => cmd.len() }
+    let cut = cmd.floor_char_boundary(std.num.min(end, 80))
+    if cut < cmd.len() { "${cmd[0..cut]}..." } else { cmd.clone() }
+}
+
+pub fn quote(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 16)
+    std.json.push_str(mut b, s)
+    b.to_str() catch { _ => "\"\"" }
+}
+
+priv fn ok(id: str, result: str) -> str { "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}" }
+
+priv fn error(id: str, code: str, message: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${quote(message)}}}"
+}
+
+priv fn text(id: str, body: str, is_error: bool) -> str {
+    ok(id, "{\"content\":[{\"type\":\"text\",\"text\":${quote(body)}}],\"isError\":$is_error}")
+}
