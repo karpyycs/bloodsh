@@ -63,7 +63,7 @@ pub fn check(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip
             "-z" => return a[1].len() == 0,
             "-e" | "-f" | "-d" | "-s" => {
                 if a[1].len() == 0 { return false }
-                let path = at(ctx.cwd, a[1])?
+                let path = winpath(ctx, a[1])?
                 if !(std.sys.Fs.exists(path) catch { _ => fail Skip {} }) {
                     // `name` also finds `name.exe`.
                     if std.sys.Fs.exists("$path.exe") catch { _ => fail Skip {} } { fail Skip {} }
@@ -145,10 +145,14 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
     if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || p.contains("/.") || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip {} }
     // The real spelling of each part, and none that Git shows under another name, such as `/tmp`.
     let low = std.text.ascii_lower_str(p)
-    for w in [ctx.sh.tmp.clone(), ctx.sh.unix.clone()] {
+    // Your temporary files are `/tmp`.
+    let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
+    if tmp.contains("~") { fail Skip {} }
+    let in_tmp = low == tmp || low.starts_with("$tmp/")
+    for w in [ctx.sh.unix.clone()] {
         let up = std.text.ascii_lower_str(folder(folder(w))).replace("\\", "/")
         let same = std.text.ascii_lower_str(folder(w)).replace("\\", "/")
-        if low == same || low.starts_with("$same/") || low.starts_with("$up/usr") || (w == ctx.sh.unix && (low == up || low.starts_with("$up/"))) { fail Skip {} }
+        if low == same || low.starts_with("$same/") || low.starts_with("$up/usr") || low == up || low.starts_with("$up/") { fail Skip {} }
     }
     let base = "${p[..1]}:/"
     let shown = "/${std.text.ascii_lower_str(p[..1].clone())}"
@@ -160,5 +164,5 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
         base = "$base$part/"
         shown = "$shown/$part"
     }
-    shown
+    if in_tmp { "/tmp${p[tmp.len()..]}" } else { shown }
 }

@@ -1,4 +1,12 @@
 import subprocess,json,threading,time,queue,os
+def stats_rows(path,least=1):
+    """The whole lines of a stats file. A line is written just after its answer, so give it a moment."""
+    end=time.time()+10
+    while True:
+        t=open(path,encoding='utf-8').read() if os.path.exists(path) else ''
+        rows=[l.split('\t') for l in t.split('\n')[:-1]]
+        if len(rows)>=least or time.time()>end: return rows
+        time.sleep(.05)
 ENV={'BLOOD_THREADS':'16','BLOODSH_STATS':'off'}  # the first is what the installer puts in the app's config
 class Mcp:
     def __init__(s,argv,client='bench',env={}):

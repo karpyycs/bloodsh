@@ -1,0 +1,234 @@
+/// `find` without starting it: names, types, sizes, times, `-o`, brackets and `-prune`.
+namespace bloodsh
+
+/// One part of what `find` was asked. `op` is `&`, `|` and `!` over `kids`, or a test of its own.
+struct Ask { op: u8, kids: Vec<Ask>, glob: str = "", n: i64 = 0, how: i64 = 0, unit: i64 = 1 }
+
+struct Find {
+    roots: Vec<str>
+    ask: Ask
+    depth: u64 = 1_000
+    least: u64 = 0
+    zero: bool = false
+    /// `-print`, `-print0` or `-exec` is in there: nothing else prints.
+    acts: bool = false
+    run: Vec<str>
+    /// `-exec ... \;`: once for each file.
+    each: bool = false
+    now: i64 = 0
+}
+
+/// A file as the tests see it, and what they said about it.
+struct Seen { path: str, shown: str, name: str, file: bool, dir: bool, print: bool = false, prune: bool = false, len: Option<u64> = .None, time: i64 = 0 }
+
+priv fn holds_any(s: str, any: str) -> bool {
+    for c in std.bytes.of_str(s) { if std.bytes.find_byte(any, 0, any.len(), c) < any.len() { return true } }
+    false
+}
+
+/// `+5`, `-5` or `5`
+priv fn amount(v: str) -> Option<(i64, i64)> {
+    let how: i64 = if v.starts_with("+") { 1 } else if v.starts_with("-") { -1 } else { 0 }
+    let .Some(n) = number(if how == 0 { v.clone() } else { v[1..].clone() }) else { return .None }
+    .Some((how, n.to_i64()))
+}
+
+priv fn any_of(ctx: Ctx, a: Vec<str>, mut i: u64, mut f: Find, depth: u64) -> Option<Ask> needs { std.sys.Fs } {
+    let kids: Vec<Ask> = []
+    loop {
+        kids.push(all_of(ctx, a, mut i, mut f, depth)?)
+        if i >= a.len() || (a[i] != "-o" && a[i] != "-or") { break }
+        i += 1
+    }
+    if kids.len() == 1 { return .Some(kids[0].clone()) }
+    .Some(Ask { op: '|', kids })
+}
+
+priv fn all_of(ctx: Ctx, a: Vec<str>, mut i: u64, mut f: Find, depth: u64) -> Option<Ask> needs { std.sys.Fs } {
+    let kids: Vec<Ask> = []
+    while i < a.len() && a[i] != "-o" && a[i] != "-or" && a[i] != ")" {
+        if (a[i] == "-a" || a[i] == "-and") && kids.len() > 0 { i += 1 }
+        kids.push(one_of(ctx, a, mut i, mut f, depth, kids.len() == 0)?)
+    }
+    if kids.len() == 0 && a.len() > 0 { return .None }
+    .Some(Ask { op: '&', kids })
+}
+
+priv fn one_of(ctx: Ctx, a: Vec<str>, mut i: u64, mut f: Find, depth: u64, first: bool) -> Option<Ask> needs { std.sys.Fs } {
+    if i >= a.len() || depth > 20 { return .None }
+    let w = a[i].clone()
+    i += 1
+    if w == "!" || w == "-not" { return .Some(Ask { op: '!', kids: [one_of(ctx, a, mut i, mut f, depth + 1, false)?] }) }
+    if w == "(" {
+        let k = any_of(ctx, a, mut i, mut f, depth + 1)?
+        if i >= a.len() || a[i] != ")" { return .None }
+        i += 1
+        return .Some(k)
+    }
+    match w {
+        "-print" => { if f.acts { return .None }; f.acts = true; return .Some(Ask { op: 'o', kids: [] }) },
+        "-print0" => { if f.acts { return .None }; f.acts = true; f.zero = true; return .Some(Ask { op: 'o', kids: [] }) },
+        "-prune" => return .Some(Ask { op: 'x', kids: [] }),
+        "-empty" => return .Some(Ask { op: 'e', kids: [] }),
+        _ => {},
+    }
+    if i >= a.len() { return .None }
+    let v = a[i].clone()
+    i += 1
+    match w {
+        "-type" => { if v != "f" && v != "d" { return .None }; .Some(Ask { op: v.byte(0), kids: [] }) },
+        "-name" => { if v.len() == 0 || holds_any(v, "[\\/") { return .None }; .Some(Ask { op: 'n', kids: [], glob: v }) },
+        "-iname" => { if v.len() == 0 || holds_any(v, "[\\/") || !std.bytes.is_ascii(std.bytes.of_str(v)) { return .None }; .Some(Ask { op: 'i', kids: [], glob: std.text.ascii_lower_str(v) }) },
+        "-path" | "-wholename" => { if v.len() == 0 || holds_any(v, "[\\") || (v.ends_with("/") && v != "/") { return .None }; .Some(Ask { op: 'p', kids: [], glob: v }) },
+        "-ipath" => { if v.len() == 0 || holds_any(v, "[\\") || v.ends_with("/") || !std.bytes.is_ascii(std.bytes.of_str(v)) { return .None }; .Some(Ask { op: 'P', kids: [], glob: std.text.ascii_lower_str(v) }) },
+        // Anywhere but in front the real one has a word to say about these.
+        "-maxdepth" => { f.depth = number(v)?; if !first || depth > 0 { return .None }; .Some(Ask { op: '&', kids: [] }) },
+        "-mindepth" => { f.least = number(v)?; if !first || depth > 0 { return .None }; .Some(Ask { op: '&', kids: [] }) },
+        "-size" => {
+            let unit: i64 = if v.ends_with("c") { 1 } else if v.ends_with("k") { 1024 } else if v.ends_with("M") { 1_048_576 } else if v.ends_with("G") { 1_073_741_824 } else { 512 }
+            let (how, n) = amount(if unit == 512 && !v.ends_with("b") { v } else { v[..std.num.max(v.len(), 1) - 1].clone() })?
+            .Some(Ask { op: 's', kids: [], how, n, unit })
+        },
+        "-mtime" => { let (how, n) = amount(v)?; .Some(Ask { op: 'm', kids: [], how, n }) },
+        "-mmin" => { let (how, n) = amount(v)?; if how == 0 { return .None }; .Some(Ask { op: 'M', kids: [], how, n }) },
+        "-newer" => {
+            let path = winpath(ctx, v) catch { _ => return .None }
+            let s = std.sys.Fs.stat(path) catch { _ => return .None }
+            if !(s.kind is .File) && !(s.kind is .Dir) { return .None }
+            .Some(Ask { op: 'w', kids: [], n: s.modified.ns })
+        },
+        "-exec" => {
+            // Only as the last word of a plain list.
+            if depth > 0 || a[0] == "-o" { return .None }
+            for x in a { if x == "-o" || x == "-or" || x == "-print" || x == "-print0" { return .None } }
+            f.run.push(v)
+            f.acts = true
+            if a[a.len() - 1] == ";" {
+                while i + 1 < a.len() { if a[i] == ";" { return .None }; f.run.push(a[i].clone()); i += 1 }
+                f.each = true
+                i = a.len()
+                return .Some(Ask { op: 'o', kids: [] })
+            }
+            while i < a.len() && a[i] != "{}" { f.run.push(a[i].clone()); i += 1 }
+            if i + 2 != a.len() || a[i + 1] != "+" { return .None }
+            i = a.len()
+            .Some(Ask { op: 'o', kids: [] })
+        },
+        _ => .None,
+    }
+}
+
+priv fn find_args(ctx: Ctx, args: Vec<str>) -> Option<Find> needs { std.sys.Fs, std.sys.Clock } {
+    let f = Find { roots: [], ask: Ask { op: '&', kids: [] }, run: [], now: std.sys.Clock.wall().ns }
+    let i: u64 = 1
+    while i < args.len() && !args[i].starts_with("-") && args[i] != "!" && args[i] != "(" { f.roots.push(args[i].clone()); i += 1 }
+    if f.roots.len() == 0 { f.roots.push(".") }
+    let a = args[i..].to_vec()
+    if a.len() > 0 {
+        // The depths may stand behind each other in front.
+        let head: u64 = 0
+        while head + 1 < a.len() && (a[head] == "-maxdepth" || a[head] == "-mindepth") {
+            let n = number(a[head + 1])?
+            if a[head] == "-maxdepth" { f.depth = n } else { f.least = n }
+            head += 2
+        }
+        let rest = a[head..].to_vec()
+        if rest.len() > 0 {
+            let k: u64 = 0
+            f.ask = any_of(ctx, rest, mut k, mut f, 0)?
+            if k != rest.len() { return .None }
+        }
+    }
+    .Some(f)
+}
+
+/// Whether `s` passes. Notes what `-print` and `-prune` ask for on the way.
+priv fn passes(f: Find, a: Ask, mut s: Seen) -> bool needs { std.sys.Fs } fails { Skip } {
+    match a.op {
+        '&' => { for k in a.kids { if !passes(f, k, mut s)? { return false } }; true },
+        '|' => { for k in a.kids { if passes(f, k, mut s)? { return true } }; false },
+        '!' => !passes(f, a.kids[0], mut s)?,
+        'f' => s.file,
+        'd' => s.dir,
+        'n' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(s.name)),
+        'i' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.name))),
+        'p' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(s.shown)),
+        'P' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.shown))),
+        'o' => { s.print = true; true },
+        'x' => { s.prune = true; true },
+        'e' => if s.dir { (std.sys.Fs.list(s.path) catch { _ => fail Skip {} }).len() == 0 } else if s.file { (std.sys.Fs.stat(s.path) catch { _ => fail Skip {} }).len == 0 } else { fail Skip {} },
+        _ => {
+            if !s.dir && !s.file { fail Skip {} }
+            let time = s.time
+            let len: u64 = 0
+            if s.len is .Some(n) { len = n } else { let t = std.sys.Fs.stat(s.path) catch { _ => fail Skip {} }; time = t.modified.ns; len = t.len }
+            if a.op == 'w' { return time > a.n }
+            if a.op == 'M' { return if a.how > 0 { f.now - time > a.n * 60_000_000_000 } else { f.now - time < a.n * 60_000_000_000 } }
+            if a.op == 'm' && time > f.now { fail Skip {} }
+            let have = if a.op == 's' { ((if s.dir { 0 } else { len.to_i64() }) + a.unit - 1) / a.unit } else { (f.now - time) / 86_400_000_000_000 }
+            if a.how > 0 { have > a.n } else if a.how < 0 { have < a.n } else { have == a.n }
+        },
+    }
+}
+
+/// Tests one file. False when `-prune` says to stay out of it.
+priv fn meet(f: Find, mut s: Seen, deep: bool, mut found: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip } {
+    if !deep { return true }
+    let yes = passes(f, f.ask, mut s)?
+    if if f.acts { s.print } else { yes } { found.push(s.shown.clone()) }
+    !s.prune
+}
+
+pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let .Some(f) = find_args(ctx, args) else {
+        if !harmless(args) { fail Skip {} }
+        return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
+    }
+    let found: Vec<str> = []
+    for r in f.roots {
+        if r.contains("//") { fail Skip {} }
+        if f.roots.len() == 1 && what_is(ctx, r)? == NO_FILE { return trouble("find: '$r': $NO_FILE", 1) }
+        let path = winpath(ctx, r)?
+        let k = std.sys.Fs.stat(path)?.kind catch { _ => fail Skip {} }
+        if std.sys.Clock.now() > ctx.until || (!(k is .Dir) && (!(k is .File) || r.ends_with("/"))) { fail Skip {} }
+        // The start folder itself, under the last part of the name it was given.
+        let parts = (if r.ends_with("/") { r[..r.len() - 1].clone() } else { r.clone() }).split("/")
+        let s = Seen { path: path.clone(), shown: r.clone(), name: parts[parts.len() - 1].clone(), file: k is .File, dir: k is .Dir }
+        let on = meet(f, mut s, f.least == 0, mut found)?
+        if on && k is .Dir { walk(ctx, f, if r.ends_with("/") { r.clone() } else { "$r/" }, path, 1, mut found)? }
+    }
+    if f.run.len() > 0 {
+        if found.len() == 0 { return Out { data: std.bytes.Bytes.new(), code: 0 } }
+        if f.each { return Out { data: for_each(ctx, f.run, "{}", found, quiet, tag)?.data, code: 0 } }
+        let o = over_files(ctx, f.run, found, quiet, tag)?
+        if o.code != 0 { o.code = 1 }
+        return o
+    }
+    let out = std.bytes.Bytes.new()
+    for p in found { out.push_str(p); out.push_byte(if f.zero { 0u8 } else { '\n' }) }
+    Out { data: move out, code: 0 }
+}
+
+/// Whether a test looks at sizes or times.
+priv fn asks_more(a: Ask) -> bool {
+    for k in a.kids { if asks_more(k) { return true } }
+    a.op == 's' || a.op == 'm' || a.op == 'M' || a.op == 'w'
+}
+
+priv fn walk(ctx: Ctx, f: Find, shown: str, dir: str, depth: u64, mut found: Vec<str>) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+    if depth > f.depth { return }
+    let list = std.sys.Fs.list(dir) catch { _ => fail Skip {} }
+    if std.sys.Clock.now() > ctx.until { fail Skip { late: true } }
+    list.sort_by { a, b => upper_cmp(a.name, b.name) }
+    // Sizes and times of a big folder, several at once.
+    let ahead: Vec<Option<(u64, i64)>> = []
+    if list.len() > 40 && asks_more(f.ask) { ahead = std.tasks.par_map_dynamic(list, 16) { e => { let t = std.sys.Fs.stat("$dir/${e.name}")?; .Some((t.len, t.modified.ns)) } catch { _ => .None } } }
+    for k in 0..list.len() {
+        let e = list[k].clone()
+        if !std.bytes.is_ascii(std.bytes.of_str(e.name)) { fail Skip {} }
+        let s = Seen { path: "$dir/${e.name}", shown: "$shown${e.name}", name: e.name.clone(), file: e.kind is .File, dir: e.kind is .Dir }
+        if ahead.len() > 0 { if ahead[k] is .Some(t) { s.len = .Some(t.0); s.time = t.1 } }
+        let on = meet(f, mut s, depth >= f.least, mut found)?
+        if on && s.dir { walk(ctx, f, "${s.shown}/", s.path, depth + 1, mut found)? }
+    }
+}

@@ -54,3 +54,13 @@ test "tidy drops colours, old progress and repeats, and says so" {
     assert tidy("$l$l$l$l${l}end") == "$l[the same line 4 more times]\nend"
     assert tidy("") == ""
 }
+
+test "a Windows path without quotes keeps its folders" {
+    assert windows_paths("cat C:\\Users\\me\\a.txt | wc -l") == "cat C:/Users/me/a.txt | wc -l"
+    assert windows_paths("cd C:\\a\\b && ls D:\\new\\*.txt") == "cd C:/a/b && ls D:/new/*.txt"
+    assert windows_paths("cat \"C:\\a\\b\" 'C:\\c' C:\\d") == "cat \"C:\\a\\b\" 'C:\\c' C:/d"
+    assert windows_paths("ls C:\\Program\\ Files\\x") == "ls C:/Program\\ Files/x"
+    assert windows_paths("grep 'a:\\b' f; echo a:\\\\b x\\:\\y") == "grep 'a:\\b' f; echo a:\\\\b x\\:\\y"
+    assert windows_paths("cat <<E\nC:\\a\nE") == "cat <<E\nC:\\a\nE"
+    assert windows_paths("X=C:\\a\\b sh x") == "X=C:/a/b sh x"
+}

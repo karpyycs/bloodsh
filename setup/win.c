@@ -46,6 +46,14 @@ int32_t setup_app_icon(const uint8_t *path, size_t path_len, uint8_t *out, size_
     return ok;
 }
 
+// How high a window can be here, without the taskbar.
+int32_t setup_room(void) {
+    RECT r;
+    UINT dpi = GetDpiForSystem();
+    if (!dpi || !SystemParametersInfoW(SPI_GETWORKAREA, 0, &r, 0)) return 700;
+    return (int32_t)((r.bottom - r.top) * 96 / (LONG)dpi);
+}
+
 static wchar_t *widen(const uint8_t *s, size_t len) {
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)len, NULL, 0);
     wchar_t *w = calloc((size_t)n + 1, sizeof *w);

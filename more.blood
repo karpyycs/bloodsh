@@ -1,0 +1,499 @@
+/// Small programs of Git Bash that agents use all day, without starting them. Each answers `.None`
+/// for what it does not know, and then the real one runs.
+namespace bloodsh
+
+/// Names Bash answers for itself.
+const BUILTINS: [str; 46] = ["alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "popd", "printf", "pushd", "pwd", "read", "readonly", "return", "set", "shift", "source", "test", "true", "type", "wait"]
+const NO_FILE: str = "No such file or directory"
+
+pub fn more_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    match args[0] {
+        "dirname" => dirname(args),
+        "seq" => seq(args),
+        "nl" => nl(ctx, args, input)?,
+        "tac" => tac(ctx, args, input)?,
+        "paste" => paste(ctx, args, input)?,
+        "md5sum" | "sha1sum" | "sha256sum" => sums(ctx, args, input)?,
+        "date" => date(ctx, args),
+        "stat" => stat_as(ctx, args)?,
+        "du" => du(ctx, args)?,
+        "realpath" | "readlink" => real_path(ctx, args)?,
+        "which" => which(ctx, args),
+        "command" => if args.len() > 2 && args[1] == "-v" { which(ctx, args) } else { fail Skip {} },
+        "sleep" => sleep(ctx, args)?,
+        _ => .None,
+    }
+}
+
+/// Another language has other words and another order.
+pub fn odd_locale(ctx: Ctx) -> bool {
+    for e in ctx.sh.direct { if (e.starts_with("LC_") || e.starts_with("LANG=")) && !e.ends_with("=") { return true } }
+    false
+}
+
+/// Output with what the program says on stderr after it.
+pub fn trouble(said: str, code: u64) -> Out { Out { data: std.bytes.Bytes.new(), code, err: "$said\n", mix: "$said\n" } }
+
+/// Why `f` can't be read, in the words of Git's programs, or nothing when it can.
+pub fn no_read(ctx: Ctx, f: str) -> str needs { std.sys.Fs } fails { Skip } {
+    let why = what_is(ctx, f)?
+    if why != "" { for c in std.bytes.of_str(f) { if !plain_byte(c) { fail Skip {} } } }
+    why
+}
+
+/// A character that a name may have without being shown in quotes.
+priv fn plain_byte(c: u8) -> bool { letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '/' }
+
+/// The same for a folder of any name, for those who don't complain about folders.
+pub fn what_is(ctx: Ctx, f: str) -> str needs { std.sys.Fs } fails { Skip } {
+    if f == "-" { return "" }
+    let path = winpath(ctx, f)?
+    if std.sys.Fs.exists(path) catch { _ => fail Skip {} } {
+        let k = std.sys.Fs.stat(path)?.kind catch { _ => fail Skip {} }
+        return if k is .File { "" } else if k is .Dir { "Is a directory" } else { fail Skip {} }
+    }
+    // Names that would be shown in quotes, and `name` for `name.exe` or a link.
+    for c in std.bytes.of_str(f) { if !plain_byte(c) { fail Skip {} } }
+    if f.ends_with("/") || f.contains("//") || f.starts_with("-") { fail Skip {} }
+    for end in [".exe", ".lnk"] { if std.sys.Fs.exists("$path$end") catch { _ => true } { fail Skip {} } }
+    // Below a file the words are different.
+    let up = folder(path)
+    while up.len() > 3 {
+        if std.sys.Fs.exists(up) catch { _ => fail Skip {} } {
+            let k = std.sys.Fs.stat(up)?.kind catch { _ => fail Skip {} }
+            if k is .Dir { break }
+            fail Skip {}
+        }
+        up = folder(up)
+    }
+    NO_FILE
+}
+
+priv fn text_out(s: str) -> Option<Out> {
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    .Some(Out { data: move out, code: 0 })
+}
+
+priv fn dirname(args: Vec<str>) -> Option<Out> {
+    if args.len() < 2 { return .None }
+    let s = ""
+    for a in args[1..] {
+        if a.starts_with("-") || a.contains("//") || a.len() == 0 { return .None }
+        let p = a.clone()
+        if p.len() > 1 && p.ends_with("/") { p = p[..p.len() - 1].clone() }
+        let cut = p.rfind("/") catch { _ => 1_000_000 }
+        s.push(if cut == 1_000_000 { "." } else if cut == 0 { "/" } else { p[..cut].clone() })
+        s.push("\n")
+    }
+    text_out(s)
+}
+
+priv fn seq(args: Vec<str>) -> Option<Out> {
+    let n: Vec<i64> = []
+    for a in args[1..] { let .Some(v) = whole(a) else { return .None }; if v > 1_000_000_000 || v < -1_000_000_000 || a == "-0" { return .None }; n.push(v) }
+    if n.len() == 0 || n.len() > 3 { return .None }
+    let from = if n.len() == 1 { 1 } else { n[0] }
+    let step = if n.len() == 3 { n[1] } else { 1 }
+    let to = n[n.len() - 1]
+    if step == 0 || (to - from) / step > 100_000 { return .None }
+    let s = ""
+    let i = from
+    while (step > 0 && i <= to) || (step < 0 && i >= to) { s.push("$i\n"); i += step }
+    text_out(s)
+}
+
+/// The one file or pipe a tool reads.
+priv fn single(ctx: Ctx, files: Vec<str>, input: std.bytes.Bytes) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { Skip } {
+    if files.len() > 1 { return .None }
+    .Some(if files.len() == 0 || files[0] == "-" { input.clone() } else { read(ctx, files[0])? })
+}
+
+priv fn nl(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let all = false
+    let files: Vec<str> = []
+    for a in args[1..] { if a == "-ba" { all = true } else if a.starts_with("-") && a != "-" { return .None } else { files.push(a.clone()) } }
+    let .Some(data) = single(ctx, files, input)? else { return .None }
+    let b = data.view_of()
+    if std.bytes.find(b, 0, b.len(), b"\\:") < b.len() || std.bytes.find_byte(b, 0, b.len(), '\r') < b.len() || std.bytes.find_byte(b, 0, b.len(), 0) < b.len() { return .None }
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let e = std.bytes.find_byte(b, i, b.len(), '\n')
+        if all || e > i { n += 1; pad(mut out, n, 6); out.push_byte('\t') } else { out.push_str("       ") }
+        out.push_bytes(b[i..e])
+        out.push_byte('\n')
+        i = e + 1
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+priv fn tac(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    for a in args[1..] { if a.starts_with("-") { return .None } }
+    let .Some(data) = single(ctx, args[1..].to_vec(), input)? else { return .None }
+    let b = data.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let hi = b.len()
+    while hi > 0 {
+        let lo = hi - 1
+        while lo > 0 && b[lo - 1] != '\n' { lo -= 1 }
+        out.push_bytes(b[lo..hi])
+        hi = lo
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// `paste -sd,`: all lines on one.
+priv fn paste(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let one = false
+    let gap: u8 = '\t'
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if !a.starts_with("-") || a == "-" { files.push(a); continue }
+        let v = a[1..].clone()
+        if v.starts_with("s") { one = true; v = v[1..].clone(); if v.len() == 0 { continue } }
+        if !v.starts_with("d") { return .None }
+        v = v[1..].clone()
+        if v.len() == 0 { if i >= args.len() { return .None }; v = args[i].clone(); i += 1 }
+        if v.len() != 1 || v == "\\" { return .None }
+        gap = v.byte(0)
+    }
+    if !one { return .None }
+    let .Some(data) = single(ctx, files, input)? else { return .None }
+    let b = data.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len() + 1)
+    out.push_bytes(if b.len() > 0 && b[b.len() - 1] == '\n' { b[..b.len() - 1] } else { b })
+    for k in 0..out.len() { if out.byte(k) == '\n' { out.set(k, gap) } }
+    out.push_byte('\n')
+    .Some(Out { data: move out, code: 0 })
+}
+
+priv fn sums(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let files = args[1..].to_vec()
+    if files.len() == 0 { files.push("-") }
+    once(files)?
+    let s = ""
+    for f in files {
+        if f.starts_with("-") && f != "-" { return .None }
+        let data = if f == "-" { input.clone() } else { read(ctx, f)? }
+        let b = data.view_of()
+        match args[0] {
+            "md5sum" => for x in std.crypto.md5(b) { hex(x, mut s) },
+            "sha1sum" => for x in std.crypto.sha1(b) { hex(x, mut s) },
+            _ => for x in std.crypto.sha256(b) { hex(x, mut s) },
+        }
+        s.push(" *$f\n")
+    }
+    text_out(s)
+}
+
+priv fn hex(x: u8, mut s: str) {
+    let d = "0123456789abcdef"
+    let hi = (x / 16).to_u64()
+    let lo = (x % 16).to_u64()
+    s.push(d[hi..hi + 1])
+    s.push(d[lo..lo + 1])
+}
+
+priv fn date(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } {
+    let utc = args.len() == 3 && args[1] == "-u"
+    if args.len() < 2 || args.len() > 3 || (args.len() == 3 && !utc) || odd_locale(ctx) { return .None }
+    for e in ctx.sh.direct { if e.starts_with("TZ=") { return .None } }
+    let f = args[args.len() - 1].clone()
+    if !f.starts_with("+") || !std.bytes.is_ascii(std.bytes.of_str(f)) { return .None }
+    let now = std.sys.Clock.wall()
+    let b = std.bytes.of_str(f)
+    let i: u64 = 1
+    let form = ""
+    while i < b.len() {
+        if b[i] != '%' { form.push(f[i..i + 1]); i += 1; continue }
+        if i + 1 >= b.len() { return .None }
+        match b[i + 1] {
+            's' => form.push("${now.ns / 1_000_000_000}"),
+            'Y' | 'y' | 'm' | 'd' | 'e' | 'H' | 'M' | 'S' | 'N' | 'a' | 'A' | 'b' | 'B' | 'F' | 'T' | '%' => form.push(f[i..i + 2]),
+            _ => return .None,
+        }
+        i += 2
+    }
+    let t = if utc { std.time.utc(now) } else { std.time.local(now) catch { _ => return .None } }
+    text_out("${std.time.format_civil(t, form)}\n")
+}
+
+/// What `ls -l` and `stat` need to know about a file: see `info.c`.
+/// Only attributes, size, bytes on disk and links: much quicker.
+pub fn glance(path: str) -> Option<Vec<u64>> needs { Info } {
+    let i = std.buf.filled<u64>(4, 0)
+    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 4)) != 1 { return .None }
+    .Some([i[0], i[1], i[2], i[3]])
+}
+
+pub fn look_at(path: str) -> Option<Vec<u64>> needs { Info } {
+    let i = std.buf.filled<u64>(10, 0)
+    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
+    let v: Vec<u64> = []
+    for k in 0..10 { v.push(i[k]) }
+    .Some(v)
+}
+
+/// `stat -c '%s %n'`
+priv fn stat_as(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    if args.len() < 4 && !(args.len() == 3 && args[1].starts_with("--format=")) { return .None }
+    let form = args[2].clone()
+    let from: u64 = 3
+    if args[1].starts_with("--format=") { form = args[1][9..].clone(); from = 2 } else if args[1] != "-c" { return .None }
+    if odd_locale(ctx) { return .None }
+    let s = ""
+    let b = std.bytes.of_str(form)
+    if !std.bytes.is_ascii(b) || form.contains("\\") { return .None }
+    for f in args[from..] {
+        if f.starts_with("-") || (f.contains("//")) { return .None }
+        let path = winpath(ctx, f)?
+        let kind = std.sys.Fs.stat(path) catch { _ => return .None }
+        let dir = kind.kind is .Dir
+        if !dir && f.ends_with("/") { return .None }
+        let .Some(i) = look_at(path) else { return .None }
+        let write = (i[0] & 1) == 0 || dir
+        let run = i[9] == 1
+        let k: u64 = 0
+        while k < b.len() {
+            if b[k] != '%' { s.push(form[k..k + 1]); k += 1; continue }
+            if k + 1 >= b.len() { return .None }
+            match b[k + 1] {
+                'n' => s.push(f),
+                's' => s.push("${i[1]}"),
+                'F' => s.push(if dir { "directory" } else if i[1] == 0 { "regular empty file" } else { "regular file" }),
+                'Y' => s.push("${kind.modified.ns / 1_000_000_000}"),
+                'a' => s.push(if run { if write { "755" } else { "555" } } else if write { "644" } else { "444" }),
+                'A' => s.push(mode_text(dir, write, run)),
+                'h' => s.push("${i[3]}"),
+                'y' => {
+                    let off = std.sys.Clock.zone_offset(kind.modified) catch { _ => return .None }
+                    let sign = if off < 0 { "-" } else { "+" }
+                    let m = off.abs().to_u64() / 60
+                    s.push("${std.time.format_civil(std.time.at_offset(kind.modified, off), "%F %T.%N")} $sign${two(m / 60)}${two(m % 60)}")
+                },
+                _ => return .None,
+            }
+            k += 2
+        }
+        s.push("\n")
+    }
+    text_out(s)
+}
+
+/// `du -sh`, `du -h --max-depth=1`
+priv fn du(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let human = false
+    let depth: Option<u64> = .None
+    let names: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a.starts_with("--max-depth=") { depth = number(a[12..]); if depth is .None { return .None }; continue }
+        if !a.starts_with("-") { names.push(a); continue }
+        if a == "-d" { if i >= args.len() { return .None }; depth = number(args[i]); if depth is .None { return .None }; i += 1; continue }
+        if a.starts_with("-d") { depth = number(a[2..]); if depth is .None { return .None }; continue }
+        if a.len() < 2 { return .None }
+        for c in std.bytes.of_str(a)[1..] { match c { 's' => depth = .Some(0), 'h' => human = true, 'k' => human = false, _ => return .None } }
+    }
+    for e in ctx.sh.direct { if e.starts_with("BLOCK") || e.starts_with("DU_") { return .None } }
+    let .Some(most) = depth else { return .None }
+    if names.len() == 0 { names.push(".") }
+    let out = ""
+    for n in names {
+        if n.contains("//") || (n.ends_with("/") && n.len() > 1 && most > 0) { return .None }
+        // A folder inside one that was counted already counts as nothing.
+        for m in names { if m != n && (n.starts_with(if m.ends_with("/") { m.clone() } else { "$m/" }) || m == "." || m == "./") { return .None } }
+        let path = winpath(ctx, n)?
+        let kind = std.sys.Fs.stat(path)?.kind catch { _ => return .None }
+        if kind is .Dir { let _ = du_folder(ctx, path, n, 0, most, human, mut out)? } else {
+            let .Some(i) = look_at(path) else { return .None }
+            if i[3] > 1 { return .None }
+            du_line((i[2] + 1023) / 1024, n, human, mut out)
+        }
+    }
+    text_out(out)
+}
+
+priv fn du_line(k: u64, name: str, human: bool, mut out: str) { out.push("${if human { short_size(k * 1024) } else { "$k" }}\t$name\n") }
+
+priv fn du_folder(ctx: Ctx, path: str, shown: str, depth: u64, most: u64, human: bool, mut out: str) -> u64 needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if std.sys.Clock.now() > ctx.until { fail Skip { late: true } }
+    let .Some(own) = look_at(path) else { fail Skip {} }
+    let sum = (own[2] + 1023) / 1024
+    let list = std.sys.Fs.list(path) catch { _ => fail Skip {} }
+    list.sort_by { a, b => upper_cmp(a.name, b.name) }
+    let files: Vec<str> = []
+    let dirs: Vec<str> = []
+    for e in list { if e.kind is .Dir { dirs.push(e.name.clone()) } else if e.kind is .File { files.push("$path/${e.name}") } else { fail Skip {} } }
+    // A file with two names counts once: that is the real one's to sort out.
+    let none: u64 = 1_000_000_000_000_000
+    let sizes = std.tasks.par_map_dynamic(files, 16) { f => if glance(f) is .Some(i) { if i[3] > 1 { none } else { (i[2] + 1023) / 1024 } } else { none } }
+    for k in sizes { if k == none { fail Skip {} }; sum += k }
+    for d in dirs { sum += du_folder(ctx, "$path/$d", if shown.ends_with("/") { "$shown$d" } else { "$shown/$d" }, depth + 1, most, human, mut out)? }
+    if depth <= most { du_line(sum, shown, human, mut out) }
+    sum
+}
+
+priv fn real_path(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let from: u64 = if args[0] == "readlink" { 2 } else { 1 }
+    if args.len() != from + 1 || (from == 2 && args[1] != "-f") || args[from].starts_with("-") || args[from].starts_with("/tmp") { return .None }
+    let f = args[from].clone()
+    if f.ends_with("/") && f.len() > 1 { f = f[..f.len() - 1].clone() }
+    let kind = std.sys.Fs.stat(winpath(ctx, f)?)?.kind catch { _ => return .None }
+    let there = ctx.clone()
+    if kind is .Dir { there.cwd = move_to(ctx, f)?; return text_out("${where_now(there)?}\n") }
+    if !(kind is .File) { return .None }
+    let cut = f.rfind("/") catch { _ => 1_000_000 }
+    let name = if cut == 1_000_000 { f.clone() } else { f[cut + 1..].clone() }
+    there.cwd = move_to(ctx, if cut == 1_000_000 { "." } else { f[..cut].clone() })?
+    // Under its real spelling, and only if that is what was asked for.
+    for e in std.sys.Fs.list(there.cwd) catch { _ => return .None } { if e.name == name && e.kind is .File { return text_out("${where_now(there)?}/$name\n") } }
+    .None
+}
+
+/// `which x` and `command -v x`: the first in PATH, written as Bash does.
+priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let ask = args[0] == "command"
+    if args.len() < 2 { return .None }
+    let s = ""
+    let hit = false
+    let from: u64 = if ask { 2 } else { 1 }
+    for name in args[from..] {
+        if name.len() == 0 || name.starts_with("-") { return .None }
+        for c in std.bytes.of_str(name) { if !(letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '+') { return .None } }
+        let mine = false
+        if ask { for b in BUILTINS { if b == name { mine = true } } }
+        if mine { s.push("$name\n"); hit = true; continue }
+        if ask { for w in ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "time", "coproc", "mapfile", "readarray", "shopt", "suspend", "times", "trap", "typeset", "ulimit", "umask", "unalias", "unset", "."] { if name == w { return .None } } }
+        let .Some(p) = path_of(ctx, name) else { return .None }
+        if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask { return .None }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str(s)
+    .Some(Out { data: move out, code: if hit { 0 } else { 1 } })
+}
+
+/// Empty when it is nowhere; `None` when Bash should say.
+priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
+    let git = folder(folder(ctx.sh.unix))
+    for e in ctx.sh.direct {
+        if !e.starts_with("PATH=") { continue }
+        for dir in e[5..].clone().split(";") {
+            if dir.len() == 0 { continue }
+            let there = "$dir\\$name"
+            // A script, or a name with its ending.
+            if std.sys.Fs.exists(there) catch { _ => true } { return .None }
+            if !(std.sys.Fs.exists("$there.exe") catch { _ => return .None }) { continue }
+            let p = dir.replace("\\", "/")
+            let b = std.bytes.of_str(p)
+            if dir.contains("WindowsApps") || p.ends_with("/") || p.contains("//") || b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' { return .None }
+            let low = std.text.ascii_lower_str(p)
+            let g = std.text.ascii_lower_str(git).replace("\\", "/")
+            let t = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
+            if low == t || low.starts_with("$t/") || low == g { return .None }
+            if low.starts_with("$g/") { return .Some("${p[g.len()..]}/$name") }
+            return .Some("/${std.text.ascii_lower_str(p[..1].clone())}${p[2..]}/$name")
+        }
+    }
+    .Some("")
+}
+
+/// Only as long as the whole line may take.
+priv fn sleep(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } fails { Skip } {
+    if args.len() != 2 { fail Skip {} }
+    let parts = args[1].split(".")
+    let .Some(s) = number(if parts[0].len() == 0 { "0" } else { parts[0].clone() }) else { fail Skip {} }
+    let ms = s * 1000
+    if parts.len() > 2 || s > 1_000_000 { fail Skip {} }
+    if parts.len() == 2 {
+        if parts[1].len() == 0 || parts[1].len() > 3 { fail Skip {} }
+        let .Some(f) = number(parts[1]) else { fail Skip {} }
+        ms += match parts[1].len() { 1 => f * 100, 2 => f * 10, _ => f }
+    }
+    let now = std.sys.Clock.now()
+    let left = if ctx.until > now { (ctx.until - now) / 1_000_000 } else { 0 }
+    std.sys.Clock.sleep(std.time.millis(std.num.min(ms, left).to_i64()))
+    if ms > left { fail Skip { late: true } }
+    text_out("")
+}
+
+/// The characters of `a-z`, `[:upper:]`, `\n` and the like.
+priv fn char_set(s: str) -> Option<Vec<u8>> {
+    let b = std.bytes.of_str(s)
+    if !std.bytes.is_ascii(b) || b.len() == 0 { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '[' {
+            let known = false
+            for w in ["lower", "upper", "digit", "alpha", "alnum", "space", "punct"] {
+                let t = "[:$w:]"
+                if i + t.len() > b.len() || s[i..i + t.len()] != t { continue }
+                for c in 0..128 {
+                    let x = c.to_u8()
+                    let low = x >= 'a' && x <= 'z'
+                    let up = x >= 'A' && x <= 'Z'
+                    let num = x >= '0' && x <= '9'
+                    if match w { "lower" => low, "upper" => up, "digit" => num, "alpha" => low || up, "alnum" => low || up || num, "space" => x == ' ' || (x >= 9 && x <= 13), _ => x > ' ' && x < 127 && !low && !up && !num } { out.push(x) }
+                }
+                i += t.len()
+                known = true
+                break
+            }
+            if !known { return .None }
+            continue
+        }
+        let c = b[i]
+        i += 1
+        if c == '\\' {
+            if i >= b.len() { return .None }
+            c = match b[i] { 'n' => '\n', 't' => '\t', 'r' => '\r', '\\' => '\\', _ => return .None }
+            i += 1
+        } else if i + 1 < b.len() && b[i] == '-' {
+            let to = b[i + 1]
+            if to == '\\' || to == '[' || to < c { return .None }
+            for x in c..to { out.push(x) }
+            out.push(to)
+            i += 2
+            continue
+        }
+        out.push(c)
+    }
+    .Some(out)
+}
+
+pub fn tr(args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> {
+    if args.len() < 3 || args.len() > 4 { return .None }
+    let way = if args[1].starts_with("-") && args[1].len() > 1 { args[1].clone() } else { "" }
+    let del = way == "-d" || way == "-cd" || way == "-dc"
+    if way != "" && !del && way != "-s" { return .None }
+    if (way == "") != (args[2].len() > 0 && args.len() == 3 && way == "") || (way != "" && args.len() != 3) { return .None }
+    let set_at: u64 = if way == "" { 1 } else { 2 }
+    let .Some(one) = char_set(args[set_at]) else { return .None }
+    let to: Vec<u8> = []
+    for c in 0..256 { to.push(c.to_u8()) }
+    let is_in: Vec<bool> = []
+    for _ in 0..256 { is_in.push(false) }
+    for c in one { is_in[c.to_u64()] = true }
+    if way == "" {
+        // Two classes only go together as upper and lower.
+        if args[1].contains("[:") != args[2].contains("[:") || (args[1].contains("[:") && !((args[1] == "[:lower:]" && args[2] == "[:upper:]") || (args[1] == "[:upper:]" && args[2] == "[:lower:]"))) { return .None }
+        let .Some(two) = char_set(args[2]) else { return .None }
+        for k in 0..one.len() { to[one[k].to_u64()] = two[std.num.min(k, two.len() - 1)] }
+    }
+    let b = input.view_of()
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let flip = way == "-cd" || way == "-dc"
+    for k in 0..b.len() {
+        let c = b[k]
+        let hit = is_in[c.to_u64()]
+        if del { if hit == flip { out.push_byte(c) } } else if way == "-s" { if !(hit && k > 0 && b[k - 1] == c) { out.push_byte(c) } } else { out.push_byte(to[c.to_u64()]) }
+    }
+    .Some(Out { data: move out, code: 0 })
+}

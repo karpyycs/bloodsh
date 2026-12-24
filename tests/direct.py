@@ -1,7 +1,7 @@
 """Programs started without Bash must get the same words, folder and settings, and answer the same."""
 import json, os, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp
+from mcp_client import Mcp, stats_rows
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -37,14 +37,14 @@ for i, c in enumerate(turn):
     pair(c, f'g{i}')
     if 'checkout' in c: bad = [b for b in bad if b[0] != c]  # the second finds the branch there
 off.close(); on.close()
-rows = [l.split('\t') for l in open(STATS, encoding='utf-8')]
+rows = stats_rows(STATS)
 without = sum(int(r[4]) for r in rows)
 # What agents run all day must take the short way.
 for c in ('python say.py a', 'python -m unittest discover tests', 'cd "sub dir" && python say.py', 'git add say.py', 'python say.py 2>&1'):
     one = STATS + '1'
     if os.path.exists(one): os.remove(one)
-    m = Mcp([EXE], env={'BLOODSH_STATS': one}); m.call('run', cmd=c, cwd=d); m.call('run', cmd='true', cwd=d); m.close()
-    if open(one).readline().split('\t')[4] != '1': bad.append((c, 'should not need Bash', ''))
+    m = Mcp([EXE], env={'BLOODSH_STATS': one}); m.call('run', cmd=c, cwd=d); rows = stats_rows(one); m.close()
+    if not rows or rows[0][4] != '1': bad.append((c, 'should not need Bash', ''))
 for c, a, b in bad: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash  ', json.dumps(a, ensure_ascii=False)[:400], '\n   direct', json.dumps(b, ensure_ascii=False)[:400])
 print(f'{len(C) - len(bad)}/{len(C)} programs the same, {without} without Bash')
 sys.exit(bool(bad))

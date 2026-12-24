@@ -1,0 +1,425 @@
+/// Lines that change something: `mkdir -p a && echo x > a/b`, `python x.py | tail -3`.
+///
+/// `quick.blood` may drop what it did and let Bash start over, because its commands only read. Here
+/// nothing may run twice, so each pipeline either runs to its end or changes nothing. When one can't
+/// be run after others have, Bash gets the line from there on: see `rest_of`.
+namespace bloodsh
+
+const WRITERS: [str; 5] = ["mkdir", "touch", "rm", "cp", "mv"]
+/// `rm -r` of more than this is for the real one.
+const RM_MOST: u64 = 2_000
+const FEED_MOST: u64 = 1_000_000
+
+priv fn writer(s: Step) -> bool {
+    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 { return false }
+    let name = fixed(s.words[0]) ?? ""
+    for w in WRITERS { if w == name { return true } }
+    name == "sed" && in_place(s)
+}
+
+/// `sed -i`
+pub fn in_place(s: Step) -> bool {
+    for w in s.words { if (fixed(w) ?? "").starts_with("-i") { return true } }
+    false
+}
+
+/// One of the programs `direct.blood` may start, and not a `git` that only reads.
+priv fn starts(s: Step) -> bool {
+    if !(s.act is .Plain) || s.words.len() == 0 { return false }
+    let name = fixed(s.words[0]) ?? ""
+    if name == "git" {
+        let all: Vec<str> = []
+        for w in s.words { all.push(fixed(w) ?? "?") }
+        return !git_reads(all)
+    }
+    can_start(name)
+}
+
+/// Whether a line is one for here.
+priv fn may_write(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes {
+        let started = false
+        for k in 0..p.steps.len() {
+            let s = p.steps[k]
+            let last = k + 1 == p.steps.len()
+            if s.write.len() > 0 && !last { return false }
+            let bare = s.clone()
+            bare.write = []
+            let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
+            // Bash would stop a program that prints for ever once `head` has enough.
+            let early = !(s.act is .Plain) || name == "head" || name == "rg" || ((name == "sed" || name == "grep" || name == "awk") && stops(s))
+            if started && early && !only_version(p.steps[0]) { return false }
+            if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return false } } }
+            if writer(s) { if p.steps.len() > 1 { return false } } else if starts(s) {
+                if p.flip || s.words.len() == 0 { return false }
+                started = true
+                for w in s.words { if !known_bits(w.bits) { return false } }
+                for w in s.sets { if !known_bits(w.word.bits) { return false } }
+                for w in s.input { if !known_bits(w.bits) { return false } }
+            } else {
+                let one = Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }
+                if !all_known([one]) { return false }
+            }
+        }
+    } }
+    true
+}
+
+/// `python --version | head -1`: that ends by itself.
+priv fn only_version(s: Step) -> bool {
+    if s.words.len() != 2 { return false }
+    let v = fixed(s.words[1]) ?? ""
+    v == "--version" || v == "-V" || v == "-v" || v == "version" || v == "--help"
+}
+
+/// Whether this may end before its input does.
+priv fn stops(s: Step) -> bool {
+    for w in s.words[1..] {
+        let .Some(t) = fixed(w) else { return true }
+        if t.contains("q") || t.contains("exit") || (t.starts_with("-") && (t.contains("m") || t.contains("l"))) { return true }
+    }
+    false
+}
+
+/// How far a line got.
+struct Got { wrote: bool = false, mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0 }
+
+/// Runs the line. Returns what is left of it for Bash, or nothing.
+pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote: bool, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if !may_write(list) { fail Skip {} }
+    let g = Got { data: std.bytes.Bytes.new() }
+    for n in 0..list.len() { for i in 0..list[n].pipes.len() {
+        let p = list[n].pipes[i]
+        let go = match p.link { .First => true, .And => st.code == 0, .Or => st.code != 0 }
+        if !go { continue }
+        in_time(ctx)?
+        g.mark = out.len()
+        g.next = 0
+        let before = st.clone()
+        let done = try { run_pipe(ctx, p, mut st, mut g, "w$n-$i", mut out)?; true } catch { Skip { late } => { wrote = g.wrote; if late { fail Skip { late: true } }; false } }
+        wrote = g.wrote
+        if done { continue }
+        if !g.wrote { fail Skip {} }
+        out.truncate(g.mark)
+        st = before.clone()
+        return rest_of(ctx, src, list, p, before, g)?
+    } }
+    ""
+}
+
+/// The line from `p` on, for Bash, with the variables as they are now. Half a pipeline goes on with
+/// what its first half printed.
+priv fn rest_of(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, st: State, g: Got) -> str needs { std.sys.Fs } fails { Skip } {
+    let from = if g.next > 0 { p.steps[g.next].at } else { p.at }
+    let s = ""
+    for k in 0..st.names.len() { s.push("${st.names[k]}='${st.values[k].replace("'", "'\\''")}'\n") }
+    if st.code != 0 { s.push("(exit ${st.code})\n") }
+    if g.next > 0 {
+        let path = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-rest.txt"
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(g.data.clone())) catch { _ => fail Skip {} }
+        s.push("cat '${path.replace("\\", "/")}' | ")
+    }
+    // The text of a `<<` that has been used up stands further down: leave it out.
+    let i = from
+    for c in list { for q in c.pipes { for t in q.steps {
+        if t.at < from && t.body_from >= i && t.body_to > t.body_from { s.push(src[i..t.body_from]); i = t.body_to }
+    } } }
+    s.push(src[i..])
+    s
+}
+
+priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let here = ctx.clone()
+    here.cwd = st.cwd.clone()
+    let n = p.steps.len()
+    let end = p.steps[n - 1]
+    // Bash makes the file, or empties it, before anything runs.
+    let to = ""
+    if end.write.len() > 0 {
+        to = target(here, one(here, end.write[0].bits, mut st, tag)?)?
+        // `cat a >> a` has a rule of its own.
+        for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { for w in expand(here, q.words[1..].to_vec(), mut st, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
+        g.wrote = true
+        if end.append { put_all(to, [], .Append)? } else { put_all(to, [], .Truncate)? }
+    }
+    let data = std.bytes.Bytes.new()
+    let said = ""
+    for k in 0..n {
+        let s = p.steps[k].clone()
+        let last = k + 1 == n
+        s.write = []
+        if last && to != "" && end.both { s.merge = true }
+        let own = st.clone()
+        own.errs = ""
+        own.piped = !last || to != ""
+        if own.piped && !(s.act is .Plain) { own.strict = true }
+        if n > 1 { own.loops = 0 }
+        let made = std.bytes.Bytes.new()
+        let input = if k == 0 { nothing() } else { Input { data: move data, feed: .Pipe } }
+        if starts(s) || writer(s) {
+            if s.input.len() > 0 {
+                let text = one(here, s.input[0].bits, mut own, tag)?
+                input = if s.here { let b = std.bytes.Bytes.new(); b.push_str(text); Input { data: move b, feed: .Pipe } } else if text == "/dev/null" { nothing() } else { Input { data: read(here, text)?, feed: .File } }
+            }
+            let env: Vec<str> = []
+            for w in s.sets {
+                let v = one(here, w.word.bits, mut own, tag)?
+                if !same_word(v) { fail Skip {} }
+                env.push("${w.name}=$v")
+            }
+            let args = expand(here, s.words, mut own, tag)?
+            if writer(s) { write_tool(here, args, mut g)? } else { launch(here, args, env, input, s, own.piped, mut own.code, mut own.errs, mut g, "$tag-$k", mut made)? }
+            if writer(s) { own.code = 0 } else if !last {
+                // From here on Bash can take over with what this printed.
+                if own.errs != "" { out.push_str(own.errs); own.errs = "" }
+                g.mark = out.len()
+                g.data = made.clone()
+                g.next = k + 1
+            }
+        } else { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? }
+        said.push(own.errs)
+        data = move made
+        if n == 1 { own.errs = ""; own.piped = false; own.strict = false; st = own.clone() }
+        if last { st.code = own.code }
+    }
+    if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+    out.push_str(said)
+    if to == "" { out.push_bytes(data.view_of()) } else {
+        // Written here, so a failure is one to tell about, not to run again.
+        if end.append { put_all(to, data.view_of(), .Append)? } else { put_all(to, data.view_of(), .Truncate)? }
+    }
+}
+
+priv fn put_all(path: str, b: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } fails { Skip } {
+    try {
+        let fd = std.sys.Fs.open(path, how)?
+        defer std.sys.Fs.close(move fd) catch { _ => {} }
+        if b.len() > 0 { std.sys.Fs.write_all(fd, b)? }
+    } catch { std.sys.IoError { .. } => fail Skip {} }
+}
+
+/// Starts a program with its output in files. Once it has started, it has happened.
+priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, piped: bool, mut code: u64, mut errs: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    for a in args[1..] { if !same_word(a) { fail Skip {} } }
+    let .Some(exe) = find_exe(ctx.sh, args[0]) else { fail Skip {} }
+    if input.data.len() > FEED_MOST { fail Skip {} }
+    let c = std.sys.command(exe)
+    let size: u64 = 0
+    for a in args[1..] { size += a.len() + 3; c.args.push(a.clone()) }
+    if size > 25_000 { fail Skip {} }
+    c.cwd = ctx.cwd.replace("/", "\\")
+    let vars = ctx.sh.direct.clone()
+    for e in env { vars.push(e.clone()) }
+    c.env = .Some(vars)
+    let now = std.sys.Clock.now()
+    if now >= ctx.until { fail Skip { late: true } }
+    c.timeout_ns = ctx.until - now
+    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
+    let apart = piped && !s.merge
+    c.stdout = if s.silent { .Null } else { .File { path: "$log.out" } }
+    c.stderr = if s.quiet { .Null } else if apart || s.silent { .File { path: "$log.err" } } else { .File { path: "$log.out" } }
+    defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
+    g.wrote = true
+    let late = false
+    try {
+        if input.feed is .None { code = exit_code(std.sys.Process.run_status(c)?.status) } else {
+            let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: c.stdout.clone(), stderr: c.stderr.clone(), own_group: false, reset_sigpipe: true })?
+            // It may not want all of it.
+            child.write_all(input.data.view_of()) catch { std.sys.IoError { kind, .. } => if kind is .TimedOut { late = true } }
+            child.close_stdin()
+            code = exit_code(std.sys.IoChild.wait(move child)?)
+        }
+    } catch { std.sys.IoError { kind, .. } => { if !(kind is .TimedOut) { fail Skip {} }; late = true } }
+    if !s.silent { std.sys.Fs.read_into("$log.out", mut made) catch { _ => {} } }
+    if !s.quiet && (apart || s.silent) {
+        let e = std.bytes.Bytes.new()
+        std.sys.Fs.read_into("$log.err", mut e) catch { _ => {} }
+        errs = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move e))
+    }
+    if late { code = 124; fail Skip { late: true } }
+}
+
+// Files.
+
+/// A name every Windows program reads the same way.
+priv fn plain_name(path: str) -> bool {
+    let b = std.text.ascii_lower_str(path).replace("\\", "/").split("/")
+    for k in 1..b.len() {
+        let n = b[k].clone()
+        if n == "." || n == ".." { continue }
+        if n.len() == 0 || n.ends_with(".") || n.ends_with(" ") || n.ends_with(".lnk") { return false }
+        let stem = n.split(".")[0].clone()
+        for w in ["con", "prn", "aux", "nul", "conin$$", "conout$$"] { if stem == w { return false } }
+        if stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) { return false }
+    }
+    true
+}
+
+/// What stands at `path`: `n` nothing, `f` a file that may be written, `d` a folder.
+priv fn kind_at(path: str) -> u8 needs { std.sys.Fs, Info } fails { Skip } {
+    if !(std.sys.Fs.exists(path) catch { _ => fail Skip {} }) {
+        // `name` can mean `name.exe` or a link.
+        for end in [".exe", ".lnk"] { if std.sys.Fs.exists("$path$end") catch { _ => true } { fail Skip {} } }
+        return 'n'
+    }
+    let k = std.sys.Fs.stat(path)?.kind catch { _ => fail Skip {} }
+    let .Some(i) = glance(path) else { fail Skip {} }
+    if k is .Dir { return 'd' }
+    if !(k is .File) || (i[0] & 1) != 0 { fail Skip {} }
+    'f'
+}
+
+priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind_at(folder(path))? != 'd' { fail Skip {} } }
+
+/// The file `> f` names.
+priv fn target(ctx: Ctx, f: str) -> str needs { std.sys.Fs, Info } fails { Skip } {
+    if f.len() == 0 || f.ends_with("/") || has_star(std.bytes.of_str(f)) { fail Skip {} }
+    let path = winpath(ctx, f)?
+    if !plain_name(path) || kind_at(path)? == 'd' { fail Skip {} }
+    in_folder(path)?
+    path
+}
+
+/// `mkdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done.
+priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    if args[0] == "sed" { sed_in_place(ctx, args, mut g)?; return }
+    let flags = ""
+    let names: Vec<str> = []
+    for a in args[1..] { if a.starts_with("-") { if a.starts_with("--") || a.len() < 2 { fail Skip {} }; flags.push(a[1..]) } else { names.push(a.clone()) } }
+    for c in std.bytes.of_str(flags) { if !(match args[0] { "mkdir" => c == 'p', "rm" => c == 'r' || c == 'f' || c == 'R', "mv" | "cp" => c == 'f', _ => false }) { fail Skip {} } }
+    if names.len() == 0 { fail Skip {} }
+    let paths: Vec<str> = []
+    for n in names {
+        let trimmed = if n.ends_with("/") && n.len() > 1 { n[..n.len() - 1].clone() } else { n.clone() }
+        let p = winpath(ctx, trimmed)?
+        if !plain_name(p) || n.contains("//") { fail Skip {} }
+        paths.push(p)
+    }
+    match args[0] {
+        "mkdir" => {
+            for i in 0..paths.len() {
+                let t = kind_at(paths[i])?
+                if t == 'f' || (t == 'd' && !flags.contains("p")) { fail Skip {} }
+                if !flags.contains("p") { in_folder(paths[i])? } else {
+                    // The first folder that is there must be one.
+                    let up = folder(paths[i])
+                    while up.len() > 3 && kind_at(up)? == 'n' { up = folder(up) }
+                    if up.len() > 3 && kind_at(up)? != 'd' { fail Skip {} }
+                }
+                for j in 0..i { if same_path(paths[i], paths[j]) && !flags.contains("p") { fail Skip {} } }
+            }
+            g.wrote = true
+            for p in paths { std.sys.Fs.make_dir_all(p) catch { _ => fail Skip {} } }
+        },
+        "touch" => {
+            for i in 0..paths.len() { if kind_at(paths[i])? == 'd' || names[i].ends_with("/") { fail Skip {} }; in_folder(paths[i])? }
+            g.wrote = true
+            for p in paths { if kind_at(p)? == 'n' { put_all(p, [], .Truncate)? } else { std.sys.Fs.set_times(p, .Now, .Now) catch { _ => fail Skip {} } } }
+        },
+        "rm" => {
+            for i in 0..paths.len() { for j in 0..i { if same_path(paths[i], paths[j]) { fail Skip {} } } }
+            let files: Vec<str> = []
+            let dirs: Vec<str> = []
+            for i in 0..paths.len() {
+                let n = names[i]
+                match kind_at(paths[i])? {
+                    'n' => if !flags.contains("f") || n.ends_with("/") { fail Skip {} },
+                    'f' => { if n.ends_with("/") { fail Skip {} }; files.push(paths[i].clone()) },
+                    _ => {
+                        // Only folders inside this one, or temporary ones.
+                        if !(flags.contains("r") || flags.contains("R")) || n.contains(":") || (n.starts_with("/") && !(n.starts_with("/tmp/") && n.len() > 6)) { fail Skip {} }
+                        for part in n.split("/") { if part == "." || part == ".." { fail Skip {} } }
+                        all_in(paths[i], mut files, mut dirs)?
+                    },
+                }
+            }
+            g.wrote = true
+            for f in files { std.sys.Fs.remove(f) catch { _ => fail Skip {} } }
+            for d in dirs { std.sys.Fs.remove_tree(d) catch { _ => fail Skip {} } }
+        },
+        _ => {
+            if names.len() < 2 { fail Skip {} }
+            let end = paths[paths.len() - 1].clone()
+            let into = kind_at(end)? == 'd'
+            if !into && (names.len() > 2 || names[names.len() - 1].ends_with("/")) { fail Skip {} }
+            let pairs: Vec<(str, str)> = []
+            for i in 0..paths.len() - 1 {
+                let from = paths[i].clone()
+                let kind = kind_at(from)?
+                if kind == 'n' || (kind == 'd' && args[0] == "cp") || (kind == 'f' && names[i].ends_with("/")) { fail Skip {} }
+                let leaf = from.replace("\\", "/").split("/")
+                let name = leaf[leaf.len() - 1].clone()
+                if name == "." || name == ".." { fail Skip {} }
+                let to = if into { "$end/$name" } else { end.clone() }
+                let old = kind_at(to)?
+                if old == 'd' || (kind == 'd' && old != 'n') || same_path(from, to) || inside(to, from) { fail Skip {} }
+                // The same file under another name.
+                if old == 'f' { for x in [from.clone(), to.clone()] { let .Some(i) = glance(x) else { fail Skip {} }; if i[3] > 1 { fail Skip {} } } }
+                in_folder(to)?
+                if args[0] == "mv" && std.text.ascii_lower_str(from[..2].clone()) != std.text.ascii_lower_str(to[..2].clone()) { fail Skip {} }
+                for q in pairs { if same_path(q.1, to) || same_path(q.0, from) { fail Skip {} } }
+                pairs.push((from, to))
+            }
+            for q in pairs {
+                if args[0] == "cp" {
+                    let b = std.bytes.Bytes.new()
+                    std.sys.Fs.read_into(q.0, mut b) catch { _ => fail Skip {} }
+                    g.wrote = true
+                    put_all(q.1, b.view_of(), .Truncate)?
+                } else { g.wrote = true; std.sys.Fs.rename(q.0, q.1) catch { _ => fail Skip {} } }
+            }
+        },
+    }
+}
+
+priv fn same_path(a: str, b: str) -> bool { tidy_path(a) == tidy_path(b) }
+priv fn inside(a: str, b: str) -> bool { tidy_path(a).starts_with("${tidy_path(b)}/") }
+priv fn tidy_path(p: str) -> str {
+    let parts: Vec<str> = []
+    for x in std.text.ascii_lower_str(p).replace("\\", "/").split("/") { if x == ".." { let _ = parts.pop() catch { _ => "" } } else if x != "." && x.len() > 0 { parts.push(x.clone()) } }
+    std.text.join(parts, "/")
+}
+
+/// Every file and folder below `dir`, the folder itself last. No links and nothing write-protected.
+priv fn all_in(dir: str, mut files: Vec<str>, mut dirs: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
+    for e in std.sys.Fs.list(dir) catch { _ => fail Skip {} } {
+        if files.len() + dirs.len() > RM_MOST { fail Skip {} }
+        let p = "$dir/${e.name}"
+        let .Some(i) = glance(p) else { fail Skip {} }
+        if (i[0] & 1) != 0 { fail Skip {} }
+        if e.kind is .Dir { all_in(p, mut files, mut dirs)? } else if e.kind is .File { files.push(p) } else { fail Skip {} }
+    }
+    dirs.push(dir.clone())
+}
+
+/// `sed -i 's/a/b/' f`: each file on its own. Files with Windows line ends are the real one's.
+priv fn sed_in_place(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    let a: Vec<str> = []
+    let seen = false
+    for x in args { if x == "-i" && !seen { seen = true } else if x.starts_with("-i") { fail Skip {} } else { a.push(x.clone()) } }
+    if !seen || !sed_reads(a) { fail Skip {} }
+    let from: u64 = 1
+    let given = false
+    while from < a.len() && a[from].starts_with("-") { if a[from] == "-e" { given = true; from += 1 }; from += 1 }
+    if !given { from += 1 }
+    if from >= a.len() { fail Skip {} }
+    let news: Vec<(str, Vec<u8>)> = []
+    for f in a[from..] {
+        if f.starts_with("-") { fail Skip {} }
+        let path = winpath(ctx, f)?
+        if !plain_name(path) || kind_at(path)? != 'f' { fail Skip {} }
+        let .Some(i) = glance(path) else { fail Skip {} }
+        if i[3] > 1 { fail Skip {} }
+        let old = read(ctx, f)?
+        if std.bytes.find_byte(old.view_of(), 0, old.len(), '\r') < old.len() { fail Skip {} }
+        let b: Vec<str> = a[..from].to_vec()
+        b.push(f.clone())
+        let made: Option<Out> = if sed_range(ctx, b, std.bytes.Bytes.new())? is .Some(o) { .Some(o) } else { sed_change(ctx, b, std.bytes.Bytes.new())? }
+        let .Some(o) = made else { fail Skip {} }
+        if o.code != 0 || o.err != "" { fail Skip {} }
+        for q in news { if same_path(q.0, path) { fail Skip {} } }
+        news.push((path, std.bytes.Bytes.into_vec(o.data.clone())))
+    }
+    g.wrote = true
+    for n in news { std.sys.Fs.write(n.0, n.1.clone()) catch { _ => fail Skip {} } }
+}

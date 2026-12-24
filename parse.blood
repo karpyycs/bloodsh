@@ -41,6 +41,16 @@ pub struct Step {
     /// `2>/dev/null` and `>/dev/null`
     quiet: bool
     silent: bool
+    /// `2>&1`
+    merge: bool = false
+    /// `> file` and `>> file`; `both` with `2>&1` after it. None or one.
+    write: Vec<Word>
+    append: bool = false
+    both: bool = false
+    /// Where it starts in the line, and where the text of its `<<` is.
+    at: u64 = 0
+    body_from: u64 = 0
+    body_to: u64 = 0
     /// `< file`, or with `here` the text itself. None or one.
     input: Vec<Word>
     here: bool
@@ -49,7 +59,7 @@ pub struct Step {
 pub enum Link { First, And, Or }
 
 /// `flip` is a `!` in front.
-pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool }
+pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0 }
 
 /// Pipelines joined by `&&` and `||`.
 pub struct Chain { pipes: Vec<Pipe> }
@@ -136,6 +146,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
         loop {
             let steps: Vec<Step> = []
             blanks(b, mut p)
+            let at = p.i
             let flip = word_here(b, p.i, "!")
             if flip { p.i += 1; blanks(b, mut p); if word_here(b, p.i, "!") { fail Skip {} } }
             loop {
@@ -145,7 +156,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
                 p.i += 1
                 lines(b, mut p)
             }
-            pipes.push(Pipe { link, steps, flip })
+            pipes.push(Pipe { link, steps, flip, at })
             let c = byte(b, p.i)
             if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
             link = if c == '&' { .And } else { .Or }
@@ -171,7 +182,7 @@ priv fn some_list(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } 
 
 priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     blanks(b, mut p)
-    let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false }
+    let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false, write: [], at: p.i }
     let plain_step = false
     if byte(b, p.i) == '(' {
         if byte(b, p.i + 1) == '(' { fail Skip {} }
@@ -293,7 +304,7 @@ priv fn conds_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Cond> fails { Skip } {
     }
 }
 
-/// `2>/dev/null`, `>/dev/null`, `2>&1`, `< file`, `<<END` and `<<< text`. Never a real file to write.
+/// `2>/dev/null`, `>/dev/null`, `2>&1`, `< file`, `<<END` and `<<< text`. And `> file`.
 priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { Skip } {
     let i = p.i
     let c = byte(b, i)
@@ -316,11 +327,19 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
     if which == '2' && byte(b, p.i) == '&' && byte(b, p.i + 1) == '1' {
         p.i += 2
         // After `>/dev/null` this sends errors there too. Otherwise any error goes to Bash.
-        s.quiet = s.silent
+        if s.write.len() > 0 { s.both = true } else if s.silent { s.quiet = true } else { s.merge = true }
     } else {
+        let more = byte(b, p.i) == '>'
+        if more { p.i += 1 }
         blanks(b, mut p)
         let to = std.bytes.of_str("/dev/null")
-        if p.i + to.len() > b.len() || !std.bytes.eq(b[p.i..p.i + to.len()], to) { fail Skip {} }
+        if p.i + to.len() > b.len() || !std.bytes.eq(b[p.i..p.i + to.len()], to) {
+            // A real file: only what goes to standard output, and only once.
+            if which != '1' || s.write.len() > 0 || s.merge || s.silent || ends_word(b, p.i) { fail Skip {} }
+            s.write.push(word_of(b, mut p, depth)?)
+            s.append = more
+            return true
+        }
         p.i += to.len()
         if which != '1' { s.quiet = true }
         if which != '2' { s.silent = true }
@@ -346,6 +365,8 @@ priv fn here(b: [u8], mut p: Pos, mut s: Step, depth: u64) fails { Skip } {
         if std.bytes.eq(b[at..end], std.bytes.of_str(mark)) {
             p.from = line
             p.to = std.num.min(end + 1, b.len())
+            s.body_from = line + 1
+            s.body_to = p.to
             let body = b[line + 1..at]
             let w = Word { bits: [] }
             if quoted { w.bits.push(.Text { s: std.bytes.to_str(body) catch { _ => fail Skip {} }, live: false }) } else {

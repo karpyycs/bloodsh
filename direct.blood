@@ -23,19 +23,22 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs } {
     if !(kind is .Dir) { return .None }
     let p = pipes[pipes.len() - 1]
     let .Some(args) = plain_words(p) else { return .None }
-    let known = false
-    for d in DIRECT { if args[0] == d { known = true } }
-    if !known { return .None }
+    if !can_start(args[0]) { return .None }
     for a in args[1..] { if !same_word(a) { return .None } }
     let .Some(exe) = find_exe(sh, args[0]) else { return .None }
     .Some(Direct { exe, args: args[1..].to_vec(), cwd, quiet: p.steps[0].quiet })
+}
+
+pub fn can_start(name: str) -> bool {
+    for d in DIRECT { if name == d { return true } }
+    false
 }
 
 /// The words of a command without variables, patterns, input or `>/dev/null`.
 priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
     if p.flip || p.steps.len() != 1 { return .None }
     let s = p.steps[0]
-    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.input.len() > 0 || s.silent { return .None }
+    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.input.len() > 0 || s.silent || s.write.len() > 0 { return .None }
     let out: Vec<str> = []
     for w in s.words { out.push(fixed(w)?) }
     .Some(out)

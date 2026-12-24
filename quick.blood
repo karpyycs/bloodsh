@@ -27,6 +27,14 @@ pub struct Out {
     late: bool = false
     /// The program wrote to stderr, which was to be dropped.
     noise: bool = false
+    /// What it says on stderr, and both together in the order they came. Empty when it has no complaint.
+    err: str = ""
+    mix: str = ""
+    /// What Bash still has to run, and where.
+    rest: str = ""
+    cwd: str = ""
+    /// It changed something, so it must not run again.
+    wrote: bool = false
 }
 
 /// The variables a line has set, and `$?`. `dirty` are those set since this copy was made.
@@ -39,6 +47,11 @@ struct State {
     /// How many loops we are in, and 1 after `break` or 2 after `continue` until the loop sees it.
     loops: u64 = 0
     leave: u8 = 0u8
+    /// Its output goes to the next program. What it says on stderr waits in `errs`.
+    piped: bool = false
+    errs: str = ""
+    /// Somewhere a word on stderr has to go another way: that is Bash's.
+    strict: bool = false
 }
 
 /// What a step can read. In a loop, `read` takes one line at a time and the rest stays.
@@ -53,15 +66,17 @@ pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, st
     let home = std.sys.Fs.stat(job.cwd)?.kind catch { _ => fail Skip {} }
     if !(home is .Dir) { fail Skip {} }
     let ctx = Ctx { sh: sh.clone(), cwd: job.cwd.clone(), until: std.sys.Clock.now() + job.timeout_ms * 1_000_000, id: job.id.clone() }
-    if !all_known(list) { fail Skip {} }
     let out = std.bytes.Bytes.new()
     let st = State { names: [], values: [], code: 0, dirty: [], cwd: job.cwd.clone() }
     let late = false
-    try { run_list(ctx, list, mut st, mut nothing(), "", mut out)? } catch { Skip { late: l } => if l { late = true } else { fail Skip {} } }
-    Out { data: move out, code: st.code, late }
+    let rest = ""
+    let wrote = false
+    let reads = all_known(list)
+    try { if reads { run_list(ctx, list, mut st, mut nothing(), "", mut out)? } else { rest = run_writes(ctx, job.cmd, list, mut st, mut wrote, mut out)? } } catch { Skip { late: l } => if l { late = true } else { fail Skip {} } }
+    Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote }
 }
 
-priv fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
+pub fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
 
 /// Whether every command in there is one we can run.
 priv fn all_known(list: Vec<Chain>) -> bool {
@@ -69,6 +84,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         for w in s.words { if !known_bits(w.bits) { return false } }
         for w in s.sets { if !known_bits(w.word.bits) { return false } }
         for w in s.input { if !known_bits(w.bits) { return false } }
+        if s.write.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 { true } else if fixed(s.words[0]) is .Some(name) { known(name) } else { false },
             .Group { body, .. } => all_known(body),
@@ -109,7 +125,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         match s.act {
             .Plain => {
                 let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-                if name == "cd" || name == "break" { sets.push("/at") }
+                if name == "cd" || name == "break" || name == "sleep" { sets.push("/at") }
                 if name == "continue" { sets.push("/go") }
                 if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
@@ -220,9 +236,13 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         if p.steps.len() == 1 { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; if st.leave != 0u8 { return }; if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }; continue }
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
+        let said = ""
         for k in 0..p.steps.len() {
             let own = st.clone()
             own.loops = 0
+            own.errs = ""
+            own.piped = k + 1 < p.steps.len()
+            if own.piped && !(p.steps[k].act is .Plain) { own.strict = true }
             let made = std.bytes.Bytes.new()
             let sorted = k + 1 < p.steps.len() && sorts(p.steps[k + 1])
             if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
@@ -230,9 +250,11 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
                 run_act(ctx, p.steps[k], mut own, mut next, sorted, "$tag-$i-$k", mut made)?
             }
             data = move made
+            said.push(own.errs)
             if k + 1 == p.steps.len() { st.code = own.code }
         }
         if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+        if said != "" { if st.strict { fail Skip {} }; out.push_str(said) }
         out.push_bytes(data.view_of())
     }
 }
@@ -271,6 +293,8 @@ priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool
 priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let mark = out.len()
     if !(s.act is .Plain) && !(input.feed is .None) { input.shared = true }
+    let was_strict = st.strict
+    if !(s.act is .Plain) && (s.quiet || s.silent || s.merge) { st.strict = true }
     match s.act {
         .Plain => run_plain(ctx, s, mut st, mut input, sorted, tag, mut out)?,
         .Group { body, apart } => {
@@ -325,7 +349,8 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
         },
         .For { name, words, body } => run_for(ctx, name, words, body, mut st, mut input, tag, mut out)?,
     }
-    if s.silent { out.truncate(mark) }
+    st.strict = was_strict
+    if s.silent && !(s.act is .Plain) { out.truncate(mark) }
 }
 
 /// One condition of `[[ ]]`: nothing in it is split or turned into file names.
@@ -425,7 +450,7 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     match args[0] {
         "read" => { st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
         "[" | "test" => { st.code = if check(ctx, args)? { 0 } else { 1 }; return },
-        "printf" => { print_format(args, mut out)?; st.code = 0; return },
+        "printf" => { let mark = out.len(); print_format(args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return },
         "break" | "continue" => {
             if args.len() > 1 || st.loops == 0 { fail Skip {} }
             st.leave = if args[0] == "break" { 1u8 } else { 2u8 }
@@ -440,8 +465,7 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         },
         "pwd" => {
             if args.len() > 1 { fail Skip {} }
-            out.push_str(where_now(ctx)?)
-            out.push_byte('\n')
+            if !s.silent { out.push_str(where_now(ctx)?); out.push_byte('\n') }
             st.code = 0
             return
         },
@@ -451,13 +475,16 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     if input.shared { if !own_files(ctx, args) { fail Skip {} }; feed = .None }
     let none = std.bytes.Bytes.new()
     let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
-    if !s.silent { out.push_bytes(o.data.view_of()) }
+    if o.err != "" && !s.quiet {
+        if st.strict { fail Skip {} }
+        if s.silent { if st.piped && !s.merge { st.errs.push(o.err) } else { out.push_str(o.err) } } else if st.piped && !s.merge { st.errs.push(o.err); out.push_bytes(o.data.view_of()) } else { out.push_str(o.mix) }
+    } else if !s.silent { out.push_bytes(o.data.view_of()) }
     st.code = o.code
 }
 
 /// The folder `cd to` ends up in, without `.` and `..`.
 priv fn move_to(ctx: Ctx, to: str) -> str needs { std.sys.Fs } fails { Skip } {
-    let full = at(ctx.cwd, to)?.replace("\\", "/")
+    let full = winpath(ctx, to)?.replace("\\", "/")
     if full.contains("//") || full.contains(":/../") { fail Skip {} }
     let parts: Vec<str> = []
     for p in full.split("/") {
@@ -493,7 +520,7 @@ priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
     for a in args[1..] { if a == "-" { return false }; if !a.starts_with("-") { plain += 1 } }
     let need: u64 = match args[0] { "sed" | "awk" | "gawk" => 2, "wc" | "cat" | "head" | "tail" | "sort" | "od" | "stat" | "md5sum" | "sha1sum" | "sha256sum" | "nl" | "ls" => 1, _ => return false }
     if plain < need { return false }
-    let path = at(ctx.cwd, args[args.len() - 1]) catch { _ => return false }
+    let path = winpath(ctx, args[args.len() - 1]) catch { _ => return false }
     std.sys.Fs.exists(path) catch { _ => false }
 }
 
@@ -573,6 +600,8 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Run { list, .. } => {
             let own = st.clone()
             own.loops = 0
+            own.strict = true
+            own.piped = false
             let out = std.bytes.Bytes.new()
             run_list(ctx, list, mut own, mut nothing(), "$tag-r", mut out)?
             st.code = own.code
@@ -648,11 +677,11 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
         for base in found {
             if !wild(parts[k]) {
                 let p = "$base${parts[k]}"
-                if !(std.sys.Fs.exists(at(ctx.cwd, p)?) catch { _ => fail Skip {} }) { continue }
+                if !(std.sys.Fs.exists(winpath(ctx, p)?) catch { _ => fail Skip {} }) { continue }
                 more.push(if last { p } else { "$p/" })
                 continue
             }
-            let dir = if base.len() == 0 { ctx.cwd.clone() } else { at(ctx.cwd, base)? }
+            let dir = if base.len() == 0 { ctx.cwd.clone() } else { winpath(ctx, base)? }
             for e in std.sys.Fs.list(dir) catch { _ => continue } {
                 if e.name.starts_with(".") && !parts[k].starts_with(".") { continue }
                 if !matches(std.bytes.of_str(parts[k]), std.bytes.of_str(e.name)) { continue }
@@ -668,6 +697,12 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
 }
 
 // Files.
+
+/// `p` as a path Windows understands. `/tmp` is where Git keeps it: in your temporary files.
+pub fn winpath(ctx: Ctx, p: str) -> str fails { Skip } {
+    if p == "/tmp" || p.starts_with("/tmp/") { return "${folder(ctx.sh.tmp)}${at("", "x${p[4..]}")?[2..]}" }
+    at(ctx.cwd, p)?
+}
 
 /// `p` as a path Windows understands, from `cwd`.
 pub fn at(cwd: str, p: str) -> str fails { Skip } {
@@ -691,7 +726,7 @@ pub fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') 
 
 /// The whole file, up to 64 MB. Devices, folders and missing files are for Bash.
 pub fn read(ctx: Ctx, p: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Skip } {
-    let path = at(ctx.cwd, p)?
+    let path = winpath(ctx, p)?
     let b = std.bytes.Bytes.new()
     try {
         let s = std.sys.Fs.stat(path)?

@@ -3,10 +3,10 @@
 #include <windows.h>
 
 // out: attributes, size, bytes on disk, links, year, month, day, minutes of the day, changed in the
-// last six months, can be run. Returns 0 if it can't be read or is a link.
+// last six months, can be run; or only the first four. Returns 0 if it can't be read or is a link.
 int32_t bloodsh_info(const uint8_t *path, size_t path_len, uint64_t *out, size_t out_len) {
     wchar_t wide[1024];
-    if (path_len == 0 || out_len != 10) return 0;
+    if (path_len == 0 || (out_len != 10 && out_len != 4)) return 0;
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)path_len, wide, 1023);
     if (n <= 0) return 0;
     wide[n] = 0;
@@ -19,15 +19,16 @@ int32_t bloodsh_info(const uint8_t *path, size_t path_len, uint64_t *out, size_t
               GetFileInformationByHandleEx(h, FileStandardInfo, &size, sizeof size);
     CloseHandle(h);
     if (!ok || (basic.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM))) return 0;
+    out[0] = basic.FileAttributes;
+    out[1] = size.Directory ? 0 : (uint64_t)size.EndOfFile.QuadPart;
+    out[2] = (uint64_t)size.AllocationSize.QuadPart;
+    out[3] = size.NumberOfLinks;
+    if (out_len == 4) return 1;
     FILETIME ft = {basic.LastWriteTime.LowPart, (DWORD)basic.LastWriteTime.HighPart}, now;
     SYSTEMTIME utc, at;
     if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTimeEx(NULL, &utc, &at)) return 0;
     GetSystemTimePreciseAsFileTime(&now);
     int64_t age = (((int64_t)now.dwHighDateTime << 32) | now.dwLowDateTime) - basic.LastWriteTime.QuadPart;
-    out[0] = basic.FileAttributes;
-    out[1] = size.Directory ? 0 : (uint64_t)size.EndOfFile.QuadPart;
-    out[2] = (uint64_t)size.AllocationSize.QuadPart;
-    out[3] = size.NumberOfLinks;
     out[4] = at.wYear;
     out[5] = at.wMonth;
     out[6] = at.wDay;

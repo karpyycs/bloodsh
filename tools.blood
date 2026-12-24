@@ -6,8 +6,8 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 39] = ["file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
-const OWN: [str; 16] = ["cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
+const PROGRAMS: [str; 41] = ["xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const OWN: [str; 19] = ["which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
 
 pub fn known(name: str) -> bool {
     for p in PROGRAMS { if p == name { return true } }
@@ -32,19 +32,19 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "head" => head(ctx, args, input)?,
         "tail" => tail(ctx, args, input)?,
         "wc" => wc(ctx, args, input, feed)?,
-        "ls" => ls(ctx, args),
+        "ls" => ls(ctx, args)?,
         "sort" => sort(ctx, args, input)?,
         "uniq" => uniq(ctx, args, input)?,
         "cut" => cut(ctx, args, input)?,
         "tr" => tr(args, input),
-        "sed" => if sed_range(ctx, args, input)? is .Some(o) { .Some(o) } else { sed_change(ctx, args, input)? },
+        "sed" => if args.len() > 2 && plain_args(args).len() == 2 && sed_reads(args) && !args[args.len() - 1].starts_with("-") && no_read(ctx, args[args.len() - 1])? == NO_FILE { .Some(trouble("sed: can't read ${args[args.len() - 1]}: $NO_FILE", 2)) } else if sed_range(ctx, args, input)? is .Some(o) { .Some(o) } else { sed_change(ctx, args, input)? },
         "awk" | "gawk" => own_awk(ctx, args, input, feed, quiet, sorted, tag)?,
         "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
         "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
         "find" => .Some(find(ctx, args, input, quiet, tag)?),
         "xargs" => .Some(xargs(ctx, args, input, quiet, tag)?),
-        _ => .None,
+        _ => more_tools(ctx, args, input)?,
     }
     if move mine is .Some(o) { return o }
     if !harmless(args) { fail Skip {} }
@@ -54,6 +54,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
 }
 
 priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if small_awk(ctx, args, input, feed)? is .Some(o) { return .Some(o) }
     let how = awk_same(ctx, args, input, sorted)?
     if how is .No { return .None }
     let with = ctx.clone()
@@ -71,7 +72,8 @@ pub fn harmless(args: Vec<str>) -> bool {
             for a in args[1..] { if a.starts_with("-") && (a.contains("o") || a.contains("T") || a.starts_with("--")) { return false } }
             true
         },
-        "uniq" => plain_args(args).len() < 2,
+        "uniq" | "xxd" => plain_args(args).len() < 2,
+        "which" | "command" | "sleep" => false,
         "date" => {
             for a in args[1..] { if !a.starts_with("+") && a != "-u" { return false } }
             true
@@ -371,23 +373,27 @@ priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs {
     exit_code(std.sys.IoChild.wait(move child)?)
 }
 
-priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+/// Whether this `git` command only looks.
+pub fn git_reads(all: Vec<str>) -> bool {
     // `--no-pager` and `-C folder` may stand in front.
     let args: Vec<str> = ["git"]
     let i: u64 = 1
     while i < all.len() && (all[i] == "--no-pager" || (all[i] == "-C" && i + 1 < all.len())) { i += if all[i] == "-C" { 2 } else { 1 } }
     for a in all[i..] { args.push(a.clone()) }
-    if args.len() < 2 { fail Skip {} }
-    let reads = args.len() == 2 && args[1] == "--version"
+    if args.len() < 2 { return false }
     let more = if args.len() > 2 { args[2].clone() } else { "" }
-    if args[1] == "remote" && (args.len() == 2 || (args.len() == 3 && more == "-v")) { reads = true }
-    if args[1] == "tag" && (args.len() == 2 || more == "-l" || more == "--list") { reads = true }
-    if args[1] == "stash" && more == "list" { reads = true }
-    if args[1] == "config" && (more == "--get" || more == "--list" || more == "-l") { reads = true }
-    for w in ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "ls-tree", "cat-file", "rev-list", "merge-base", "name-rev"] { if args[1] == w { reads = true } }
-    if args[1] == "branch" && args.len() == 3 && (args[2] == "--show-current" || args[2] == "-a" || args[2] == "-v" || args[2] == "-vv") { reads = true }
-    if args[1] == "branch" && args.len() == 2 { reads = true }
-    if !reads { fail Skip {} }
+    if args.len() == 2 && args[1] == "--version" { return true }
+    if args[1] == "remote" && (args.len() == 2 || (args.len() == 3 && more == "-v")) { return true }
+    if args[1] == "tag" && (args.len() == 2 || more == "-l" || more == "--list") { return true }
+    if args[1] == "stash" && more == "list" { return true }
+    if args[1] == "config" && (more == "--get" || more == "--list" || more == "-l") { return true }
+    for w in ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "ls-tree", "cat-file", "rev-list", "merge-base", "name-rev"] { if args[1] == w { return true } }
+    if args[1] == "branch" && args.len() == 3 && (args[2] == "--show-current" || args[2] == "-a" || args[2] == "-v" || args[2] == "-vv") { return true }
+    args[1] == "branch" && args.len() == 2
+}
+
+priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if !git_reads(all) { fail Skip {} }
     for a in all { if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} } }
     program(ctx, ctx.sh.git, all, input, feed, quiet, tag)?
 }
@@ -439,7 +445,20 @@ priv fn echo(args: Vec<str>) -> Out fails { Skip } {
 
 priv fn cat(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
     for a in args[1..] { if a.starts_with("-") && a != "-" { return .None } }
-    good(sources(ctx, plain_args(args), input)?)
+    let err = ""
+    for f in args[1..] { let why = no_read(ctx, f)?; if why != "" { err.push("cat: $f: $why\n") } }
+    if err == "" { return good(sources(ctx, plain_args(args), input)?) }
+    once(args)?
+    let all = std.bytes.Bytes.new()
+    let mix = std.bytes.Bytes.new()
+    for f in args[1..] {
+        let why = no_read(ctx, f)?
+        if why != "" { mix.push_str("cat: $f: $why\n"); continue }
+        let data = if f == "-" { input.clone() } else { read(ctx, f)? }
+        all.push_bytes(data.view_of())
+        mix.push_bytes(data.view_of())
+    }
+    .Some(Out { data: move all, code: 1, err, mix: std.bytes.Bytes.into_str(move mix) catch { _ => fail Skip {} } })
 }
 
 pub fn number(s: str) -> Option<u64> {
@@ -511,11 +530,26 @@ priv fn each_end(ctx: Ctx, e: Ends, input: std.bytes.Bytes, tail: bool) -> Out n
     let out = std.bytes.Bytes.new()
     let files: Vec<str> = if e.files.len() == 0 { ["-"] } else { e.files.clone() }
     once(files)?
+    let err = ""
+    let mix = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let any = false
     for i in 0..files.len() {
+        let why = no_read(ctx, files[i])?
+        if why != "" {
+            if why != NO_FILE { fail Skip {} }
+            let said = "${if tail { "tail" } else { "head" }}: cannot open '${files[i]}' for reading: $why\n"
+            err.push(said)
+            mix.push_bytes(out.view_of()[done..])
+            mix.push_str(said)
+            done = out.len()
+            continue
+        }
         let data = if files[i] == "-" { input.clone() } else { read(ctx, files[i])? }
         let b = data.view_of()
         if files.len() > 1 {
-            if i > 0 { out.push_byte('\n') }
+            if any { out.push_byte('\n') }
+            any = true
             out.push_str("==> ${if files[i] == "-" { "standard input" } else { files[i].clone() }} <==\n")
         }
         let cut = if tail && e.plus {
@@ -525,6 +559,10 @@ priv fn each_end(ctx: Ctx, e: Ends, input: std.bytes.Bytes, tail: bool) -> Out n
             if e.bytes { b.len() - std.num.min(e.n, b.len()) } else { last_lines(b, e.n) }
         } else if e.bytes { std.num.min(e.n, b.len()) } else { after_lines(b, e.n) }
         out.push_bytes(if tail { b[cut..] } else { b[..cut] })
+    }
+    if err != "" {
+        mix.push_bytes(out.view_of()[done..])
+        return Out { data: move out, code: 1, err, mix: std.bytes.Bytes.into_str(move mix) catch { _ => fail Skip {} } }
     }
     Out { data: move out, code: 0 }
 }
@@ -542,7 +580,7 @@ priv fn tail(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
     .Some(each_end(ctx, e, input, true)?)
 }
 
-priv fn pad(mut out: std.bytes.Bytes, n: u64, width: u64) {
+pub fn pad(mut out: std.bytes.Bytes, n: u64, width: u64) {
     let len = "$n".len()
     if len < width { for _ in len..width { out.push_byte(' ') } }
     out.push_u64(n)
@@ -568,49 +606,6 @@ priv fn count_file(ctx: Ctx, f: str, w: bool) -> Option<(u64, u64, u64)> needs {
     count(data.view_of(), w)
 }
 
-/// `ls` without details: the names in one folder, or the files it was given.
-priv fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, Info } {
-    // Another language has another order.
-    for e in ctx.sh.direct { if (e.starts_with("LC_") || e.starts_with("LANG=")) && !e.ends_with("=") { return .None } }
-    let dots = false
-    let ends = false
-    let self_only = false
-    let long = false
-    let human = false
-    let whole = ""
-    let names: Vec<str> = []
-    for a in args[1..] {
-        if !a.starts_with("-") { names.push(a.clone()); continue }
-        if a.len() < 2 { return .None }
-        for c in std.bytes.of_str(a)[1..] { match c { '1' => {}, 'a' => { dots = true; ends = true }, 'A' => dots = true, 'd' => self_only = true, 'l' => long = true, 'h' => human = true, _ => return .None } }
-    }
-    let folders: u64 = 0
-    for n in names {
-        if !std.bytes.is_ascii(std.bytes.of_str(n)) { return .None }
-        let path = at(ctx.cwd, n) catch { _ => return .None }
-        let k = std.sys.Fs.stat(path)?.kind catch { _ => return .None }
-        if k is .Dir { folders += 1 } else if !(k is .File) || n.ends_with("/") { return .None }
-    }
-    if self_only {
-        if names.len() == 0 { return .None }
-    } else if names.len() == 0 || folders > 0 {
-        if names.len() > 1 { return .None }
-        let dir = if names.len() == 0 { ctx.cwd.clone() } else { at(ctx.cwd, names[0]) catch { _ => return .None } }
-        whole = dir.clone()
-        names = if ends { [".", ".."] } else { [] }
-        for e in std.sys.Fs.list(dir) catch { _ => return .None } {
-            // Git shows a shortcut that is a link under another name.
-            if !std.bytes.is_ascii(std.bytes.of_str(e.name)) || std.text.ascii_lower_str(e.name).ends_with(".lnk") { return .None }
-            if dots || !e.name.starts_with(".") { names.push(e.name.clone()) }
-        }
-    }
-    names.sort()
-    if long { return long_list(ctx, whole, names, whole != "", human) }
-    let out = std.bytes.Bytes.new()
-    for n in names { out.push_str(n); out.push_byte('\n') }
-    good(move out)
-}
-
 /// Unlike Bash's `find -exec wc {} +`, a long file list is never split, so there is one total.
 priv fn wc(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Option<Out> needs { std.sys.Fs, std.tasks.Tasks } fails { Skip } {
     let l = false
@@ -632,6 +627,10 @@ priv fn wc(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Opti
     } else {
         std.tasks.par_map_dynamic(files, 16) { f => count_file(ctx, f, w) }
     }
+    let whys: Vec<str> = []
+    let odd = false
+    for i in 0..counts.len() { let why = if counts[i] is .None && !piped { no_read(ctx, files[i])? } else { "" }; if why != "" { odd = true }; whys.push(why) }
+    if odd { return wc_odd(files, counts, whys, l, w, c) }
     for n in counts {
         let .Some(r) = n else { return .None }
         sum = (sum.0 + r.0, sum.1 + r.1, sum.2 + r.2)
@@ -649,6 +648,41 @@ priv fn wc(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Opti
         out.push_byte('\n')
     }
     good(move out)
+}
+
+/// The same when some are folders or not there: every line is written as soon as it is known.
+priv fn wc_odd(files: Vec<str>, counts: Vec<Option<(u64, u64, u64)>>, whys: Vec<str>, l: bool, w: bool, c: bool) -> Option<Out> {
+    let size: u64 = 0
+    let width: u64 = 1
+    for i in 0..files.len() {
+        if counts[i] is .Some(n) { size += n.2 } else if whys[i] == "" { return .None }
+    }
+    if files.len() > 1 { width = "$size".len() }
+    for y in whys { if y != "" && y != NO_FILE { width = std.num.max(width, 7) } }
+    // One number for one name stands alone.
+    if files.len() == 1 && !(l && w || w && c || l && c) { width = 1 }
+    let out = std.bytes.Bytes.new()
+    let mix = std.bytes.Bytes.new()
+    let err = ""
+    let sum = (0u64, 0u64, 0u64)
+    for i in 0..files.len() + (if files.len() > 1 { 1 } else { 0 }) {
+        let r = (0u64, 0u64, 0u64)
+        if i == files.len() { r = sum } else {
+            if whys[i] != "" { let said = "wc: ${files[i]}: ${whys[i]}\n"; err.push(said); mix.push_str(said); if whys[i] == NO_FILE { continue } }
+            if counts[i] is .Some(n) { r = n; sum = (sum.0 + n.0, sum.1 + n.1, sum.2 + n.2) }
+        }
+        let row = std.bytes.Bytes.new()
+        let first = true
+        if l { pad(mut row, r.0, width); first = false }
+        if w { if !first { row.push_byte(' ') }; pad(mut row, r.1, width); first = false }
+        if c { if !first { row.push_byte(' ') }; pad(mut row, r.2, width) }
+        row.push_byte(' ')
+        row.push_str(if i < files.len() { files[i].clone() } else { "total" })
+        row.push_byte('\n')
+        out.push_bytes(row.view_of())
+        mix.push_bytes(row.view_of())
+    }
+    .Some(Out { data: move out, code: 1, err, mix: std.bytes.Bytes.into_str(move mix) catch { _ => return .None } })
 }
 
 /// The lines of `b` as offsets, without their line breaks.
@@ -913,15 +947,6 @@ priv fn cut(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> nee
         }
         out.push_byte('\n')
     }
-    good(move out)
-}
-
-/// `tr -d` with one character, the way agents tidy up a count.
-priv fn tr(args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> {
-    if args.len() != 3 || args[1] != "-d" { return .None }
-    let c: u8 = if args[2] == "\\n" { '\n' } else if args[2] == "\\r" { '\r' } else if args[2].len() == 1 && args[2] != "\\" { args[2].byte(0) } else { return .None }
-    let out = std.bytes.Bytes.new()
-    for x in input.view_of() { if x != c { out.push_byte(x) } }
     good(move out)
 }
 

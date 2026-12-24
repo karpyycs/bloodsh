@@ -1,0 +1,271 @@
+/// The `awk` one-liners agents write all day, without starting awk: `{print $2}`, `NR>1`, `/text/`,
+/// `$3=="x"`, a count or a sum with `END`. Whole numbers only. Anything else is for the real one.
+namespace bloodsh
+
+/// Something to print: a field (`-1` is the last), `NR`, `NF`, a counter, or text. `gap`: a comma before it.
+struct Show { kind: u8, n: i64 = 0, text: str = "", gap: bool = false }
+
+/// What a line must be: `n` compares `NR`, `t` holds a text, `s` a field that equals (or not) a text.
+struct Must { kind: u8 = 0u8, op: str = "", n: u64 = 0, text: str = "" }
+
+struct OneLiner {
+    sep: u8 = ' '
+    must: Must
+    /// `p` prints, `+` counts, `s` sums up a field, `0` does nothing.
+    act: u8 = 'p'
+    bits: Vec<Show>
+    name: str = ""
+    field: i64 = 0
+    end: Vec<Show>
+    ends: bool = false
+}
+
+priv fn skip_space(b: [u8], mut i: u64) { while byte(b, i) == ' ' { i += 1 } }
+
+priv fn awk_digits(b: [u8], mut i: u64) -> Option<u64> {
+    let n: u64 = 0
+    let from = i
+    while byte(b, i) >= '0' && byte(b, i) <= '9' { n = n * 10 + (b[i] - '0').to_u64(); i += 1; if i - from > 9 { return .None } }
+    if i == from || (i - from > 1 && b[from] == '0') { return .None }
+    let c = byte(b, i)
+    if c == '.' || letter(c) || c == '_' { return .None }
+    .Some(n)
+}
+
+priv fn awk_name(b: [u8], mut i: u64) -> str {
+    let from = i
+    while letter(byte(b, i)) || byte(b, i) == '_' || (i > from && byte(b, i) >= '0' && byte(b, i) <= '9') { i += 1 }
+    std.text.from_utf8(b[from..i].to_vec()) catch { _ => "" }
+}
+
+/// `$3`, `$NF` or `$0`: 0 is the line, -1 the last field.
+priv fn field_at(b: [u8], mut i: u64) -> Option<i64> {
+    if byte(b, i) != '$' { return .None }
+    i += 1
+    if byte(b, i) == 'N' { if awk_name(b, mut i) != "NF" { return .None }; return .Some(-1) }
+    .Some((awk_digits(b, mut i)?).to_i64())
+}
+
+/// Text in quotes, without a `\`.
+priv fn text_at(b: [u8], mut i: u64, quote: u8) -> Option<str> {
+    if byte(b, i) != quote { return .None }
+    let from = i + 1
+    i = from
+    while i < b.len() && b[i] != quote { if b[i] == '\\' || b[i] == '\n' || b[i] == '&' { return .None }; i += 1 }
+    if i >= b.len() { return .None }
+    i += 1
+    .Some(std.text.from_utf8(b[from..i - 1].to_vec()) catch { _ => return .None })
+}
+
+/// `print $1, "x" $2` up to the `}`. `name` is the counter it may show.
+priv fn print_at(b: [u8], mut i: u64, name: str) -> Option<Vec<Show>> {
+    if awk_name(b, mut i) != "print" { return .None }
+    let out: Vec<Show> = []
+    let gap = false
+    loop {
+        skip_space(b, mut i)
+        let c = byte(b, i)
+        if c == '}' { if gap { return .None }; if out.len() == 0 { out.push(Show { kind: 'f' }) }; return .Some(out) }
+        if c == ',' { if gap || out.len() == 0 { return .None }; gap = true; i += 1; continue }
+        if c == '$' { out.push(Show { kind: 'f', n: field_at(b, mut i)?, gap }) } else if c == '"' { out.push(Show { kind: 't', text: text_at(b, mut i, '"')?, gap }) } else {
+            let w = awk_name(b, mut i)
+            if w == "NR" { out.push(Show { kind: 'r', gap }) } else if w == "NF" { out.push(Show { kind: 'n', gap }) } else if w.len() > 0 && w == name {
+                let zero = byte(b, i) == '+' && byte(b, i + 1) == '0'
+                if zero { i += 2; if byte(b, i) != ' ' && byte(b, i) != '}' && byte(b, i) != ',' { return .None } }
+                // `c "x"` before anything was counted shows nothing at all.
+                out.push(Show { kind: if zero { 'z' } else { 'c' }, gap })
+            } else { return .None }
+        }
+        gap = false
+        // `$1 -1`, `$1+$2`, `$1 > "f"`
+        let k = i
+        skip_space(b, mut k)
+        let d = byte(b, k)
+        if !(d == '}' || d == ',' || d == '"' || d == '$' || letter(d)) || (letter(d) && k == i) { return .None }
+        if letter(d) { let w = k; let n = awk_name(b, mut w); if n != "NR" && n != "NF" && n != name { return .None } }
+    }
+}
+
+priv fn must_at(b: [u8], mut i: u64) -> Option<Must> {
+    let m = Must {}
+    let c = byte(b, i)
+    if c == '/' {
+        m.kind = 't'
+        m.text = text_at(b, mut i, '/')?
+        if m.text.len() == 0 { return .None }
+        for x in std.bytes.of_str(m.text) { if !(letter(x) || (x >= '0' && x <= '9') || x == ' ' || x == '_' || x == '-' || x == ':' || x == '=' || x == ',') { return .None } }
+        return .Some(m)
+    }
+    if c == '$' { m.kind = 's'; let f = field_at(b, mut i)?; m.n = if f < 0 { 999_999_999_999 } else { f.to_u64() } } else {
+        if awk_name(b, mut i) != "NR" { return .None }
+        m.kind = 'n'
+    }
+    skip_space(b, mut i)
+    for op in ["==", "!=", ">=", "<=", ">", "<"] { if m.op == "" && byte(b, i) == op.byte(0) && (op.len() == 1 || byte(b, i + 1) == '=') { m.op = op.clone() } }
+    if m.op == "" { return .None }
+    i += m.op.len()
+    skip_space(b, mut i)
+    if m.kind == 'n' { m.n = awk_digits(b, mut i)? } else { if m.op != "==" && m.op != "!=" { return .None }; m.text = text_at(b, mut i, '"')? }
+    .Some(m)
+}
+
+priv fn read_awk(p: str) -> Option<OneLiner> {
+    let b = std.bytes.of_str(p)
+    for c in b { if c < ' ' || c > '~' { return .None } }
+    let a = OneLiner { must: Must {}, bits: [], end: [] }
+    let i: u64 = 0
+    skip_space(b, mut i)
+    let main = false
+    if byte(b, i) != 'E' {
+        main = true
+        if byte(b, i) != '{' { a.must = must_at(b, mut i)?; skip_space(b, mut i) }
+        if byte(b, i) == '{' {
+            i += 1
+            skip_space(b, mut i)
+            if byte(b, i) == 'p' { a.bits = print_at(b, mut i, "")? } else {
+                a.name = awk_name(b, mut i)
+                if a.name.len() == 0 { return .None }
+                for w in ["NR", "NF", "FS", "OFS", "RS", "ORS", "next", "exit", "if", "for", "while", "do", "delete", "return", "in", "SUBSEP", "FNR", "RT", "function", "func", "getline", "length", "FILENAME", "CONVFMT", "OFMT", "FPAT", "RSTART", "RLENGTH", "IGNORECASE", "BINMODE", "TEXTDOMAIN", "ERRNO", "ARGC", "ARGV", "ARGIND", "FIELDWIDTHS", "LINT", "BEGIN", "END", "switch", "case", "break", "continue", "print", "printf", "default", "nextfile"] { if a.name == w { return .None } }
+                if byte(b, i) != '+' { return .None }
+                if byte(b, i + 1) == '+' { a.act = '+'; i += 2 } else {
+                    if byte(b, i + 1) != '=' { return .None }
+                    i += 2
+                    skip_space(b, mut i)
+                    a.field = field_at(b, mut i)?
+                    a.act = 's'
+                }
+                skip_space(b, mut i)
+            }
+            if byte(b, i) != '}' { return .None }
+            i += 1
+        } else if i < b.len() { return .None } else { a.bits.push(Show { kind: 'f' }) }
+        skip_space(b, mut i)
+    }
+    if i < b.len() {
+        if awk_name(b, mut i) != "END" { return .None }
+        skip_space(b, mut i)
+        if byte(b, i) != '{' { return .None }
+        i += 1
+        skip_space(b, mut i)
+        a.end = print_at(b, mut i, a.name)?
+        // Fields in `END` are the last line's.
+        for e in a.end { if e.kind == 'f' || e.kind == 'n' { return .None } }
+        i += 1
+        skip_space(b, mut i)
+        if i < b.len() { return .None }
+        a.ends = true
+        if !main { a.act = '0' }
+    }
+    .Some(a)
+}
+
+/// Where the fields of `b[lo..hi]` are.
+priv fn fields(b: [u8], lo: u64, hi: u64, sep: u8, mut at: Vec<(u64, u64)>) {
+    at.clear()
+    if lo == hi { return }
+    let i = lo
+    if sep == ' ' {
+        loop {
+            while i < hi && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+            if i >= hi { return }
+            let from = i
+            while i < hi && b[i] != ' ' && b[i] != '\t' { i += 1 }
+            at.push((from, i))
+        }
+    }
+    loop {
+        let e = std.bytes.find_byte(b, i, hi, sep)
+        at.push((i, std.num.min(e, hi)))
+        if e >= hi { return }
+        i = e + 1
+    }
+}
+
+priv fn write_bits(bits: Vec<Show>, b: [u8], lo: u64, hi: u64, at: Vec<(u64, u64)>, row: u64, count: Option<i64>, mut out: std.bytes.Bytes) {
+    for x in bits {
+        if x.gap { out.push_byte(' ') }
+        match x.kind {
+            'f' => {
+                let n = if x.n < 0 { at.len() } else { x.n.to_u64() }
+                if n == 0 { out.push_bytes(b[lo..hi]) } else if n <= at.len() { let f = at[n - 1]; out.push_bytes(b[f.0..f.1]) }
+            },
+            't' => out.push_str(x.text),
+            'r' => out.push_str("$row"),
+            'n' => out.push_str("${at.len()}"),
+            'c' => if count is .Some(n) { out.push_str("$n") },
+            _ => out.push_str("${count ?? 0}"),
+        }
+    }
+    out.push_byte('\n')
+}
+
+pub fn small_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let i: u64 = 1
+    let sep: u8 = ' '
+    if i < args.len() && args[i].starts_with("-") {
+        if !args[i].starts_with("-F") { return .None }
+        let v = args[i][2..].clone()
+        if v.len() == 0 { i += 1; if i >= args.len() { return .None }; v = args[i].clone() }
+        if v == "\\t" { v = "\t" }
+        if v.len() != 1 || letter(v.byte(0)) || v == "\\" || v.byte(0) > '~' { return .None }
+        sep = v.byte(0)
+        i += 1
+    }
+    if i >= args.len() || args[i].starts_with("-") { return .None }
+    let a = read_awk(args[i])?
+    let files = args[i + 1..].to_vec()
+    for f in files { if f.contains("=") || f.starts_with("-") || f.len() == 0 { return .None } }
+    if files.len() == 0 && feed is .None { return .None }
+    once(if files.len() == 0 { ["-"] } else { files.clone() })?
+    let out = std.bytes.Bytes.new()
+    let at: Vec<(u64, u64)> = []
+    let row: u64 = 0
+    let count: Option<i64> = .None
+    let split = a.must.kind == 's' || a.act == 's'
+    for x in a.bits { if (x.kind == 'f' && x.n != 0) || x.kind == 'n' { split = true } }
+    let needle = std.bytes.of_str(a.must.text)
+    for k in 0..std.num.max(files.len(), 1) {
+        if files.len() > 0 && no_read(ctx, files[k])? != "" { return .None }
+        let data = if files.len() == 0 { input.clone() } else { read(ctx, files[k])? }
+        let b = data.view_of()
+        // Line ends of Windows and bytes that are no text have rules of their own.
+        if b.len() > 20_000_000 || std.bytes.find_byte(b, 0, b.len(), '\r') < b.len() || std.bytes.find_byte(b, 0, b.len(), 0u8) < b.len() || !std.bytes.is_valid_utf8(b) { return .None }
+        let lo: u64 = 0
+        while lo < b.len() {
+            let hi = std.num.min(std.bytes.find_byte(b, lo, b.len(), '\n'), b.len())
+            row += 1
+            if split { fields(b, lo, hi, sep, mut at) }
+            let yes = match a.must.kind {
+                't' => std.bytes.find(b, lo, hi, needle) < hi,
+                'n' => match a.must.op { "==" => row == a.must.n, "!=" => row != a.must.n, ">=" => row >= a.must.n, "<=" => row <= a.must.n, ">" => row > a.must.n, _ => row < a.must.n },
+                's' => {
+                    let n = if a.must.n == 999_999_999_999 { at.len() } else { a.must.n }
+                    let same = if n == 0 { std.bytes.eq(b[lo..hi], needle) } else if n > at.len() { needle.len() == 0 } else { let f = at[n - 1]; std.bytes.eq(b[f.0..f.1], needle) }
+                    same == (a.must.op == "==")
+                },
+                _ => true,
+            }
+            if yes {
+                match a.act {
+                    'p' => write_bits(a.bits, b, lo, hi, at, row, .None, mut out),
+                    '+' => count = .Some((count ?? 0) + 1),
+                    's' => {
+                        let n = if a.field < 0 { at.len() } else { a.field.to_u64() }
+                        let v: i64 = 0
+                        if n == 0 || n <= at.len() {
+                            let f = if n == 0 { (lo, hi) } else { at[n - 1] }
+                            if f.1 > f.0 { v = whole(std.text.from_utf8(b[f.0..f.1].to_vec()) catch { _ => return .None })? }
+                        }
+                        let sum = (count ?? 0) + v
+                        if sum > 1_000_000_000_000_000 || sum < -1_000_000_000_000_000 { return .None }
+                        count = .Some(sum)
+                    },
+                    _ => {},
+                }
+            }
+            lo = hi + 1
+        }
+    }
+    if a.ends { write_bits(a.end, [], 0, 0, at, row, count, mut out) }
+    .Some(Out { data: move out, code: 0 })
+}

@@ -1,22 +1,34 @@
 /// The window: the apps on this PC, each with a button.
 namespace setup
 
+/// The numbers are places in `apps()`, so a click means the same app however the list changes.
 @derive(Copy, Eq)
-pub enum Msg { Add(u64), Remove(u64), AddAll, GetGit }
+pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More }
 
 /// One app that is here.
-struct Row { app: App, status: Status, picture: ui.ImageId }
+struct Row { at: u64, app: App, status: Status, picture: ui.ImageId }
 
-struct State { pack: Pack, rows: Vec<Row>, git: bool, note: str = "", bad: bool = false, todo: Option<Msg> = .None }
+struct State { pack: Pack, rows: Vec<Row>, git: bool, note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
+
+/// How high the list is, how far it is scrolled and how far it can go.
+@derive(Copy)
+struct Place { key: u64 = 0, view: f32 = 0.0, at: f32 = 0.0, most: f32 = 0.0 }
 
 const ROW_H: f32 = 60.0
-const SHOWN: u64 = 6
+/// The title, the buttons and the space around them.
+const REST_H: f32 = 24.0 * 2.0 + 52.0 + 18.0 * 2.0 + 34.0
+/// How often the window looks again at what is installed.
+const LOOK_NS: u64 = 1_000_000_000
 
 fn draw(s: State, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
+    let green = ui.Color.from_rgb(0x7bd88f, 1.0)
+    let amber = ui.Color.from_rgb(0xf0c674, 1.0)
     let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
     let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
     let small = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let good = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(green) })
+    let old = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(amber) })
     let name = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_MEDIUM) })
     let red = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xfb9890, 1.0)) })
     let line = v.style(ui.Style { radius: 10.0, bg: .Some(t.surface), pad: ui.Insets.xy(14.0, 0.0) })
@@ -24,8 +36,9 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let letter = v.style(ui.Style { font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center), color: .Some(t.muted) })
     v.col("root", ui.Box { h: .Fill, gap: 18.0, style: root }) { mut v =>
         v.col("top", ui.Box { gap: 2.0 }) { mut v =>
-            v.text("title", "bloodsh", title)
-            v.text("sub", "Pick where you want the fast shell. Version ${s.pack.version()}", small)
+            v.text("title", "bloodsh ${s.pack.version()}", title)
+            let on = s.rows.len() - missing(s)
+            v.text("sub", if s.rows.len() == 0 { "Looking for your apps." } else if on == 0 { "Pick the apps that should use it." } else if on == s.rows.len() { "Installed in every app here." } else { "Installed in $on of ${s.rows.len()} apps." }, small)
         }
         if !s.git {
             v.row("git", ui.Box { h: .Fixed(48.0), align: .Center, gap: 12.0, style: line }) { mut v =>
@@ -33,28 +46,59 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "get", "Get it", ui.kit.ButtonStyle {}, .Dark, .GetGit)
             }
         }
-        v.scroll("apps", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-            if s.rows.len() == 0 { v.text("none", "No supported app found. Open yours once, then start this again.", small) }
-            for i in 0..s.rows.len() {
-                let r = s.rows[i]
-                v.row_ix(i, ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+        v.row("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.scroll("apps", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            if s.rows.len() == 0 { v.text("none", "No supported app found yet. Open yours once and it shows up here.", small) }
+            for r in s.rows {
+                v.row_ix(r.at, ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
                     if r.picture.is_none() {
                         v.col("tile", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), justify: .Center, style: tile }) { mut v => v.text_box("l", std.text.ascii_upper_str(r.app.name[0..1].clone()), .Fill, .Hug, letter) }
                     } else { v.image("picture", ui.Size { w: 32.0, h: 32.0 }, r.picture) }
                     v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                         v.text("name", r.app.name, name)
-                        v.text("status", if r.status is .Installed { "Installed" } else if r.status is .Old { "Update available" } else { "Ready to install" }, small)
+                        match r.status {
+                            .Installed => v.text("status", "Installed", good)
+                            .Old => v.text("status", "Update available", old)
+                            _ => v.text("status", "Not installed", small)
+                        }
                     }
-                    if r.status is .Installed || r.status is .Old { ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Remove(i)) }
-                    if r.status is .Ready || r.status is .Old { ui.kit.button(mut v, "add", if r.status is .Old { "Update" } else { "Install" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Add(i)) }
+                    if r.status is .Installed || r.status is .Old { ui.kit.button(mut v, "remove", "Uninstall", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Remove(r.at)) }
+                    if r.status is .Ready || r.status is .Old { ui.kit.button(mut v, "add", if r.status is .Old { "Update" } else { "Install" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Add(r.at)) }
                 }
             }
         }
-        v.row("end", ui.Box { h: .Fixed(34.0), align: .Center, gap: 12.0 }) { mut v =>
+        let p = s.list
+        if p.most > 1.0 {
+            // Always there when the list is longer than the window.
+            let track = v.style(ui.Style { radius: 3.0, bg: .Some(t.surface) })
+            let thumb = v.style(ui.Style { radius: 3.0, bg: .Some(t.muted) })
+            let h = std.num.max(p.view * p.view / (p.view + p.most), 28.0)
+            v.col("track", ui.Box { w: .Fixed(6.0), h: .Fill, style: track }) { mut v =>
+                v.col("above", ui.Box { w: .Fixed(6.0), h: .Fixed((p.view - h) * std.num.clamp(p.at / p.most, 0.0, 1.0)) }) { mut v => }
+                v.col("thumb", ui.Box { w: .Fixed(6.0), h: .Fixed(h), style: thumb }) { mut v => }
+            }
+        }
+        }
+        v.row("end", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("note", s.note, .Fill, .Hug, if s.bad { red } else { small })
-            if waiting(s) > 1 { ui.kit.button(mut v, "all", "Install all", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .AddAll) }
+            let below = below(s)
+            if below > 0 && s.note == "" { ui.kit.button(mut v, "more", if below == 1 { "1 more below" } else { "$below more below" }, ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .More) }
+            if s.rows.len() - missing(s) > 1 { ui.kit.button(mut v, "none", "Uninstall all", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .RemoveAll) }
+            if waiting(s) > 1 { ui.kit.button(mut v, "all", if missing(s) == 0 { "Update all" } else { "Install all" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .AddAll) }
         }
     }
+}
+
+/// Apps that are out of sight, or cut in half, at the end of the list.
+fn below(s: State) -> u64 {
+    let hidden = s.list.most - s.list.at
+    if hidden < 6.0 { 0 } else { ((hidden + ROW_H - 1.0) / ROW_H).to_u64() }
+}
+
+fn missing(s: State) -> u64 {
+    let n: u64 = 0
+    for r in s.rows { if r.status is .Ready { n += 1 } }
+    n
 }
 
 fn waiting(s: State) -> u64 {
@@ -63,35 +107,58 @@ fn waiting(s: State) -> u64 {
     n
 }
 
+/// Looks at every app again. True if the window has something new to show.
+fn look(mut s: State, pictures: Vec<ui.ImageId>) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let fresh = current(s.pack)
+    let rows: Vec<Row> = []
+    let all = apps()
+    for i in 0..all.len() {
+        let now = status(all[i], fresh)
+        if !(now is .Missing) { rows.push(Row { at: i, app: all[i].clone(), status: now, picture: pictures[i] }) }
+    }
+    let git = has_git()
+    let same = git == s.git && rows.len() == s.rows.len()
+    if same { for i in 0..rows.len() { if rows[i].at != s.rows[i].at || rows[i].status != s.rows[i].status { same = false } } }
+    s.rows = rows
+    s.git = git
+    !same
+}
+
 fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Process } {
     s.bad = false
+    let all = apps()
     match msg {
-        .Add(i) => add(mut s, i)
+        .Add(i) => add(mut s, all[i])
         .AddAll => {
-            for i in 0..s.rows.len() { if (s.rows[i].status is .Ready || s.rows[i].status is .Old) && !s.bad { add(mut s, i) } }
+            for r in s.rows.clone() { if (r.status is .Ready || r.status is .Old) && !s.bad { add(mut s, r.app) } }
             if !s.bad { s.note = "Done. Restart the apps to use it." }
         }
-        .Remove(i) => {
-            let app = s.rows[i].app.clone()
-            s.note = { remove(app, s.pack)?; "Removed from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
+        .Remove(i) => take_out(mut s, all[i])
+        .RemoveAll => {
+            for r in s.rows.clone() { if !(r.status is .Ready) && !s.bad { take_out(mut s, r.app) } }
+            if !s.bad { s.note = "Gone from every app. Restart them." }
         }
+        .More => {}
         .GetGit => {
             let c = std.sys.command("explorer.exe")
             c.args = ["https://git-scm.com/download/win"]
             let _ = try std.sys.Process.run_status(c)
         }
     }
-    for i in 0..s.rows.len() { s.rows[i].status = status(s.rows[i].app, s.pack) }
-    s.git = has_git()
 }
 
-fn add(mut s: State, i: u64) needs { Win, std.sys.Env, std.sys.Fs } {
-    let app = s.rows[i].app.clone()
+fn add(mut s: State, app: App) needs { Win, std.sys.Env, std.sys.Fs } {
     s.note = { install(app, s.pack)?; "Added to ${app.name}. Restart it to use bloodsh." } catch { e => { s.bad = true; e.why } }
 }
 
-/// The app's own picture, from its program.
-fn picture(app: App, mut sh: ui.Window) -> ui.ImageId needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs } {
+fn take_out(mut s: State, app: App) needs { Win, std.sys.Env, std.sys.Fs } {
+    s.note = { remove(app)?; "Uninstalled from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
+}
+
+/// The app's logo from the pack, or else the picture of its program.
+fn picture(app: App, pack: Pack, mut sh: ui.Window) -> ui.ImageId needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    let logo = pack.get("logo/${std.text.ascii_lower_str(app.name).replace(" ", "-")}")
+    if logo.len() == 64 * 64 * 4 { return sh.upload_image(logo, 64, 64) }
     if app.program == "" { return ui.ImageId.none() }
     let p = app.program
     let spots: Vec<str> = [full("%LOCALAPPDATA%\\Programs\\$p\\$p.exe")]
@@ -116,56 +183,71 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
     let only = std.sys.Env.arg(1) ?? ""
     let code: u8 = if what == "--install" || what == "--uninstall" || what == "--list" { 0 } else { 2 }
     if code != 0 { std.sys.Stdio.eprintln("Use --install, --uninstall or --list, and the name of an app if you want just one.") }
+    let fresh = current(pack)
     for a in apps() {
-        let now = status(a, pack)
+        let now = status(a, fresh)
         if code == 2 || now is .Missing || (only != "" && std.text.ascii_upper_str(only) != std.text.ascii_upper_str(a.name)) { continue }
         let said = {
-            if what == "--install" { install(a, pack)?; "installed" } else if what == "--list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { remove(a, pack)?; "removed" }
+            if what == "--install" { install(a, pack)?; "installed" } else if what == "--list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { remove(a)?; "removed" }
         } catch { e => { code = 1; e.why } }
         std.sys.Stdio.write_out("${a.name}: $said\n") catch { _ => {} }
     }
     code
 }
 
-fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let here: Vec<(App, Status)> = []
-    for a in apps() {
-        let now = status(a, pack)
-        if !(now is .Missing) { here.push((a.clone(), now)) }
-    }
+fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let count: u64 = 0
+    let fresh = current(pack)
+    for a in apps() { if !(status(a, fresh) is .Missing) { count += 1 } }
     let git = has_git()
-    let shown = std.num.clamp(here.len(), 1, SHOWN)
-    let h = 24.0 * 2.0 + 52.0 + 18.0 * 2.0 + 34.0 + shown.to_f32() * ROW_H + if git { 0.0 } else { 66.0 }
+    // As high as the list, if the screen is. Otherwise half an app shows that there is more.
+    let rest = REST_H + if git { 0.0 } else { 66.0 }
+    let room = std.num.max(((Win.room().to_f32() - 60.0 - rest) / ROW_H).to_u64(), 3)
+    let h = rest + if count <= room { std.num.max(count, 1).to_f32() * ROW_H } else { (room - 1).to_f32() * ROW_H + ROW_H / 2.0 }
     let hidden = std.sys.Env.var("BLOODSH_SETUP_SHOT") is .Some(_)
     let sh = ui.Window.open(460.0, h, "bloodsh setup", .Dark, if hidden { .Headless {} } else { .Standard { min_w_pt: 400.0, min_h_pt: 260.0 } })
     if !sh.is_open() { return 2 }
     defer sh.close()
-    let rows: Vec<Row> = []
-    for i in 0..here.len() {
-        let icon = picture(here[i].0, mut sh)
-        rows.push(Row { app: here[i].0.clone(), status: here[i].1, picture: icon })
-    }
-    let s = State { pack: pack.clone(), rows, git }
+    let pictures: Vec<ui.ImageId> = []
+    for a in apps() { let one = picture(a, pack, mut sh); pictures.push(one) }
+    let s = State { pack: pack.clone(), rows: [], git }
+    let _ = look(mut s, pictures)
+    let looked = std.sys.Clock.now()
     let w = ui.Scene.new<Msg>(460.0, h)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
     let text = ui.OutlineText {}
     let shot = std.sys.Env.var("BLOODSH_SETUP_SHOT")
+    let again = false
     loop {
         let kind = w.step_host_with(s, mut sh, draw)
         if shot is .Some(path) {
+            if !again { again = true; let _ = sh.present_offscreen(mut w, kind, false); let _ = place(mut s, w); w.invalidate(); continue }
             // For the tests: a picture of the window instead of the window.
             let _ = sh.present_offscreen(mut w, kind, false)
             return if sh.screenshot(path) { 0 } else { 3 }
         }
         if !(kind is .Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        if place(mut s, w) { w.invalidate() }
         let open = {
             let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 16)
             sh.poll_inputs_with(if w.wants_frame() { 8 } else { 100 }, mut into, mut w, mut s, text, draw, note_click)
         }
         if !open { return 0 }
         // Clicks only say what to do: the drawing code can't touch files.
-        if s.todo is .Some(m) { s.todo = .None; act(mut s, m); w.invalidate() }
+        if s.todo is .Some(.More) { s.todo = .None; let _ = w.eph.scroll_by(ui.Id { bits: s.list.key }, s.list.view - ROW_H, s.list.most, std.sys.Clock.now()); w.invalidate() }
+        if s.todo is .Some(m) { s.todo = .None; act(mut s, m); let _ = look(mut s, pictures); looked = std.sys.Clock.now(); w.invalidate() }
+        // You may install an app, or change its settings, while this is open.
+        if std.sys.Clock.now() - looked > LOOK_NS { if look(mut s, pictures) { w.invalidate() }; looked = std.sys.Clock.now() }
     }
+}
+
+/// Asks the window where its list is. True if it moved.
+fn place(mut s: State, w: ui.Scene<Msg>) -> bool {
+    let now = Place {}
+    if w.scroll_range(100.0, w.vp().h - 24.0 - 34.0 - 18.0 - 30.0) is .Some(r) { now = Place { key: r.key, view: r.height, at: w.scroll_of(ui.Id { bits: r.key }), most: r.most } }
+    let same = now.view == s.list.view && now.at == s.list.at && now.most == s.list.most
+    s.list = now
+    !same
 }
 
 fn note_click(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { s.todo = .Some(m); move c }

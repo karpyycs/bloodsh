@@ -1,7 +1,7 @@
 """Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
 import os, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp
+from mcp_client import Mcp, stats_rows
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
 BEGAN = time.time() - 1
@@ -63,8 +63,7 @@ def stats():
     with ThreadPoolExecutor(16) as pool:
         list(pool.map(lambda i: apps[i % 2].call('run', cmd='echo hi', cwd='C:\\Windows'), range(200)))
     apps[0].call('run_batch', cmds=['seq 1 20000', 'false', 'awk "BEGIN{print 1}" | bash -c cat'], cwd='C:\\Windows')
-    time.sleep(.3)
-    lines = open(path).read().splitlines()
+    lines = ['\t'.join(r) for r in stats_rows(path, 201)]
     check('one whole line per call', len(lines) == 201 and all(len(x.split('\t')) == 11 for x in lines), lines[-2:])
     check('no commands in it', not re.search('echo|seq|awk', open(path).read()))
     out = show()

@@ -98,14 +98,20 @@ fn App.files(a: App) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     real
 }
 
-pub fn status(a: App, p: Pack) -> Status needs { std.sys.Env, std.sys.Fs } {
+/// Whether the program that is installed is the one in here.
+pub fn current(p: Pack) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let now = std.sys.Fs.read("${target()}\\bloodsh.exe") catch { _ => [] }
+    now == p.get("bloodsh.exe")
+}
+
+/// Looks at the files each time: nothing is remembered.
+pub fn status(a: App, fresh: bool) -> Status needs { std.sys.Env, std.sys.Fs } {
     let files = a.files()
     for f in files {
         let text = read_text(f) catch { _ => continue }
         let has = if a.kind is .Json { field_at(text, a.keys()) is .Some(_) } else { text.contains(HASH_BEGIN) }
         if !has { continue }
-        let now = std.sys.Fs.read("${target()}\\bloodsh.exe") catch { _ => [] }
-        return if now == p.get("bloodsh.exe") { .Installed } else { .Old }
+        return if fresh { .Installed } else { .Old }
     }
     for s in a.found.split("|") { if exists(if s == "" { a.folder() } else { full(s) }) { return .Ready } }
     .Missing
@@ -131,12 +137,13 @@ pub fn install(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { O
     }
 }
 
-pub fn remove(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
+/// Takes out the app's MCP entry, our rule and our skill, and nothing else.
+pub fn remove(a: App) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     let dir = a.folder()
     for f in a.files() { if exists(f) { save(f, edit(a, f, false)?)? } }
     if a.rule() is .Some(path) && exists(path) { save(path, if a.own_rule { "" } else { line_end(without_block(read_text(path)?, MARK_BEGIN, MARK_END)) })? }
     if a.skill() { clear("$dir\\skills\\bloodsh") }
-    for other in apps() { let s = status(other, p); if s is .Installed || s is .Old { return } }
+    for other in apps() { let s = status(other, true); if s is .Installed || s is .Old { return } }
     // Nothing uses it any more. An open app can still hold a file; the next install cleans up.
     clear(target())
     on_path(false)
@@ -146,6 +153,7 @@ pub fn remove(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oo
 pub extern service Win {
     fn icon(path: [u8], mut out: [u8]) -> i32 = "setup_app_icon"
     fn path(dir: [u8], key: [u8], add: i32) -> i32 = "setup_path"
+    fn room() -> i32 = "setup_room"
 }
 
 /// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.

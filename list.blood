@@ -36,13 +36,12 @@ pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) 
     let wide_links: u64 = 0
     let wide_bytes: u64 = 0
     for n in names {
-        let path = if dir == "" { at(ctx.cwd, n) catch { _ => return .None } } else { "$dir/$n" }
-        let i = std.buf.filled<u64>(10, 0)
-        if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
+        let path = if dir == "" { winpath(ctx, n) catch { _ => return .None } } else { "$dir/$n" }
+        let .Some(i) = look_at(path) else { return .None }
         let folder = (i[0] & 16) != 0
         let write = (i[0] & 1) == 0 || folder
         let run = i[9] == 1
-        let mode = "${if folder { "d" } else { "-" }}r${if write { "w" } else { "-" }}${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}"
+        let mode = mode_text(folder, write, run)
         blocks += (i[2] + 1023) / 1024
         let day = if i[6] < 10 { " ${i[6]}" } else { "${i[6]}" }
         let time = if i[8] == 1 { "${two(i[7] / 60)}:${two(i[7] % 60)}" } else { " ${i[4]}" }
@@ -57,7 +56,9 @@ pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) 
     .Some(Out { data: move out, code: 0 })
 }
 
-priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn mode_text(dir: bool, write: bool, run: bool) -> str { "${if dir { "d" } else { "-" }}r${if write { "w" } else { "-" }}${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}" }
+
+pub fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 
 /// `-h`: always rounded up, one decimal below ten.
 pub fn short_size(n: u64) -> str {
@@ -71,4 +72,101 @@ pub fn short_size(n: u64) -> str {
         unit = unit * 1024
     }
     "$n"
+}
+
+/// A name in a list, with what `-t` and `-S` sort by.
+struct Item { name: str, dir: bool, time: i64 = 0, size: u64 = 0 }
+
+struct Ls { dots: bool = false, ends: bool = false, long: bool = false, human: bool = false, deep: bool = false, back: bool = false, by: u8 = 'n' }
+
+priv fn in_order(o: Ls, mut v: Vec<Item>) {
+    v.sort_by { a, b =>
+        let c: Ordering = if o.by == 't' { b.time.cmp(a.time) } else if o.by == 'S' { b.size.cmp(a.size) } else { .Equal }
+        if c is .Equal { c = a.name.cmp(b.name) }
+        if o.back { match c { .Less => .Greater, .Greater => .Less, .Equal => .Equal } } else { c }
+    }
+}
+
+priv fn item(o: Ls, name: str, path: str, dir: bool) -> Option<Item> needs { std.sys.Fs } {
+    if o.by == 'n' { return .Some(Item { name: name.clone(), dir }) }
+    let s = std.sys.Fs.stat(path) catch { _ => return .None }
+    .Some(Item { name: name.clone(), dir, time: s.modified.ns, size: if dir { 0 } else { s.len } })
+}
+
+pub fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    if odd_locale(ctx) { return .None }
+    let o = Ls {}
+    let self_only = false
+    let names: Vec<str> = []
+    for a in args[1..] {
+        if !a.starts_with("-") { names.push(a.clone()); continue }
+        if a.len() < 2 { return .None }
+        for c in std.bytes.of_str(a)[1..] { match c { '1' => {}, 'a' => { o.dots = true; o.ends = true }, 'A' => o.dots = true, 'd' => self_only = true, 'l' => o.long = true, 'h' => o.human = true, 'R' => o.deep = true, 'r' => o.back = true, 't' | 'S' => { if o.by != 'n' { return .None }; o.by = c }, _ => return .None } }
+    }
+    if self_only { o.deep = false }
+    let files: Vec<Item> = []
+    let dirs: Vec<Item> = []
+    let err = ""
+    let asked = names.len()
+    if asked == 0 { names.push(".") }
+    for n in names {
+        if !std.bytes.is_ascii(std.bytes.of_str(n)) { return .None }
+        // A pattern that found nothing. Windows has no such names.
+        if holds(n, "*?") && !n.contains("'") { err.push("ls: cannot access '$n': $NO_FILE\n"); continue }
+        let why = what_is(ctx, n)?
+        if why == NO_FILE { err.push("ls: cannot access '$n': $NO_FILE\n"); continue }
+        let dir = why != ""
+        if !dir && n.ends_with("/") { return .None }
+        let .Some(i) = item(o, n, winpath(ctx, n)?, dir) else { return .None }
+        if dir && !self_only { dirs.push(i) } else { files.push(i) }
+    }
+    in_order(o, mut files)
+    in_order(o, mut dirs)
+    let out = std.bytes.Bytes.new()
+    if files.len() > 0 { if !show(ctx, o, "", files, mut out) { return .None } }
+    let heads = o.deep || !(files.len() == 0 && asked <= 1 && dirs.len() == 1)
+    let first = files.len() == 0
+    let left: u64 = 2_000
+    for d in dirs { if !one_folder(ctx, o, d.name, winpath(ctx, d.name)?, heads, mut first, mut left, mut out)? { return .None } }
+    if err == "" { return .Some(Out { data: move out, code: 0 }) }
+    let mix = "$err${out.to_str() catch { _ => return .None }}"
+    .Some(Out { data: move out, code: 2, err, mix })
+}
+
+priv fn one_folder(ctx: Ctx, o: Ls, shown: str, dir: str, heads: bool, mut first: bool, mut left: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    if left == 0 || std.sys.Clock.now() > ctx.until { return false }
+    left -= 1
+    if !first { out.push_byte('\n') }
+    first = false
+    if heads { out.push_str("$shown:\n") }
+    let v: Vec<Item> = []
+    if o.ends { for e in [".", ".."] { let .Some(i) = item(o, e, "$dir/$e", true) else { return false }; v.push(i) } }
+    for e in std.sys.Fs.list(dir) catch { _ => return false } {
+        // Git shows a shortcut that is a link under another name.
+        if !std.bytes.is_ascii(std.bytes.of_str(e.name)) || std.text.ascii_lower_str(e.name).ends_with(".lnk") { return false }
+        if !o.dots && e.name.starts_with(".") { continue }
+        if (o.by != 'n' || o.deep) && !(e.kind is .File) && !(e.kind is .Dir) { return false }
+        let .Some(i) = item(o, e.name, "$dir/${e.name}", e.kind is .Dir) else { return false }
+        v.push(i)
+    }
+    in_order(o, mut v)
+    if !show(ctx, o, dir, v, mut out) { return false }
+    if !o.deep { return true }
+    for i in v {
+        if !i.dir || i.name == "." || i.name == ".." { continue }
+        if !one_folder(ctx, o, if shown.ends_with("/") { "$shown${i.name}" } else { "$shown/${i.name}" }, "$dir/${i.name}", heads, mut first, mut left, mut out)? { return false }
+    }
+    true
+}
+
+priv fn show(ctx: Ctx, o: Ls, dir: str, v: Vec<Item>, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, Info } {
+    if o.long {
+        let names: Vec<str> = []
+        for i in v { names.push(i.name.clone()) }
+        let .Some(l) = long_list(ctx, dir, names, dir != "", o.human) else { return false }
+        out.push_bytes(l.data.view_of())
+        return true
+    }
+    for i in v { out.push_str(i.name); out.push_byte('\n') }
+    true
 }
