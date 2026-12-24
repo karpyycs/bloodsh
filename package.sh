@@ -25,6 +25,6 @@ d=dist/bloodsh-$v
 rm -rf "$d"
 mkdir -p "$d/tools"
 cp -r bloodsh.exe install.ps1 install-antigravity.cmd LICENSE agent "$d/"
-cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt "$d/tools/"
+cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist
