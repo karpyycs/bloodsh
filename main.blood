@@ -1,7 +1,7 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.4.2"
+const VERSION: str = "0.4.3"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 8_400
 const REPLY_MOST: u64 = 8_900

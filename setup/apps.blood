@@ -31,6 +31,8 @@ const PLAIN: str = "{\"command\":EXE,\"args\":[],\"env\":ENV}"
 const STDIO: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV}"
 const ENABLED: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV,\"enabled\":true}"
 const COPILOT: str = "{\"type\":\"local\",\"command\":EXE,\"args\":[],\"env\":ENV,\"tools\":[\"*\"]}"
+/// Kimi hides an added server's tools until the model asks for them, and it then uses its own terminal.
+const KIMI: str = "{\"command\":EXE,\"args\":[],\"env\":ENV,\"deferred\":false}"
 const OPENCODE: str = "{\"type\":\"local\",\"command\":[EXE],\"environment\":ENV,\"codemode\":false,\"timeout\":{\"execution\":3600000}}"
 
 pub fn App.keys(a: App) -> Vec<str> {
@@ -52,7 +54,7 @@ pub fn apps() -> Vec<App> {
         App { name: "Windsurf", program: "windsurf", env: "", dir: "~\\.codeium\\windsurf", file: "mcp_config.json", rule_file: "" }
         App { name: "Devin", program: "devin", env: "", dir: "%APPDATA%\\devin", file: "mcp_config.json", rule_file: "" }
         App { name: "Grok", env: "", dir: "~\\.grok", file: "config.toml", rule_file: "AGENTS.md", kind: .Toml }
-        App { name: "Kimi Code", env: "KIMI_CODE_HOME", dir: "~\\.kimi-code", file: "mcp.json", rule_file: "AGENTS.md" }
+        App { name: "Kimi Code", env: "KIMI_CODE_HOME", dir: "~\\.kimi-code", file: "mcp.json", rule_file: "AGENTS.md", entry: KIMI }
         App { name: "Qoder CLI", env: "QODER_CONFIG_DIR", dir: "~\\.qoder", file: "settings.json", rule_file: "AGENTS.md" }
         App { name: "ZCode", program: "zcode", env: "", dir: "~\\.zcode", file: "cli\\config.json", rule_file: "AGENTS.md", servers: "mcp.servers", entry: ENABLED }
         App { name: "MiniMax Code", env: "MINIMAX_DATA_DIR", dir: "~\\.minimax", file: "mcp.json", rule_file: "AGENTS.md" }
