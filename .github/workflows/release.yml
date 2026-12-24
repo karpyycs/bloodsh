@@ -69,7 +69,8 @@ jobs:
           get blood.zip "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-windows-x86_64.zip" $BLOOD_SHA256 & b=$!
           get llvm.tar.zst "https://github.com/llvm/llvm-project/releases/download/llvmorg-$LLVM/clang%2Bllvm-$LLVM-x86_64-pc-windows-msvc.tar.zst" $LLVM_SHA256 & l=$!
           wait $b; wait $l
-          /c/Windows/System32/tar.exe -xf llvm.tar.zst -C 'C:\llvm' --strip-components 1 '*/bin/clang.exe' '*/bin/lld-link.exe' '*/bin/lld.exe' '*/lib/clang/*'
+          # It needs more memory to unpack than tar allows itself.
+          zstd --long=31 -dc llvm.tar.zst | tar -x -C /c/llvm --strip-components 1 --wildcards '*/bin/clang.exe' '*/bin/lld-link.exe' '*/bin/lld.exe' '*/lib/clang/*'
           curl -fsSL --retry 5 -o install.ps1 "https://raw.githubusercontent.com/anomalyco/blood/$BLOOD_COMMIT/tools/install/install.ps1"
           echo 'BLOOD_CC=C:\llvm\bin\clang.exe' >> "$GITHUB_ENV"
           cygpath -w /c/llvm/bin >> "$GITHUB_PATH"
