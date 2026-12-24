@@ -10,6 +10,13 @@ $gravity = $App -ne 'opencode' -and (Test-Path (Split-Path $Antigravity))
 if ($App -eq 'antigravity' -and !$gravity) { throw "Antigravity was not found. Open it once, then run this again." }
 if ($opencode -and (Test-Path (Join-Path $ConfigDir 'opencode.jsonc'))) { throw "You use opencode.jsonc. Rename it to opencode.json (without comments) or add bloodsh to it by hand." }
 
+# A running app can hold its folder open: what is in it can still go, the empty folder may stay.
+function Clear-Folder($path) {
+    if (!(Test-Path $path)) { return }
+    Get-ChildItem $path -Force | Remove-Item -Recurse -Force
+    Remove-Item $path -Force -ErrorAction SilentlyContinue
+}
+
 if (!$Uninstall) {
     $rule = [IO.File]::ReadAllText("$PSScriptRoot\agent\rule.md")
     if (!(Test-Path "$PSScriptRoot\bloodsh.exe")) { throw "bloodsh.exe is not next to this script. Unzip the whole folder first." }
@@ -49,7 +56,7 @@ if ($opencode) {
     [IO.File]::WriteAllText($rules, $text.TrimStart(), $utf8)
 
     # This folder holds nothing but bloodsh.
-    if (Test-Path $skill) { Remove-Item $skill -Recurse -Force }
+    Clear-Folder $skill
     if (!$Uninstall) {
         New-Item -ItemType Directory -Force $skill | Out-Null
         Copy-Item "$PSScriptRoot\agent\skill\SKILL.md" $skill
@@ -60,7 +67,7 @@ if ($opencode) {
 if ($gravity) {
     # A plugin of its own: the tools and one short rule. No skill, to save tokens.
     $plugin = Join-Path $Antigravity 'plugins\bloodsh'
-    if (Test-Path $plugin) { Remove-Item $plugin -Recurse -Force }
+    Clear-Folder $plugin
     if (!$Uninstall) {
         New-Item -ItemType Directory -Force "$plugin\rules" | Out-Null
         $server = [pscustomobject]@{ mcpServers = [pscustomobject]@{ bloodsh = [pscustomobject]@{ command = "$To\bloodsh.exe"; args = @() } } }
