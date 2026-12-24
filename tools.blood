@@ -202,10 +202,8 @@ enum Awk { No, Same, Order }
 
 /// GNU awk's own names, letters by number, other ways to split lines, and numbers in octal.
 priv fn awk_plain(s: str) -> bool {
-    for w in ["\\/", "%c", "RS", "RT", "**", "^=", "exp(", "rand", "FPAT", "FIELDWIDTHS", "IGNORECASE", "BINMODE", "LINT", "TEXTDOMAIN", "SYMTAB", "FUNCTAB", "asort", "gensub", "strftime", "systime", "mktime", "switch", "BEGINFILE", "ENDFILE", "nextfile", "printf %", "function", "func ", "strtonum", "patsplit", "shift(", "and(", "or(", "compl(", "typeof", "isarray", "intdiv", "@"] {
-        // `RSTART` is in both.
-        if s.replace("RSTART", "").contains(w) { return false }
-    }
+    for w in ["\\/", "%c", "**", "^=", "printf %", "@/"] { if s.contains(w) { return false } }
+    for w in ["RS", "RT", "FPAT", "FIELDWIDTHS", "IGNORECASE", "BINMODE", "LINT", "TEXTDOMAIN", "SYMTAB", "FUNCTAB", "exp", "rand", "srand", "asort", "asorti", "gensub", "strftime", "systime", "mktime", "switch", "BEGINFILE", "ENDFILE", "nextfile", "function", "func", "strtonum", "patsplit", "lshift", "rshift", "and", "or", "xor", "compl", "typeof", "isarray", "mkbool", "intdiv", "bindtextdomain", "dcgettext", "dcngettext"] { if says(s, w) { return false } }
     let b = std.bytes.of_str(s)
     if !ascii_text(b) { return false }
     // `\s`, `\w`, `\y` and the like are GNU's; only these letters are not.
@@ -225,6 +223,21 @@ priv fn awk_plain(s: str) -> bool {
     }
     true
 }
+
+/// Whether `w` stands in `s` as a word of its own: `or(`, but not `for(`.
+priv fn says(s: str, w: str) -> bool {
+    let b = std.bytes.of_str(s)
+    let at: u64 = 0
+    loop {
+        let p = std.bytes.find(b, at, b.len(), std.bytes.of_str(w))
+        if p >= b.len() { return false }
+        let e = p + w.len()
+        if (p == 0 || !in_name(b[p - 1])) && (e >= b.len() || !in_name(b[e])) { return true }
+        at = p + 1
+    }
+}
+
+priv fn in_name(c: u8) -> bool { letter(c) || c == '_' || (c >= '0' && c <= '9') }
 
 /// Whether Blood's awk prints what Git's would. Plain text only; `sorted` says `sort` comes next.
 priv fn awk_same(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, sorted: bool) -> Awk needs { std.sys.Fs } fails { Skip } {
@@ -248,6 +261,8 @@ priv fn awk_same(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, sorted: bool)
         if a == "-" || !tame(read(ctx, a)?.view_of()) { return .No }
     }
     if script.len() == 0 || !awk_plain(script) || (files == 0 && !tame(input.view_of())) { return .No }
+    // Piped input is called `-` by one and nothing by the other.
+    if files == 0 && says(script, "FILENAME") { return .No }
     let b = std.bytes.of_str(script)
     // Loops over an array that count, or print lines that get sorted, look the same in any order.
     let how: Awk = .Same

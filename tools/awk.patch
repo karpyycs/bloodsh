@@ -103,6 +103,20 @@ index 73e8a1a..55c1311 100644
  /// Clears `out` and copies the key bytes of live entry `entry_idx` into `out`.
  /// Leaves `out` empty if `entry_idx` is out of range, dead, or the empty key.
  pub fn AwkArray.copy_key_into(arr: AwkArray, entry_idx: u64, mut out: std.bytes.Bytes) {
+diff --git a/apps/bawk2/fmt.blood b/apps/bawk2/fmt.blood
+index 1ad377a..1df8aad 100644
+--- a/apps/bawk2/fmt.blood
++++ b/apps/bawk2/fmt.blood
+@@ -504,7 +504,8 @@ priv fn emit_dec_f64(
+     prec: u64,
+     enc: Encoding,
+ ) fails { RuntimeError } {
+-    let tf: f64 = if fv.is_finite() { fv.trunc() } else { 0.0 }
++    if !fv.is_finite() { format_float_spec_into(mut out, fv, FmtConv.FixLo, flags, width.to_i32(), 0, enc); return }
++    let tf: f64 = fv.trunc()
+     if tf >= 18446744073709551616.0 || tf < -9223372036854775808.0 {
+         let neg: bool = tf < 0.0
+         scratch.clear()
 diff --git a/apps/bawk2/main.blood b/apps/bawk2/main.blood
 index 87669ca..9a92c1d 100644
 --- a/apps/bawk2/main.blood
@@ -117,10 +131,20 @@ index 87669ca..9a92c1d 100644
                      tb.push_byte('\t')
                      pre_ops.push(CliPreOp.SetFs { val: move tb })
 diff --git a/apps/bawk2/num.blood b/apps/bawk2/num.blood
-index 7c29b84..1150419 100644
+index 7c29b84..06aa700 100644
 --- a/apps/bawk2/num.blood
 +++ b/apps/bawk2/num.blood
-@@ -1192,8 +1192,9 @@ pub fn format_awk_num_into(mut out: std.bytes.Bytes, x: f64, fmt: [u8], enc: Enc
+@@ -930,7 +930,8 @@ priv fn num_format_float_body(mut out: std.bytes.Bytes, abs_val: f64, mode: u8,
+ }
+ 
+ priv fn num_emit_nonfinite(mut out: std.bytes.Bytes, x: f64, upper: bool, left: bool, plus: bool, space: bool, width: u64) {
+-    let sign: u8 = num_sign_byte((x.to_bits() >> 63u64) != 0u64, plus, space)
++    // GNU awk always signs these.
++    let sign: u8 = num_sign_byte((x.to_bits() >> 63u64) != 0u64, true, space)
+     let label: str = if x.is_nan() { if upper { "NAN" } else { "nan" } }
+         else if upper { "INF" } else { "inf" }
+     if width == 0u64 {
+@@ -1192,8 +1193,9 @@ pub fn format_awk_num_into(mut out: std.bytes.Bytes, x: f64, fmt: [u8], enc: Enc
      if x.trunc() == x {
          if x >= NUM_NEG_TWO_POW_63 && x < NUM_TWO_POW_63 { out.push_i64(x.to_i64()); return }
          if x >= 0.0 && x < NUM_TWO_POW_64 { out.push_u64(x.to_u64()); return }
@@ -157,6 +181,62 @@ index 4889633..242be9c 100644
          vm_iter_end_one(mut vm, it)
      }
  }
+diff --git a/apps/bawk2/vm/eval.blood b/apps/bawk2/vm/eval.blood
+index 50d3208..9f53a0c 100644
+--- a/apps/bawk2/vm/eval.blood
++++ b/apps/bawk2/vm/eval.blood
+@@ -437,13 +437,13 @@ priv fn vm_op_concat_slow(
+     } catch { e => vm_set_err(mut vm, move e) }
+ }
+ 
+-/// Pins a comparison operand, treating a past-NF `RecSpan` as `Uninit` (not empty `Str`).
++/// Pins a comparison operand, treating a past-NF `RecSpan` as empty text, like GNU awk.
+ priv fn vm_pin_cmp_vreg(mut vm: Vm, abs: u64) fails { RuntimeError } {
+     let v: Val = vm.v_regs[abs]
+     if v.is_rec_span() && v.rec_gen() == vm.rec.gen && v.id > 0u32 {
+         vm.rec.ensure_field(v.id, vm.reader.buf.view_of(), mut vm.re_cache, vm.enc)
+         if vm_recspan_absent(v, vm.rec) {
+-            vm.v_regs[abs] = Val.uninit()
++            vm.v_regs[abs] = Val.str_val(STR_EMPTY)
+             if vm.live_rec_spans > 0 { vm.live_rec_spans -= 1 }
+             if abs < 64 { vm.rec_span_mask = vm.rec_span_mask & (0xffff_ffff_ffff_ffffu64 ^ (1u64 << abs)) }
+             return
+diff --git a/apps/bawk2/vm/exec.blood b/apps/bawk2/vm/exec.blood
+index 8067e1f..8b16981 100644
+--- a/apps/bawk2/vm/exec.blood
++++ b/apps/bawk2/vm/exec.blood
+@@ -324,7 +324,7 @@ priv fn vm_exec_loop(mut vm: Vm, code: [Instr], root_entry: u32, root_end: u32,
+                     if flo < fhi {
+                         vm_cmp_field_bytes_vs_num(rel, fb, r0[flo..fhi], true, mut vm.scratch_a, vm.convfmt.view_of(), vm.enc)
+                     } else if vm.rec.saved_fs is .DefaultSpace {
+-                        eval_float_rel(rel, 0.0, fb)
++                        vm_cmp_field_bytes_vs_num(rel, fb, "", false, mut vm.scratch_a, vm.convfmt.view_of(), vm.enc)
+                     } else {
+                         vm_exec_cmp_field_num(mut vm, rel, k, fb)
+                     }
+@@ -500,7 +500,8 @@ priv fn vm_exec_loop(mut vm: Vm, code: [Instr], root_entry: u32, root_end: u32,
+                         let want_k: u32 = if vm.rec.fields.len() == 0 && eager_k > k { eager_k } else { k }
+                         vm.rec.ensure_field(want_k, vm.reader.buf.view_of(), mut vm.re_cache, vm.enc)
+                     }
+-                    if k.to_u64() > vm.rec.fields.len() { vm_set_vreg_non_rec(mut vm, v_base + d, Val.uninit()) }
++                    // To GNU awk a field that is not there is empty text, not 0: `$9 == 0` is false.
++                    if k.to_u64() > vm.rec.fields.len() { vm_set_vreg_non_rec(mut vm, v_base + d, Val.str_val(STR_EMPTY)) }
+                     else { vm_set_vreg_rec_span(mut vm, v_base + d, Val.rec_span(k, vm.rec.gen)) }
+                 }
+             },
+diff --git a/apps/bawk2/vm/format.blood b/apps/bawk2/vm/format.blood
+index 50df93a..785b36f 100644
+--- a/apps/bawk2/vm/format.blood
++++ b/apps/bawk2/vm/format.blood
+@@ -178,7 +178,7 @@ priv fn vm_exec_cmp_field_num(mut vm: Vm, rel: RelOp, k: u32, fb: f64) -> bool {
+     vm.rec.ensure_field(k, vm.reader.buf.view_of(), mut vm.re_cache, vm.enc)
+     let fidx: u64 = (k - 1u32).to_u64()
+     if fidx >= vm.rec.fields.len() {
+-        return eval_float_rel(rel, 0.0, fb)
++        return vm_cmp_field_bytes_vs_num(rel, fb, "", false, mut vm.scratch_a, vm.convfmt.view_of(), vm.enc)
+     }
+     let fr: FieldRef = vm.rec.fields[fidx]
+     if fr.is_modified() {
 diff --git a/apps/bawk2/vm/mem.blood b/apps/bawk2/vm/mem.blood
 index 75d6673..7e3bf5f 100644
 --- a/apps/bawk2/vm/mem.blood
@@ -187,3 +267,16 @@ index 75d6673..7e3bf5f 100644
              else if tag == 1u8 { vm.array_pool.arrays[id].iter_next_idx(mut cur, it.limit, it.clear_epoch) }
              else if tag == 2u8 { vm.argv_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }
              else { vm.environ_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }
+diff --git a/apps/bawk2/vm/stream.blood b/apps/bawk2/vm/stream.blood
+index 81fa172..325a2b0 100644
+--- a/apps/bawk2/vm/stream.blood
++++ b/apps/bawk2/vm/stream.blood
+@@ -410,7 +410,7 @@ priv fn fs_parse_u64_15(buf: [u8], lo: u64, hi: u64) -> i64 {
+ priv fn fs_cmp_cold(mut vm: Vm, rbuf: [u8], flo: u64, fhi: u64, p: FieldStreamPlan) -> bool {
+     let rel: RelOp = vm_rel_from_tag(p.rel_tag)
+     if flo >= fhi {
+-        return eval_float_rel(rel, 0.0, p.cmp_val)
++        return vm_cmp_field_bytes_vs_num(rel, p.cmp_val, "", false, mut vm.scratch_a, vm.convfmt.view_of(), vm.enc)
+     }
+     vm_cmp_field_bytes_vs_num(rel, p.cmp_val, rbuf[flo..fhi], true, mut vm.scratch_a, vm.convfmt.view_of(), vm.enc)
+ }

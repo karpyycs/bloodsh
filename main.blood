@@ -1,14 +1,14 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.3.0"
+const VERSION: str = "0.3.1"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 10_000
 /// Tool calls that can run at once.
 const WORKERS: u64 = 16
 
 const TOOLS: str = """
-[{"name":"run","description":"Run one bash command (Git Bash on Windows). Everyday read-only commands (grep, find, sed, awk, sort, wc, git log, loops over them) answer in milliseconds; other programs are slow to start, so pass them many files at once instead of looping. grep -r and rg are fast. Use run_batch for 2+ independent commands.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"let programs started with & keep running, e.g. dev servers"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time and get every result in one reply. Do all reads, searches and checks you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
+[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"keep programs started with & running (dev servers)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
 pub fn main() -> u8 needs { std.sys.Host } {

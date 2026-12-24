@@ -1,2 +1,4 @@
 * text=auto eol=lf
 *.zip binary
+*.cmd text eol=crlf
+*.profdata binary
