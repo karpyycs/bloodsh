@@ -1,5 +1,7 @@
 // What `ls -l` shows of a file, read the way Git's own programs read it.
+#include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include "file.h"
 
 static int by_handle(const wchar_t *path, Stat *s) {
@@ -26,6 +28,28 @@ uint64_t bloodsh_owner(const uint8_t *in, size_t in_len, uint8_t *out, size_t ou
     memcpy(out, owner, n);
     ReleaseSRWLockExclusive(&lock);
     return n;
+}
+
+// PATH as a program started now would get it: the PC's, then yours. Returns its length, or 0.
+uint64_t bloodsh_path(uint8_t *out, size_t out_len) {
+    enum { MOST = 32768 };
+    wchar_t *w = malloc(2 * MOST * sizeof *w);
+    if (!w) return 0;
+    wchar_t mine[128];
+    // The tests use a key of their own.
+    DWORD k = GetEnvironmentVariableW(L"BLOODSH_PATH_KEY", mine, 128);
+    if (k == 0 || k >= 128) wcscpy(mine, L"Environment");
+    const wchar_t *keys[] = {L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", mine};
+    size_t n = 0;
+    for (int i = 0; i < 2; i++) {
+        DWORD size = (MOST - 1) * sizeof *w;
+        if (RegGetValueW(i ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, keys[i], L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, w + n, &size)) continue;
+        n += wcslen(w + n);
+        w[n++] = L';';
+    }
+    int len = n ? WideCharToMultiByte(CP_UTF8, 0, w, (int)n, (char *)out, (int)out_len, NULL, NULL) : 0;
+    free(w);
+    return len > 0 ? (uint64_t)len : 0;
 }
 
 // out: attributes, size, bytes on disk, links, year, month, day, minutes of the day, changed in the

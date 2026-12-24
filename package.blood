@@ -1,11 +1,11 @@
 /// bloodsh: a small, fast shell for AI coding agents on Windows, served over MCP.
 Package {
     name: "bloodsh"
-    version: "0.4.1"
+    version: "0.4.2"
     entry: "bloodsh.main"
     toolchain: "0.0.21"
     ffi: Ffi {
-        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_scan"]
-        windows: Link { c_sources: ["info.c", "scan.c"] }
+        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan"]
+        windows: Link { c_sources: ["info.c", "scan.c"], libs: ["advapi32"] }
     }
 }

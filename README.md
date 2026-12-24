@@ -43,7 +43,7 @@ You'll need 64-bit Windows and [Git for Windows](https://git-scm.com/download/wi
 
 1. Grab `bloodsh-setup.exe` from [Releases](https://github.com/karpyycs/bloodsh/releases) and open it.
 2. Hit Install next to the apps you want it in.
-3. Restart the app.
+3. Restart the app. opencode keeps running in the background, so use the Restart opencode button or run `opencode service restart`.
 
 Open it again to update or remove it. Every app has its own Uninstall button.
 

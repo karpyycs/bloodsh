@@ -1,7 +1,7 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.4.1"
+const VERSION: str = "0.4.2"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 8_400
 const REPLY_MOST: u64 = 8_900
@@ -11,7 +11,7 @@ const ROOMY: [str; 4] = ["opencode", "claude", "codex", "cursor"]
 const WORKERS: u64 = 16
 
 const TOOLS: str = """
-[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"keep programs started with & running (dev servers)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
+[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
 pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
@@ -31,7 +31,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
     }
-    provide { std.tasks.PoolTasks, Info } { serve(sh, stats) }
+    provide { std.tasks.PoolTasks, Info } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
 
@@ -143,6 +143,7 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
 }
 
 priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { std.json.Bad } {
+    if with_new_programs(sh) is .Some(more) { return call(more, id, p, seq, mut note)? }
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?
@@ -154,6 +155,7 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
         let d = fit(sh, [job.clone()], [run_job(sh, job, job_budget(job.cmd, most))], most)[0].clone()
         if !sh.plain { d.text = compact(job.cmd, d.text) }
         let shown = show_one(d, limit)
+        if d.timed_out && !job.keep { shown.push(" [if it waits for the user or serves: keep: true, short timeout_ms]") }
         note.add(d)
         note.sent = shown.len()
         return text(id, shown, false)
@@ -187,7 +189,7 @@ pub fn show_one(d: Done, limit: u64) -> str {
         if s.len() > 0 && !s.ends_with("\n") { s.push("\n") }
         if d.timed_out { s.push("[stopped after $limit ms]") } else { s.push("[exit ${d.code}]") }
     }
-    if d.running { s.push("[still running after $limit ms, left on]") }
+    if d.running { s.push("[still running after $limit ms, left on, its output: ${d.log}]") }
     if s.len() == 0 { "[no output]" } else { s }
 }
 

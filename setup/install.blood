@@ -154,6 +154,7 @@ pub extern service Win {
     fn icon(path: [u8], mut out: [u8]) -> i32 = "setup_app_icon"
     fn path(dir: [u8], key: [u8], add: i32) -> i32 = "setup_path"
     fn room() -> i32 = "setup_room"
+    fn restart(exe: [u8]) -> i32 = "setup_restart"
 }
 
 /// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.

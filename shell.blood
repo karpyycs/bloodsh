@@ -27,6 +27,8 @@ pub struct Shell {
     pub mode: str
     /// `BLOODSH_PLAIN=1`: never shortened by `compact` (for tests).
     pub plain: bool
+    /// The registry's PATH when `env` was made.
+    pub known: str = ""
 }
 
 /// One command to run.
@@ -51,6 +53,8 @@ pub struct Done {
     pub raw: u64 = 0
     pub quick: bool = false
     pub cut: bool = false
+    /// Where a kept command still writes.
+    pub log: str = ""
 }
 
 /// The Git folder: `BLOODSH_GIT`, else the usual install folders.
@@ -257,6 +261,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     }
     done.text = tidy(done.text)
     done.cut = !whole && problem.len() == 0
+    done.log = log.clone()
     // A cut output stays on disk for the agent to read; so does one a kept program still writes.
     if whole && !job.keep { std.sys.Fs.remove(log) catch { _ => {} } }
     done

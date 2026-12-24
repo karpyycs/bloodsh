@@ -3,12 +3,12 @@ namespace setup
 
 /// The numbers are places in `apps()`, so a click means the same app however the list changes.
 @derive(Copy, Eq)
-pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More }
+pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More, Restart }
 
 /// One app that is here.
 struct Row { at: u64, app: App, status: Status, picture: ui.ImageId }
 
-struct State { pack: Pack, rows: Vec<Row>, git: bool, note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
+struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
 
 /// How high the list is, how far it is scrolled and how far it can go.
 @derive(Copy)
@@ -81,9 +81,10 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         }
         v.row("end", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("note", s.note, .Fill, .Hug, if s.bad { red } else { small })
+            if s.restart { ui.kit.button(mut v, "restart", "Restart opencode", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Restart) }
             let below = below(s)
-            if below > 0 && s.note == "" { ui.kit.button(mut v, "more", if below == 1 { "1 more below" } else { "$below more below" }, ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .More) }
-            if s.rows.len() - missing(s) > 1 { ui.kit.button(mut v, "none", "Uninstall all", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .RemoveAll) }
+            if below > 0 && s.note == "" && !s.restart { ui.kit.button(mut v, "more", if below == 1 { "1 more below" } else { "$below more below" }, ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .More) }
+            if s.rows.len() - missing(s) > 1 && !s.restart { ui.kit.button(mut v, "none", "Uninstall all", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .RemoveAll) }
             if waiting(s) > 1 { ui.kit.button(mut v, "all", if missing(s) == 0 { "Update all" } else { "Install all" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .AddAll) }
         }
     }
@@ -139,6 +140,12 @@ fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Pro
             if !s.bad { s.note = "Gone from every app. Restart them." }
         }
         .More => {}
+        .Restart => {
+            s.restart = false
+            let ok = Win.restart(std.bytes.of_str(opencode())) == 1
+            s.bad = !ok
+            s.note = if ok { "opencode restarted." } else { "Couldn't restart it. Try: opencode service restart" }
+        }
         .GetGit => {
             let c = std.sys.command("explorer.exe")
             c.args = ["https://git-scm.com/download/win"]
@@ -148,11 +155,16 @@ fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Pro
 }
 
 fn add(mut s: State, app: App) needs { Win, std.sys.Env, std.sys.Fs } {
-    s.note = { install(app, s.pack)?; "Added to ${app.name}. Restart it to use bloodsh." } catch { e => { s.bad = true; e.why } }
+    s.note = { install(app, s.pack)?; after(mut s, app); if s.restart { "Added. A restart stops what opencode is doing." } else { "Added to ${app.name}. Restart it to use bloodsh." } } catch { e => { s.bad = true; e.why } }
 }
 
+/// opencode runs on in the background when its window is closed, with the bloodsh it started with.
+fn opencode() -> str needs { std.sys.Env } { full("~\\.opencode\\bin\\opencode.exe") }
+
+fn after(mut s: State, app: App) needs { std.sys.Env, std.sys.Fs } { if app.name == "opencode" && exists(opencode()) { s.restart = true } }
+
 fn take_out(mut s: State, app: App) needs { Win, std.sys.Env, std.sys.Fs } {
-    s.note = { remove(app)?; "Uninstalled from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
+    s.note = { remove(app)?; after(mut s, app); "Uninstalled from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
 }
 
 /// The app's logo from the pack, or else the picture of its program.
@@ -188,7 +200,7 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
         let now = status(a, fresh)
         if code == 2 || now is .Missing || (only != "" && std.text.ascii_upper_str(only) != std.text.ascii_upper_str(a.name)) { continue }
         let said = {
-            if what == "--install" { install(a, pack)?; "installed" } else if what == "--list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { remove(a)?; "removed" }
+            if what == "--install" { install(a, pack)?; if a.name == "opencode" && exists(opencode()) { "installed, now run: opencode service restart" } else { "installed" } } else if what == "--list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { remove(a)?; "removed" }
         } catch { e => { code = 1; e.why } }
         std.sys.Stdio.write_out("${a.name}: $said\n") catch { _ => {} }
     }

@@ -1,0 +1,47 @@
+/// Finds programs installed while bloodsh runs. Windows gives a program its PATH once, when it
+/// starts, and an installer only changes the one in the registry.
+namespace bloodsh
+
+/// `sh` with the folders that are new in the registry's PATH. None if nothing changed since.
+pub fn with_new_programs(sh: Shell) -> Option<Shell> needs { std.sys.Fs, Info } {
+    let buf = std.buf.filled<u8>(PATH_MOST, 0)
+    let n = Info.path(mut std.buf.slice_mut<u8>(mut buf, 0, PATH_MOST))
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.buf.slice<u8>(buf, 0, n))
+    let now = b.to_str() catch { _ => return .None }
+    if now == "" || now == sh.known { return .None }
+    let more = sh.clone()
+    more.known = now.clone()
+    for list in 0..2 {
+        let vars = if list == 0 { more.env.clone() } else { more.direct.clone() }
+        for i in 0..vars.len() { if vars[i].starts_with("PATH=") { vars[i] = "PATH=${add_folders(vars[i][5..].clone(), now)}" } }
+        if list == 0 { more.env = vars } else { more.direct = vars }
+    }
+    for dir in now.split(";") { if dir != "" && (std.sys.Fs.exists("$dir\\rg.exe") catch { _ => false }) { more.own_rg = true } }
+    .Some(more)
+}
+
+const PATH_MOST: u64 = 65_536
+
+/// `path` with the folders of `now` it lacks, before its last one: that is where our own tools are.
+pub fn add_folders(path: str, now: str) -> str {
+    let all = path.split(";")
+    let out: Vec<str> = []
+    for d in all { out.push(d.clone()) }
+    let last = out.pop() catch { _ => "" }
+    for d in now.split(";") {
+        if folder_key(d) == "" || folder_key(d) == folder_key(last) { continue }
+        let there = false
+        for o in out { if folder_key(o) == folder_key(d) { there = true; break } }
+        if !there { out.push(d.clone()) }
+    }
+    out.push(last)
+    let s = ""
+    for i in 0..out.len() { s.push(if i == 0 { out[i].clone() } else { ";${out[i]}" }) }
+    s
+}
+
+priv fn folder_key(d: str) -> str {
+    let k = std.text.ascii_lower_str(d.trim().replace("/", "\\"))
+    if k.ends_with("\\") { k[..k.len() - 1].clone() } else { k }
+}

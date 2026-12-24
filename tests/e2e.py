@@ -1,5 +1,5 @@
 """Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
-import json, os, re, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time, winreg
 from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp, stats_rows
 
@@ -104,13 +104,34 @@ def hangs():
     check('keep leaves it running', alive(6))
     r, t = timed('run', cmd='sleep 5; echo no', keep=True, timeout_ms=600)
     check('keep in the foreground is let go', 'left on' in r and t < 2, (r, t))
+    r, t = timed('run', cmd='echo code 12; sleep 3; echo in', keep=True, timeout_ms=1000)
+    check('a login that waits shows its code', r.startswith('code 12\n[still running') and t < 2.5, (r, t))
+    time.sleep(3)
+    r = m.call('run', cmd=f"cat '{re.search(r'output: (.*)]', r)[1]}'")
+    check('and finishes later', r == 'code 12\nin\n', r)
     r, t = timed('run', cmd='cat; echo eof')
     check('input is empty, not awaited', r == 'eof\n' and t < 2, (r, t))
     r, t = timed('run', cmd='python -c "input()"; echo done')
     check('python input() is not awaited', 'done' in r and t < 3, (r, t))
     r, t = timed('run', cmd='echo start; sleep 48; echo no', timeout_ms=700)
-    check('time limit keeps earlier output', r == 'start\n[stopped after 700 ms]' and t < 2, (r, t))
+    check('time limit keeps earlier output', r.startswith('start\n[stopped after 700 ms]') and 'keep: true' in r and t < 2, (r, t))
     check('time limit ends the program', not alive(48))
+
+
+def new_program():
+    """One installed while bloodsh runs. The key stands in for the one with your PATH."""
+    key, d = r'Software\bloodsh-path-test', tempfile.mkdtemp(prefix='new prog ')
+    shutil.copy(os.path.join(os.environ['SystemRoot'], r'System32\where.exe'), os.path.join(d, 'brandnew.exe'))
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
+        winreg.SetValueEx(k, 'Path', 0, winreg.REG_EXPAND_SZ, r'C:\nothing')
+        a = Mcp([EXE], env={'BLOODSH_PATH_KEY': key})
+        r = a.call('run', cmd='brandnew /?')
+        check('not there yet', 'not found' in r, r)
+        winreg.SetValueEx(k, 'Path', 0, winreg.REG_EXPAND_SZ, 'C:\\nothing;' + d.replace(os.environ['TEMP'], '%TEMP%'))
+        r = a.call('run', cmd='brandnew cmd.exe; which brandnew')
+        check('a program installed meanwhile is found', 'cmd.exe' in r and 'new prog' in r and 'not found' not in r, r)
+        a.close()
+    winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
 
 
 def load():
@@ -147,6 +168,7 @@ def load():
 with ThreadPoolExecutor() as pool:
     for job in [pool.submit(basics), pool.submit(hangs)]:
         job.result()
+new_program()
 load()
 stats()
 

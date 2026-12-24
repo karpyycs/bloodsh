@@ -104,3 +104,7 @@ test "room per app" {
     assert reply_most("antigravity-client") == 8_900
     assert reply_most("") == 8_900
 }
+
+test "new folders go before our tools" {
+    assert add_folders("C:\\git;C:\\A\\;C:\\tools", "c:\\a;;C:\\New Dir;C:\\tools\\") == "C:\\git;C:\\A\\;C:\\New Dir;C:\\tools"
+}

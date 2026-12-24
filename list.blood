@@ -4,6 +4,7 @@ namespace bloodsh
 pub shareable extern service Info {
     fn read(path: [u8], mut out: [u64]) -> i32 = "bloodsh_info"
     fn owner(new: [u8], mut out: [u8]) -> u64 = "bloodsh_owner"
+    fn path(mut out: [u8]) -> u64 = "bloodsh_path"
     fn scan(dir: [u8], shown: [u8], rules: [u8], want: [u8], how: u64, mut out: [u8]) -> i64 = "bloodsh_scan"
 }
 

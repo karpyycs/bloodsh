@@ -108,3 +108,21 @@ end:
     free(dir); free(name); free(old); free(new);
     return did;
 }
+
+// Runs `<exe> service restart`. Returns 1 if that went well within 30 s. The console it gets is hidden,
+// and the service it starts shares it: with none, that one would open a window.
+int32_t setup_restart(const uint8_t *exe, size_t len) {
+    wchar_t *path = widen(exe, len);
+    wchar_t line[1200];
+    int ok = path && len < 1000 && swprintf(line, 1200, L"\"%ls\" service restart", path) > 0;
+    STARTUPINFOW s = {.cb = sizeof s};
+    PROCESS_INFORMATION p;
+    ok = ok && CreateProcessW(path, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &s, &p);
+    free(path);
+    if (!ok) return 0;
+    DWORD code = 1;
+    if (WaitForSingleObject(p.hProcess, 30000) == WAIT_OBJECT_0) GetExitCodeProcess(p.hProcess, &code);
+    CloseHandle(p.hThread);
+    CloseHandle(p.hProcess);
+    return code == 0;
+}
