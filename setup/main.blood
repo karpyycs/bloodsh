@@ -1,0 +1,173 @@
+/// The window: the apps on this PC, each with a button.
+namespace setup
+
+@derive(Copy, Eq)
+pub enum Msg { Add(u64), Remove(u64), AddAll, GetGit }
+
+/// One app that is here.
+struct Row { app: App, status: Status, picture: ui.ImageId }
+
+struct State { pack: Pack, rows: Vec<Row>, git: bool, note: str = "", bad: bool = false, todo: Option<Msg> = .None }
+
+const ROW_H: f32 = 60.0
+const SHOWN: u64 = 6
+
+fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_SEMIBOLD) })
+    let small = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let name = v.style(ui.Style { font: ui.Font.sized(14.5, ui.FACE_MEDIUM) })
+    let red = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(ui.Color.from_rgb(0xfb9890, 1.0)) })
+    let line = v.style(ui.Style { radius: 10.0, bg: .Some(t.surface), pad: ui.Insets.xy(14.0, 0.0) })
+    let tile = v.style(ui.Style { radius: 8.0, bg: .Some(t.border) })
+    let letter = v.style(ui.Style { font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center), color: .Some(t.muted) })
+    v.col("root", ui.Box { h: .Fill, gap: 18.0, style: root }) { mut v =>
+        v.col("top", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("title", "bloodsh", title)
+            v.text("sub", "Pick where you want the fast shell. Version ${s.pack.version()}", small)
+        }
+        if !s.git {
+            v.row("git", ui.Box { h: .Fixed(48.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+                v.text_box("why", "bloodsh needs Git for Windows, which isn't here.", .Fill, .Hug, red)
+                ui.kit.button(mut v, "get", "Get it", ui.kit.ButtonStyle {}, .Dark, .GetGit)
+            }
+        }
+        v.scroll("apps", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.rows.len() == 0 { v.text("none", "No supported app found. Open yours once, then start this again.", small) }
+            for i in 0..s.rows.len() {
+                let r = s.rows[i]
+                v.row_ix(i, ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+                    if r.picture.is_none() {
+                        v.col("tile", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), justify: .Center, style: tile }) { mut v => v.text_box("l", std.text.ascii_upper_str(r.app.name[0..1].clone()), .Fill, .Hug, letter) }
+                    } else { v.image("picture", ui.Size { w: 32.0, h: 32.0 }, r.picture) }
+                    v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        v.text("name", r.app.name, name)
+                        v.text("status", if r.status is .Installed { "Installed" } else if r.status is .Old { "Update available" } else { "Ready to install" }, small)
+                    }
+                    if r.status is .Installed || r.status is .Old { ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .Remove(i)) }
+                    if r.status is .Ready || r.status is .Old { ui.kit.button(mut v, "add", if r.status is .Old { "Update" } else { "Install" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Add(i)) }
+                }
+            }
+        }
+        v.row("end", ui.Box { h: .Fixed(34.0), align: .Center, gap: 12.0 }) { mut v =>
+            v.text_box("note", s.note, .Fill, .Hug, if s.bad { red } else { small })
+            if waiting(s) > 1 { ui.kit.button(mut v, "all", "Install all", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .AddAll) }
+        }
+    }
+}
+
+fn waiting(s: State) -> u64 {
+    let n: u64 = 0
+    for r in s.rows { if r.status is .Ready || r.status is .Old { n += 1 } }
+    n
+}
+
+fn act(mut s: State, msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    s.bad = false
+    match msg {
+        .Add(i) => add(mut s, i)
+        .AddAll => {
+            for i in 0..s.rows.len() { if (s.rows[i].status is .Ready || s.rows[i].status is .Old) && !s.bad { add(mut s, i) } }
+            if !s.bad { s.note = "Done. Restart the apps to use it." }
+        }
+        .Remove(i) => {
+            let app = s.rows[i].app.clone()
+            s.note = { remove(app, s.pack)?; "Removed from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
+        }
+        .GetGit => {
+            let c = std.sys.command("explorer.exe")
+            c.args = ["https://git-scm.com/download/win"]
+            let _ = try std.sys.Process.run_status(c)
+        }
+    }
+    for i in 0..s.rows.len() { s.rows[i].status = status(s.rows[i].app, s.pack) }
+    s.git = has_git()
+}
+
+fn add(mut s: State, i: u64) needs { std.sys.Env, std.sys.Fs } {
+    let app = s.rows[i].app.clone()
+    s.note = { install(app, s.pack)?; "Added to ${app.name}. Restart it to use bloodsh." } catch { e => { s.bad = true; e.why } }
+}
+
+extern service Icons { fn read(path: [u8], mut out: [u8]) -> i32 = "setup_app_icon"; }
+
+/// The app's own picture, from its program.
+fn picture(app: App, mut sh: ui.Window) -> ui.ImageId needs { Icons, ui.WindowHost, std.sys.Env, std.sys.Fs } {
+    if app.program == "" { return ui.ImageId.none() }
+    let p = app.program
+    let spots: Vec<str> = [full("%LOCALAPPDATA%\\Programs\\$p\\$p.exe")]
+    if std.sys.Env.var("ProgramFiles") is .Some(dir) { spots.push("$dir\\$p\\$p.exe") }
+    let px = std.buf.filled<u8>(64 * 64 * 4, 0)
+    for s in spots {
+        if !exists(s) { continue }
+        let path = std.bytes.of_str(s)
+        if Icons.read(path, mut std.buf.slice_mut<u8>(mut px, 0, 64 * 64 * 4)) == 1 { return sh.upload_image(px.view_of(), 64, 64) }
+    }
+    ui.ImageId.none()
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let pack = open_pack() catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+    if std.sys.Env.arg(0) is .Some(what) { return quiet(what, pack) }
+    provide { ui.WindowHost, Icons } { window(pack) }
+}
+
+/// `--install [app]` and `--uninstall [app]`: the same without a window. No app means all that are here.
+fn quiet(what: str, pack: Pack) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let only = std.sys.Env.arg(1) ?? ""
+    let code: u8 = if what == "--install" || what == "--uninstall" || what == "--list" { 0 } else { 2 }
+    if code != 0 { std.sys.Stdio.eprintln("Use --install, --uninstall or --list, and the name of an app if you want just one.") }
+    for a in apps() {
+        let now = status(a, pack)
+        if code == 2 || now is .Missing || (only != "" && std.text.ascii_upper_str(only) != std.text.ascii_upper_str(a.name)) { continue }
+        let said = {
+            if what == "--install" { install(a, pack)?; "installed" } else if what == "--list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { remove(a, pack)?; "removed" }
+        } catch { e => { code = 1; e.why } }
+        std.sys.Stdio.write_out("${a.name}: $said\n") catch { _ => {} }
+    }
+    code
+}
+
+fn window(pack: Pack) -> u8 needs { Icons, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let here: Vec<(App, Status)> = []
+    for a in apps() {
+        let now = status(a, pack)
+        if !(now is .Missing) { here.push((a.clone(), now)) }
+    }
+    let git = has_git()
+    let shown = std.num.clamp(here.len(), 1, SHOWN)
+    let h = 24.0 * 2.0 + 52.0 + 18.0 * 2.0 + 34.0 + shown.to_f32() * ROW_H + if git { 0.0 } else { 66.0 }
+    let hidden = std.sys.Env.var("BLOODSH_SETUP_SHOT") is .Some(_)
+    let sh = ui.Window.open(460.0, h, "bloodsh setup", .Dark, if hidden { .Headless {} } else { .Standard { min_w_pt: 400.0, min_h_pt: 260.0 } })
+    if !sh.is_open() { return 2 }
+    defer sh.close()
+    let rows: Vec<Row> = []
+    for i in 0..here.len() {
+        let icon = picture(here[i].0, mut sh)
+        rows.push(Row { app: here[i].0.clone(), status: here[i].1, picture: icon })
+    }
+    let s = State { pack: pack.clone(), rows, git }
+    let w = ui.Scene.new<Msg>(460.0, h)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 })
+    let text = ui.OutlineText {}
+    let shot = std.sys.Env.var("BLOODSH_SETUP_SHOT")
+    loop {
+        let kind = w.step_host_with(s, mut sh, draw)
+        if shot is .Some(path) {
+            // For the tests: a picture of the window instead of the window.
+            let _ = sh.present_offscreen(mut w, kind, false)
+            return if sh.screenshot(path) { 0 } else { 3 }
+        }
+        if !(kind is .Idle) { let _ = sh.present(mut w, kind, w.wants_frame()) }
+        let open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0, 16)
+            sh.poll_inputs_with(if w.wants_frame() { 8 } else { 100 }, mut into, mut w, mut s, text, draw, note_click)
+        }
+        if !open { return 0 }
+        // Clicks only say what to do: the drawing code can't touch files.
+        if s.todo is .Some(m) { s.todo = .None; act(mut s, m); w.invalidate() }
+    }
+}
+
+fn note_click(mut s: State, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { s.todo = .Some(m); move c }

@@ -104,4 +104,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.version.outputs.version }}
-        run: gh release create "v$V" "dist/bloodsh-$V-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --notes "Unzip it, then follow the README."
+        run: gh release create "v$V" dist/bloodsh-setup.exe "dist/bloodsh-$V-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --notes "Open bloodsh-setup.exe and pick your apps."

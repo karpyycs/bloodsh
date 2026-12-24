@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood v0.0.21, for rg and awk.
+# Builds dist/bloodsh-setup.exe and dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood v0.0.21, for rg and awk.
 set -e
 sh build.sh
 mkdir -p tools
@@ -12,7 +12,13 @@ for t in rg:bgrep awk:bawk2; do
   pgo=; [ ${t%:*} = awk ] && pgo="--pgo use=$(cygpath -m "$PWD/tools/awk.profdata")"
   [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build ${t#*:}.main $pgo -o "$out")
 done
+rm -f bloodsh-setup.exe
+(cd setup && blood build setup.main -o ../bloodsh-setup.exe)
+v=$(./bloodsh.exe --version | cut -d' ' -f2)
+files="bloodsh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
+python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done)
 blood test
+python tests/setup.py
 python tests/e2e.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
@@ -20,11 +26,11 @@ python tests/grep_same.py & pids="$pids $!"
 python tests/awk_same.py & pids="$pids $!"
 for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; done
 for p in $pids; do wait $p; done
-v=$(./bloodsh.exe --version | cut -d' ' -f2)
 d=dist/bloodsh-$v
 rm -rf "$d"
 mkdir -p "$d/tools"
-cp -r bloodsh.exe install.ps1 install-antigravity.cmd LICENSE agent "$d/"
+cp bloodsh-setup.exe dist/
+cp -r bloodsh.exe LICENSE agent "$d/"
 cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist

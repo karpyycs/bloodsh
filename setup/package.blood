@@ -1,0 +1,17 @@
+/// bloodsh-setup.exe: a small window that adds bloodsh to the apps you have.
+Package {
+    name: "setup"
+    entry: "setup.main"
+    toolchain: "0.0.21"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.tokens", source: .Blood }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["setup_app_icon"]
+        windows: Link {
+            c_sources: ["icon.c"]
+            libs: ["user32", "gdi32"]
+        }
+    } }
+}

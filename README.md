@@ -22,20 +22,13 @@ fastsh still beats it on some of them, mostly `ls -l` and small searches.
 
 You'll need 64-bit Windows and [Git for Windows](https://git-scm.com/download/win).
 
-1. Grab the zip from [Releases](https://github.com/karpyycs/bloodsh/releases) and unzip it.
-2. **Antigravity:** double-click `install-antigravity.cmd`.
-
-   **opencode and Antigravity:** run this in the folder:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File install.ps1
-   ```
-
+1. Grab `bloodsh-setup.exe` from [Releases](https://github.com/karpyycs/bloodsh/releases) and open it.
+2. Hit Install next to the apps you want it in.
 3. Restart the app.
 
-Add `-App opencode` if you only want opencode, or `-Uninstall` to remove it.
+Open it again to update or remove it.
 
-Using some other MCP client? Point it at `bloodsh.exe`. No arguments needed.
+Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No arguments needed.
 
 ## Build
 

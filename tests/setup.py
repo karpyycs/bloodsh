@@ -1,0 +1,119 @@
+"""Installs into a made-up home folder that has every app, and takes it out again."""
+import json, os, re, subprocess, sys, tempfile, tomllib
+EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh-setup.exe')
+try: import yaml
+except ImportError: yaml = None
+bad = 0
+def check(name, ok, seen=''):
+    global bad
+    bad += not ok
+    if not ok: print('FAIL', name, repr(seen)[:900])
+def home():
+    h = tempfile.mkdtemp(prefix='bloodsh-setup-')
+    env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|BLOODSH', k)}
+    return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local'}
+def put(p, s):
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    open(p, 'wb').write(s.encode())
+def get(p): return open(p, encoding='utf-8').read() if os.path.exists(p) else None
+def run(env, *a):
+    r = subprocess.run([EXE, *a], env=env, capture_output=True, text=True, timeout=60)
+    return r.returncode, r.stdout + r.stderr
+STD = {'mcpServers': {'other': {'command': 'x', 'args': ['a b', 'é\\"']}}, 'big': 12345678901234567890, 'f': 1.50, 'last': [1, {'z': None, 'a': True}]}
+NEST = {'theme': 'x', 'mcp': {'servers': {'other': {'command': 'x'}}, 'k': 1}, 'permissions': [{'action': 'edit', 'resource': '*', 'effect': 'ask'}]}
+J = {  # app: (settings file, what is in it, the rule file)
+    'Antigravity': (r'.gemini\config\mcp_config.json', STD, r'.gemini\config\rules\bloodsh.md'),
+    'Claude Code': ('.claude.json', STD, r'.claude\rules\bloodsh.md'), 'Claude Desktop': (r'AppData\Roaming\Claude\claude_desktop_config.json', STD, None),
+    'Cursor': (r'.cursor\mcp.json', STD, None), 'opencode': (r'.config\opencode\opencode.json', NEST, r'.config\opencode\AGENTS.md'),
+    'Copilot CLI': (r'.copilot\mcp-config.json', STD, r'.copilot\copilot-instructions.md'), 'Windsurf': (r'.codeium\windsurf\mcp_config.json', STD, None),
+    'Devin': (r'AppData\Roaming\devin\mcp_config.json', STD, None), 'Kimi Code': (r'.kimi-code\mcp.json', STD, r'.kimi-code\AGENTS.md'),
+    'Qoder CLI': (r'.qoder\settings.json', STD, r'.qoder\AGENTS.md'), 'ZCode': (r'.zcode\cli\config.json', NEST, r'.zcode\AGENTS.md'),
+    'MiniMax Code': (r'.minimax\mcp.json', STD, r'.minimax\AGENTS.md'), 'CodeBuddy': (r'.codebuddy\.mcp.json', STD, r'.codebuddy\CODEBUDDY.md'),
+    'Crush': (r'.config\crush\crush.json', {'mcp': {'other': {'type': 'http'}}, 'x': 1}, r'.config\crush\CRUSH.md'), 'Muse': (r'.config\muse\settings.json', {'schema_version': 1, **STD}, None),
+    'Pi': (r'.pi\agent\mcp.json', STD, r'.pi\agent\AGENTS.md'), 'Oh-My-Pi': (r'.omp\agent\mcp.json', STD, r'.omp\agent\AGENTS.md'),
+    'OpenClaw': (r'.openclaw\openclaw.json', NEST, r'.openclaw\workspace\AGENTS.md'), 'AtomCode': (r'.atomcode\mcp.json', STD, r'.atomcode\ATOMCODE.md')}
+TOML = "# mine\nmodel = 'x'\n\n[mcp_servers.other]\ncommand = 'y'\n\n[mcp_servers.other.env]\nA = '1'\n\n[tui]\nk = true\n"
+YAML = "model: x # mine\nmcp_servers:\n    other:\n        command: 'y'\nlast:\n  - 1\n"
+CORDIS = "# mine\n- insert:\n    - id: other\n      name: 'x'\n"
+T = {'Codex': (r'.codex\config.toml', TOML, r'.codex\AGENTS.md'), 'Grok': (r'.grok\config.toml', TOML, r'.grok\AGENTS.md'),
+     'Hermes': (r'AppData\Local\hermes\config.yaml', YAML, r'AppData\Local\hermes\SOUL.md'),
+     'DSH': (r'.dsh\profiles\web\cordis.patch.yml', CORDIS, r'.dsh\AGENTS.md'), 'Strata': (r'.strata\data\agent\home\profiles\web\cordis.patch.yml', CORDIS, r'.strata\data\agent\home\AGENTS.md')}
+OWN = ('Antigravity', 'Claude Code')  # their rule is a file of its own
+RULES = '# My rules\n\nBe nice.\n'
+def servers(app, c):
+    m = c['mcp'] if 'mcp' in c else c
+    return m if app == 'Crush' else m['mcpServers'] if 'mcpServers' in m else m['servers']
+
+# Every app with settings of its own.
+h, env = home()
+at = lambda p: os.path.join(h, p)
+for app, (f, c, rule) in J.items():
+    put(at(f), json.dumps(c, ensure_ascii=False, indent=2) + '\n')
+    if rule and app not in OWN: put(at(rule), RULES)
+for f, c, rule in T.values(): put(at(f), c); put(at(rule), RULES)
+code, out = run(env, '--list')
+check('finds all 24', code == 0 and out.count(': ready') == 24 and out.count('\n') == 24, out)
+for turn in ('install', 'again'):
+    code, out = run(env, '--install')
+    check(turn + ' says installed', code == 0 and out.count(': installed') == 24, out)
+    for app, (f, c, rule) in J.items():
+        new = json.loads(get(at(f))); mine = servers(app, new).pop('bloodsh', None)
+        cmd = mine and (mine['command'][0] if app == 'opencode' else mine['command'])
+        check(f'{turn} {app}: its entry', mine and os.path.samefile(cmd, at(r'.bloodsh\bloodsh.exe')) and (mine.get('env') or mine.get('environment')) == {'BLOOD_THREADS': '16'}, mine)
+        check(f'{turn} {app}: the rest is as it was', json.dumps(new) == json.dumps(c), new)
+        if app == 'Crush': check('Crush: no backslashes', '\\' not in cmd, cmd)
+    for app in ('Codex', 'Grok'):
+        new = tomllib.loads(get(at(T[app][0]))); mine = new['mcp_servers'].pop('bloodsh')
+        check(f'{turn} {app}', os.path.samefile(mine['command'], at(r'.bloodsh\bloodsh.exe')) and new == tomllib.loads(TOML) and get(at(T[app][0])).startswith(TOML.rstrip()), get(at(T[app][0])))
+    y = get(at(T['Hermes'][0]))
+    check(f'{turn} Hermes', y.count('\n    bloodsh:\n') == 1 and '    other:\n' in y and y.endswith('last:\n  - 1\n') and '# mine' in y, y)
+    for app in ('DSH', 'Strata'): check(f'{turn} {app}', get(at(T[app][0])).startswith(CORDIS) and get(at(T[app][0])).count('serverName: bloodsh') == 1, get(at(T[app][0])))
+    if yaml:
+        n = yaml.safe_load(y); mine = n['mcp_servers'].pop('bloodsh'); check('Hermes as YAML', os.path.samefile(mine['command'], at(r'.bloodsh\bloodsh.exe')) and mine['env'] == {'BLOOD_THREADS': '16'} and n == yaml.safe_load(YAML), n)
+        n = yaml.safe_load(get(at(T['DSH'][0]))); check('DSH as YAML', len(n) == 2 and n[1]['insert'][0]['config']['serverName'] == 'bloodsh', n)
+    for app, (f, c, rule) in {**J, **T}.items():
+        if rule: check(f'{turn} {app}: rule', get(at(rule)).count('Run every shell command') == 1 and (app in OWN or get(at(rule)).startswith(RULES)), get(at(rule)))
+g = at(r'.gemini\config')
+check('Antigravity: skill', 'name: bloodsh' in (get(g + r'\skills\bloodsh\SKILL.md') or ''))
+check('Antigravity: rule', (get(g + r'\rules\bloodsh.md') or '').startswith('---\ntrigger: always_on\n'))
+check('opencode: skill', 'name: bloodsh' in (get(at(r'.config\opencode\skills\bloodsh\SKILL.md')) or ''))
+v = subprocess.run([at(r'.bloodsh\bloodsh.exe'), '--version'], capture_output=True, text=True).stdout.split()
+check('the installed program runs', v[:1] == ['bloodsh'], v)
+check('all files', all(os.path.exists(at('.bloodsh\\' + f)) for f in (r'tools\rg.exe', r'tools\awk.exe', 'LICENSE.txt', r'tools\BLOOD-THIRD-PARTY-NOTICES.md')) and not os.path.exists(at(r'.bloodsh\agent')))
+# An update while the old one runs.
+p = subprocess.Popen([at(r'.bloodsh\bloodsh.exe')], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+os.rename(at(r'.bloodsh\bloodsh.exe'), at(r'.bloodsh\run.exe')); put(at(r'.bloodsh\bloodsh.exe'), 'old'); 
+code, out = run(env, '--list'); check('sees an old one', out.count(': old') == 24, out)
+code, out = run(env, '--install', 'cursor'); check('one app updates it for all', out == 'Cursor: installed\n' and run(env, '--list')[1].count(': installed') == 24, out)
+p.stdin.close(); p.wait(10)
+code, out = run(env, '--uninstall', 'cursor'); check('taking one out keeps the program', os.path.exists(at(r'.bloodsh\bloodsh.exe')) and run(env, '--list')[1].count(': installed') == 23, out)
+os.remove(at(r'.bloodsh\run.exe'))
+code, out = run(env, '--uninstall')
+check('uninstall', code == 0 and run(env, '--list')[1].count(': ready') == 24, out)
+for app, (f, c, rule) in J.items(): check(f'after: {app}', json.dumps(json.loads(get(at(f)))) == json.dumps(c), get(at(f)))
+for app, (f, c, rule) in T.items(): check(f'after: {app}', get(at(f)) == c, get(at(f)))
+for app, (f, c, rule) in {**J, **T}.items():
+    if rule and app not in OWN: check(f'after: {app} rules', get(at(rule)) == RULES, get(at(rule)))
+left = [os.path.join(d, f) for d, _, fs in os.walk(h) for f in fs if 'bloodsh' in os.path.join(d, f)[len(h):].lower() and not f.endswith('.before-bloodsh')]
+check('nothing of ours is left', not left and not os.path.exists(at('.bloodsh')), left)
+
+# Apps without settings yet, and settings we must not touch.
+h, env = home()
+for d in ('.cursor', '.codex', r'.config\opencode', r'AppData\Local\hermes', r'.config\muse', r'.dsh\profiles\tui', '.grok', '.copilot', '.qoder', '.pi\\agent'): os.makedirs(at(d))
+COMMENT = '{\n  // mine\n  "mcpServers": {}\n}\n'
+put(at(r'.copilot\mcp-config.json'), COMMENT); put(at(r'.qoder\settings.json'), '{"a": 1,'); put(at(r'.grok\config.toml'), 'mcp_servers = { a = { command = "x" } }\n')
+put(at(r'.pi\agent\mcp.json'), '\ufeff{"mcpServers":{}}'); put(at(r'.dsh\profiles\tui\cordis.patch.yml'), '[]\n')
+code, out = run(env, '--install')
+check('says what it could not do', code == 1 and out.count(': installed') == 7, out)
+check('leaves those alone', get(at(r'.copilot\mcp-config.json')) == COMMENT and get(at(r'.qoder\settings.json')) == '{"a": 1,' and get(at(r'.grok\config.toml')).startswith('mcp_servers = {') and not os.path.exists(at(r'.copilot\copilot-instructions.md')))
+check('new settings', json.loads(get(at(r'.config\muse\settings.json')))['schema_version'] == 1 and '$schema' in json.loads(get(at(r'.config\opencode\opencode.json'))) and 'bloodsh' in tomllib.loads(get(at(r'.codex\config.toml')))['mcp_servers'] and get(at(r'AppData\Local\hermes\config.yaml')).count('mcp_servers:') == 1)
+code, out = run(env, '--uninstall')
+check('and out again', code == 0 and not os.path.exists(at(r'.codex\config.toml')) and not os.path.exists(at(r'.codex\AGENTS.md')) and get(at(r'.dsh\profiles\tui\cordis.patch.yml')) == '[]\n', out)
+
+# The window, drawn without showing it. A PC without a graphics card may not be able to.
+shot = os.path.join(h, 'shot.png'); os.makedirs(at('.cursor'), exist_ok=True)
+r = subprocess.run([EXE], env={**env, 'BLOODSH_SETUP_SHOT': shot}, timeout=60).returncode
+if os.environ.get('CI') and r: print('no window here:', r)
+else: check('the window draws', r == 0 and os.path.getsize(shot) > 5000, r)
+print('FAILED' if bad else 'setup: all passed')
+sys.exit(bool(bad))

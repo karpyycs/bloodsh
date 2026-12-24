@@ -1,0 +1,357 @@
+/// Puts bloodsh in `~/.bloodsh` and tells an app about it.
+namespace setup
+
+@derive(Copy, Eq)
+pub enum Status { Missing, Ready, Old, Installed }
+
+pub struct Oops { why: str }
+
+/// The files behind this program: package.sh glues them to the end of the exe.
+pub struct Pack { files: Vec<(str, Vec<u8>)> }
+
+const MARK: str = "BLOODSH1"
+
+/// The end of the exe is the files, a list of "size name" lines, how long that list is in 16 digits, and `MARK`.
+pub fn open_pack() -> Pack needs { std.sys.Process, std.sys.Fs } fails { Oops } {
+    let broken = Oops { why: "This download is incomplete. Get bloodsh-setup.exe again." }
+    let all = { let me = std.sys.Process.self_path()?; std.sys.Fs.read(me)? } catch { _ => fail broken }
+    let n = all.len()
+    if n < 24 || text_of(all[n - 8..n]) != MARK { fail broken }
+    let list_len = number(text_of(all[n - 24..n - 8])) ?? 0
+    if list_len == 0 || list_len > n - 24 { fail broken }
+    let list = text_of(all[n - 24 - list_len..n - 24])
+    let names: Vec<(u64, str)> = []
+    let total: u64 = 0
+    for line in list.split("\n") {
+        if line == "" { continue }
+        let at = line.find(" ") catch { _ => fail broken }
+        let .Some(size) = number(line[0..at]) else { fail broken }
+        total += size
+        if total > n { fail broken }
+        names.push((size, line[at + 1..line.len()].clone()))
+    }
+    if total > n - 24 - list_len { fail broken }
+    let at = n - 24 - list_len - total
+    let files: Vec<(str, Vec<u8>)> = []
+    for x in names { files.push((x.1.clone(), all[at..at + x.0].to_vec())); at += x.0 }
+    Pack { files }
+}
+
+pub fn Pack.get(p: Pack, name: str) -> Vec<u8> {
+    for f in p.files { if f.0 == name { return f.1.clone() } }
+    []
+}
+
+pub fn Pack.version(p: Pack) -> str { text_of(p.get("version")) }
+
+fn text_of(b: [u8]) -> str { std.sys.decode_utf8_lossy(b.to_vec()) }
+
+fn number(s: str) -> Option<u64> {
+    let n: u64 = 0
+    if s.len() == 0 || s.len() > 16 { return .None }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+fn home() -> str needs { std.sys.Env } { std.sys.Env.var("USERPROFILE") ?? "C:" }
+fn target() -> str needs { std.sys.Env } { "${home()}\\.bloodsh" }
+
+/// `~`, `%APPDATA%` and `%LOCALAPPDATA%` at the start of a path, filled in.
+fn full(path: str) -> str needs { std.sys.Env } {
+    let local = std.sys.Env.var("LOCALAPPDATA") ?? "${home()}\\AppData\\Local"
+    let roaming = std.sys.Env.var("APPDATA") ?? "${home()}\\AppData\\Roaming"
+    path.replace("%LOCALAPPDATA%", local).replace("%APPDATA%", roaming).replace("~", home())
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) catch { _ => false } }
+
+pub fn has_git() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let spots: Vec<str> = [full("%LOCALAPPDATA%\\Programs\\Git")]
+    for name in ["BLOODSH_GIT", "ProgramFiles", "ProgramW6432"] {
+        if std.sys.Env.var(name) is .Some(p) { spots.push(if name == "BLOODSH_GIT" { p } else { "$p\\Git" }) }
+    }
+    for s in spots { if exists("$s\\usr\\bin\\bash.exe") { return true } }
+    false
+}
+
+/// The folder of the app's settings.
+fn App.folder(a: App) -> str needs { std.sys.Env, std.sys.Fs } {
+    if a.env != "" && std.sys.Env.var(a.env) is .Some(p) { return full(p) }
+    // The Store version of Claude has a private AppData.
+    let store = full("%LOCALAPPDATA%\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude")
+    if a.name == "Claude Desktop" && exists(store) { return store }
+    full(a.dir)
+}
+
+/// The settings files to change: one, except for an app with profiles.
+fn App.files(a: App) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let dir = a.folder()
+    let out: Vec<str> = []
+    for f in a.file.split("|") { out.push("$dir\\$f") }
+    if out.len() == 1 { return out }
+    let real: Vec<str> = []
+    for f in out { if exists(parent(f)) { real.push(f.clone()) } }
+    real
+}
+
+pub fn status(a: App, p: Pack) -> Status needs { std.sys.Env, std.sys.Fs } {
+    let files = a.files()
+    for f in files {
+        let text = read_text(f) catch { _ => continue }
+        let has = if a.kind is .Json { field_at(text, a.keys()) is .Some(_) } else { text.contains(HASH_BEGIN) }
+        if !has { continue }
+        let now = std.sys.Fs.read("${target()}\\bloodsh.exe") catch { _ => [] }
+        return if now == p.get("bloodsh.exe") { .Installed } else { .Old }
+    }
+    for s in a.found.split("|") { if exists(if s == "" { a.folder() } else { full(s) }) { return .Ready } }
+    .Missing
+}
+
+pub fn install(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    // First what can go wrong without having changed anything.
+    let edits: Vec<(str, str)> = []
+    for f in a.files() { edits.push((f.clone(), edit(a, f, true)?)) }
+    if edits.len() == 0 { fail Oops { why: "Open ${a.name} once, then try again." } }
+    put_files(p)?
+    for e in edits { save(e.0, e.1)? }
+    let dir = a.folder()
+    let rule = text_of(p.get("agent/rule.md"))
+    if a.name == "Antigravity" {
+        rule = "---\ntrigger: always_on\ndescription: \"Run shell commands with bloodsh.\"\n---\n\n$rule"
+    }
+    if a.skill() { write("$dir\\skills\\bloodsh\\SKILL.md", p.get("agent/skill/SKILL.md"))? }
+    if a.rule() is .Some(path) {
+        let old = read_text(path) catch { _ => "" }
+        write(path, std.bytes.of_str(if a.own_rule { rule } else { with_block(old, MARK_BEGIN, MARK_END, rule) }))?
+    }
+}
+
+pub fn remove(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let dir = a.folder()
+    for f in a.files() { if exists(f) { save(f, edit(a, f, false)?)? } }
+    if a.rule() is .Some(path) && exists(path) { save(path, if a.own_rule { "" } else { line_end(without_block(read_text(path)?, MARK_BEGIN, MARK_END)) })? }
+    if a.skill() { clear("$dir\\skills\\bloodsh") }
+    for other in apps() { let s = status(other, p); if s is .Installed || s is .Old { return } }
+    // Nothing uses it any more. An open app can still hold a file; the next install cleans up.
+    clear(target())
+}
+
+fn App.skill(a: App) -> bool { a.name == "opencode" || a.name == "Antigravity" }
+
+fn App.rule(a: App) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if a.rule_file == "" { return .None }
+    let path = "${a.folder()}\\${a.rule_file}"
+    // Claude Code keeps its settings beside the folder with its rules, unless you moved them.
+    if a.name == "Claude Code" && std.sys.Env.var(a.env) is .None { return .Some(full("~\\.claude\\${a.rule_file}")) }
+    // OpenClaw has rules only once it has a workspace.
+    if a.name == "OpenClaw" && !exists(parent(path)) { return .None }
+    .Some(path)
+}
+
+/// Writes a settings file and keeps the first one we saw. Empty means it was only ours: delete it.
+fn save(path: str, text: str) needs { std.sys.Fs } fails { Oops } {
+    if exists(path) && !exists("$path.before-bloodsh") {
+        let old = std.sys.Fs.read(path) catch { _ => fail Oops { why: "Can't read $path." } }
+        if old.len() > 0 && !path.ends_with(".md") { write("$path.before-bloodsh", old)? }
+    }
+    if text.trim() == "" { std.sys.Fs.remove(path) catch { _ => {} }; return }
+    write(path, std.bytes.of_str(text))?
+}
+
+/// Blood runs only as many things at once as there are cores. Commands mostly wait, so allow more.
+const ENV: str = "{\"BLOOD_THREADS\":\"16\"}"
+
+const MARK_BEGIN: str = "<!-- bloodsh -->"
+const MARK_END: str = "<!-- /bloodsh -->"
+const HASH_BEGIN: str = "# bloodsh:start"
+const HASH_END: str = "# bloodsh:end"
+
+/// The settings in `file` with bloodsh in or out, and everything else as it was.
+fn edit(a: App, file: str, add: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let old = if exists(file) { read_text(file)? } else { "" }
+    let exe = std.json.encode<str>("${target()}\\bloodsh.exe")
+    let bad = Oops { why: "${a.name} has its MCP servers written in a way this can't change safely. Nothing was changed." }
+    match a.kind {
+        .Json => {
+            if exists("${file}c") { fail Oops { why: "${a.name} uses ${file}c. Rename it to .json (without comments) first." } }
+            if old.trim() == "" { old = if a.fresh == "" { "{}" } else { a.fresh.clone() } }
+            // Crush reads this as Bash would, where a backslash means something else.
+            if a.name == "Crush" { exe = exe.replace("\\\\", "/") }
+            let new = put_json(old, a.keys(), if add { a.entry.replace("EXE", exe).replace("ENV", ENV) } else { "" }) catch { _ => fail Oops { why: "${a.name}'s settings have a mistake or a comment in them, so nothing was changed: $file" } }
+            if new == "{}" { "" } else { pretty(new)? }
+        }
+        .Toml => {
+            let rest = without_block(old, HASH_BEGIN, HASH_END)
+            if !add { return line_end(rest) }
+            for line in rest.split("\n") {
+                let l = line.trim()
+                if l.starts_with("mcp_servers") || l.starts_with("[mcp_servers.bloodsh") { fail bad }
+            }
+            with_block(rest, HASH_BEGIN, HASH_END, "[mcp_servers.bloodsh]\ncommand = $exe\nargs = []\nenv = { BLOOD_THREADS = \"16\" }\ntool_timeout_sec = 3600\n")
+        }
+        .Yaml => yaml_map(without_block(old, HASH_BEGIN, HASH_END), if add { exe } else { "" }) ?? fail bad
+        .Cordis => {
+            let rest = without_block(old, HASH_BEGIN, HASH_END)
+            if rest == "[]" { rest = "" }
+            if !add { return if rest == "" && old != "" { "[]\n" } else { line_end(rest) } }
+            for line in rest.split("\n") { if line != "" && !line.starts_with("#") && !line.starts_with("-") && !line.starts_with(" ") && !line.starts_with("\r") { fail bad } }
+            with_block(rest, HASH_BEGIN, HASH_END, "- insert:\n    - id: mcp-bloodsh\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: bloodsh\n        transport: stdio\n        command: $exe\n        args: []\n")
+        }
+    }
+}
+
+/// Hermes: one entry of the map `mcp_servers`, indented like the ones already there.
+fn yaml_map(old: str, exe: str) -> Option<str> {
+    let lines: Vec<str> = []
+    for l in old.split("\n") { lines.push(l.clone()) }
+    let at: Option<u64> = .None
+    for i in 0..lines.len() { if lines[i].starts_with("mcp_servers:") { at = .Some(i); break } }
+    let pad = "  "
+    let head = "mcp_servers:"
+    if at is .Some(i) {
+        let after = lines[i][12..lines[i].len()].trim()
+        if after != "" && after != "{}" && !after.starts_with("#") { return .None }
+        let child: Option<str> = .None
+        for l in lines[i + 1..lines.len()] {
+            let t = l.trim()
+            if t.len() == 0 || t.starts_with("#") { continue }
+            if l.starts_with(" ") { child = .Some(l[0..l.find(t) ?? 0].clone()) }
+            break
+        }
+        if exe == "" {
+            if child is .None { lines[i] = "mcp_servers: {}" }
+            return .Some(line_end(std.text.join(lines, "\n")))
+        }
+        if child is .Some(p) { pad = p }
+        lines[i] = head
+        let _ = try lines.insert(i + 1, "$HASH_BEGIN\n${pad}bloodsh:\n$pad  command: $exe\n$pad  args: []\n$pad  env: { BLOOD_THREADS: \"16\" }\n$HASH_END")
+        return .Some(line_end(std.text.join(lines, "\n")))
+    }
+    if exe == "" { return .Some(line_end(old)) }
+    .Some(with_block(old, HASH_BEGIN, HASH_END, "$head\n  bloodsh:\n    command: $exe\n    args: []\n    env: { BLOOD_THREADS: \"16\" }\n"))
+}
+
+fn line_end(s: str) -> str { if s == "" || s.ends_with("\n") { s.clone() } else { "$s\n" } }
+
+/// The object `json` with `value` at `keys`. An empty value takes it out, with what it leaves empty.
+fn put_json(json: str, keys: Vec<str>, value: str) -> str fails { std.json.Bad } {
+    let key = keys[0]
+    let new = value.clone()
+    if keys.len() > 1 {
+        new = put_json(member(json, key)? ?? "{}", keys[1..keys.len()].to_vec(), value)?
+        if new == "{}" { new = "" }
+    }
+    with_member(json, key, new)?
+}
+
+fn pretty(json: str) -> str fails { Oops } {
+    let s = std.json.format_pretty(json) catch { _ => fail Oops { why: "The settings have a mistake in them, so nothing was changed." } }
+    if s.ends_with("\n") { s } else { "$s\n" }
+}
+
+/// The text of `key` in the object `json`.
+fn member(json: str, key: str) -> Option<str> fails { std.json.Bad } {
+    let b = std.bytes.of_str(json)
+    if std.json.Cursor.new(b).get_field(key)? is .Some(v) { return .Some(text_of(v.raw()?)) }
+    .None
+}
+
+fn field_at(json: str, keys: Vec<str>) -> Option<str> {
+    let at = json.clone()
+    for k in keys {
+        let next = member(at, k) catch { _ => return .None }
+        if next is .Some(v) { at = v } else { return .None }
+    }
+    .Some(at)
+}
+
+/// The object `json` with `key` set to `value` in its old place, or taken out when `value` is empty.
+fn with_member(json: str, key: str, value: str) -> str fails { std.json.Bad } {
+    let b = std.bytes.of_str(json)
+    let c = std.json.Cursor.new(b)
+    let out: Vec<str> = []
+    let done = value == ""
+    while c.next_field()? is .Some(f) {
+        if f.key_eq(key) {
+            if !done { out.push("\"$key\":$value"); done = true }
+        } else {
+            out.push("\"${text_of(f.key_raw)}\":${text_of(f.value.raw()?)}")
+        }
+    }
+    if !done { out.push("\"$key\":$value") }
+    "{${std.text.join(out, ",")}}"
+}
+
+/// Text without the part between our marks, and without empty lines at the end.
+fn without_block(text: str, begin: str, end: str) -> str {
+    let s = text.clone()
+    loop {
+        let from = s.find(begin) catch { _ => break }
+        let rest = s[from..s.len()].clone()
+        let to = rest.find(end) catch { _ => break }
+        let before = s[0..from].trim_end()
+        let after = rest[to + end.len()..rest.len()].clone()
+        // What follows keeps its indent: in YAML that means something.
+        while after.starts_with("\n") || after.starts_with("\r") { after = after[1..after.len()].clone() }
+        s = if before == "" { after } else if after == "" { before } else { "$before\n$after" }
+    }
+    s.trim_end()
+}
+
+fn with_block(text: str, begin: str, end: str, body: str) -> str {
+    let s = without_block(text, begin, end)
+    let gap = if s == "" { "" } else { "\n\n" }
+    "$s$gap$begin\n$body$end\n"
+}
+
+fn parent(path: str) -> str { path[0..path.rfind("\\") ?? 0].clone() }
+
+fn read_text(path: str) -> str needs { std.sys.Fs } fails { Oops } {
+    let b = std.sys.Fs.read(path) catch { _ => fail Oops { why: "Can't read $path." } }
+    let from: u64 = if b.len() >= 3 && b[0] == 0xefu8 && b[1] == 0xbbu8 && b[2] == 0xbfu8 { 3 } else { 0 }
+    text_of(b[from..b.len()])
+}
+
+fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Oops } {
+    let dir = parent(path)
+    {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes.view_of())?
+    } catch { _ => fail Oops { why: "Can't write $path." } }
+}
+
+/// The programs. One that runs can be renamed but not overwritten.
+fn put_files(p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let to = target()
+    for dir in [to.clone(), "$to\\tools"] {
+        for e in std.sys.Fs.list(dir) catch { _ => [] } {
+            if e.name.ends_with(".old") { std.sys.Fs.remove("$dir\\${e.name}") catch { _ => {} } }
+        }
+    }
+    for f in p.files {
+        if f.0 == "version" || f.0.starts_with("agent/") { continue }
+        let path = "$to\\${f.0.replace("/", "\\")}"
+        if exists(path) {
+            let same = (std.sys.Fs.read(path) catch { _ => [] }) == f.1
+            if same { continue }
+            let n: u64 = 1
+            while exists("$path-$n.old") { n += 1 }
+            std.sys.Fs.rename(path, "$path-$n.old") catch { _ => fail Oops { why: "Can't replace $path." } }
+        }
+        write(path, f.1)?
+    }
+}
+
+/// Deletes a folder of ours. What an open app holds stays.
+fn clear(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) catch { _ => [] } {
+        let path = "$dir\\${e.name}"
+        if e.kind is .Dir { clear(path) } else { std.sys.Fs.remove(path) catch { _ => {} } }
+    }
+    let left = std.sys.Fs.list(dir) catch { _ => return }
+    if left.len() == 0 { std.sys.Fs.remove_tree(dir) catch { _ => {} } }
+}

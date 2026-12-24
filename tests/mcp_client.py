@@ -1,5 +1,5 @@
 import subprocess,json,threading,time,queue,os
-ENV={'BLOOD_THREADS':'16'}  # what install.ps1 puts in the app's config
+ENV={'BLOOD_THREADS':'16'}  # what the installer puts in the app's config
 class Mcp:
     def __init__(s,argv,client='bench'):
         s.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,**ENV})

@@ -1,0 +1,70 @@
+/// The apps this knows, and where each keeps its MCP servers.
+namespace setup
+
+@derive(Copy, Eq)
+pub enum Kind { Json, Toml, Yaml, Cordis }
+
+pub struct App {
+    name: str
+    /// Its program, to find its picture. Not for command line apps: theirs is often Bun's or Node's.
+    program: str = ""
+    /// The variable that moves `dir`.
+    env: str
+    dir: str
+    /// `|` between the files of an app with profiles.
+    file: str
+    /// Where a short rule goes, if it reads one: below `dir`.
+    rule_file: str
+    /// The rule file is ours alone.
+    own_rule: bool = false
+    /// Any of these shows that the app is here. Empty is `dir`.
+    found: str = ""
+    kind: Kind = .Json
+    /// Where the servers are in a JSON file.
+    servers: str = "mcpServers"
+    entry: str = PLAIN
+    /// What a new settings file starts with.
+    fresh: str = ""
+}
+
+const PLAIN: str = "{\"command\":EXE,\"args\":[],\"env\":ENV}"
+const STDIO: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV}"
+const ENABLED: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV,\"enabled\":true}"
+const COPILOT: str = "{\"type\":\"local\",\"command\":EXE,\"args\":[],\"env\":ENV,\"tools\":[\"*\"]}"
+const OPENCODE: str = "{\"type\":\"local\",\"command\":[EXE],\"environment\":ENV,\"codemode\":false,\"timeout\":{\"execution\":3600000}}"
+
+pub fn App.keys(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in a.servers.split(".") { out.push(k.clone()) }
+    out.push("bloodsh")
+    out
+}
+
+pub fn apps() -> Vec<App> {
+    [
+        App { name: "Antigravity", program: "antigravity", env: "", dir: "~\\.gemini\\config", file: "mcp_config.json", rule_file: "rules\\bloodsh.md", own_rule: true, found: "~\\.gemini\\antigravity|~\\.gemini\\antigravity-cli|~\\.gemini\\antigravity-ide|~\\.gemini\\config" }
+        App { name: "Claude Code", env: "CLAUDE_CONFIG_DIR", dir: "~", file: ".claude.json", rule_file: "rules\\bloodsh.md", own_rule: true, found: "~\\.claude.json", entry: STDIO }
+        App { name: "Claude Desktop", env: "", dir: "%APPDATA%\\Claude", file: "claude_desktop_config.json", rule_file: "" }
+        App { name: "Cursor", program: "cursor", env: "", dir: "~\\.cursor", file: "mcp.json", rule_file: "" }
+        App { name: "Codex", env: "CODEX_HOME", dir: "~\\.codex", file: "config.toml", rule_file: "AGENTS.md", kind: .Toml }
+        App { name: "opencode", env: "", dir: "~\\.config\\opencode", file: "opencode.json", rule_file: "AGENTS.md", found: "|~\\.opencode", servers: "mcp.servers", entry: OPENCODE, fresh: "{\"$$schema\":\"https://opencode.ai/config.json\"}" }
+        App { name: "Copilot CLI", env: "COPILOT_HOME", dir: "~\\.copilot", file: "mcp-config.json", rule_file: "copilot-instructions.md", entry: COPILOT }
+        App { name: "Windsurf", program: "windsurf", env: "", dir: "~\\.codeium\\windsurf", file: "mcp_config.json", rule_file: "" }
+        App { name: "Devin", program: "devin", env: "", dir: "%APPDATA%\\devin", file: "mcp_config.json", rule_file: "" }
+        App { name: "Grok", env: "", dir: "~\\.grok", file: "config.toml", rule_file: "AGENTS.md", kind: .Toml }
+        App { name: "Kimi Code", env: "KIMI_CODE_HOME", dir: "~\\.kimi-code", file: "mcp.json", rule_file: "AGENTS.md" }
+        App { name: "Qoder CLI", env: "QODER_CONFIG_DIR", dir: "~\\.qoder", file: "settings.json", rule_file: "AGENTS.md" }
+        App { name: "ZCode", program: "zcode", env: "", dir: "~\\.zcode", file: "cli\\config.json", rule_file: "AGENTS.md", servers: "mcp.servers", entry: ENABLED }
+        App { name: "MiniMax Code", env: "MINIMAX_DATA_DIR", dir: "~\\.minimax", file: "mcp.json", rule_file: "AGENTS.md" }
+        App { name: "CodeBuddy", env: "CODEBUDDY_CONFIG_DIR", dir: "~\\.codebuddy", file: ".mcp.json", rule_file: "CODEBUDDY.md" }
+        App { name: "Crush", env: "CRUSH_GLOBAL_CONFIG", dir: "~\\.config\\crush", file: "crush.json", rule_file: "CRUSH.md", servers: "mcp", entry: STDIO }
+        App { name: "Muse", env: "", dir: "~\\.config\\muse", file: "settings.json", rule_file: "", entry: ENABLED, fresh: "{\"schema_version\":1}" }
+        App { name: "Pi", env: "PI_CODING_AGENT_DIR", dir: "~\\.pi\\agent", file: "mcp.json", rule_file: "AGENTS.md" }
+        App { name: "Oh-My-Pi", env: "", dir: "~\\.omp\\agent", file: "mcp.json", rule_file: "AGENTS.md", entry: ENABLED }
+        App { name: "OpenClaw", env: "OPENCLAW_STATE_DIR", dir: "~\\.openclaw", file: "openclaw.json", rule_file: "workspace\\AGENTS.md", servers: "mcp.servers" }
+        App { name: "Hermes", env: "HERMES_HOME", dir: "%LOCALAPPDATA%\\hermes", file: "config.yaml", rule_file: "SOUL.md", kind: .Yaml }
+        App { name: "AtomCode", env: "ATOMCODE_HOME", dir: "~\\.atomcode", file: "mcp.json", rule_file: "ATOMCODE.md" }
+        App { name: "DSH", env: "", dir: "~\\.dsh", file: "profiles\\web\\cordis.patch.yml|profiles\\tui\\cordis.patch.yml|profiles\\headless\\cordis.patch.yml|profiles\\desktop\\cordis.patch.yml", rule_file: "AGENTS.md", kind: .Cordis }
+        App { name: "Strata", env: "STRATA_HOME", dir: "~\\.strata", file: "data\\agent\\home\\profiles\\web\\cordis.patch.yml", rule_file: "data\\agent\\home\\AGENTS.md", kind: .Cordis }
+    ]
+}
