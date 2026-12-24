@@ -106,8 +106,9 @@ def norm(c, s):
 def server(mode): os.environ['BLOODSH_QUICK'] = mode; return Mcp([EXE])
 slow, fast, only = server('off'), server(''), server('only')
 bad, direct = [], [0]
+# Bash can need many seconds for one command on a small, busy machine: cut off, it proves nothing.
 def check(c):
-    a, b, o = (m.call('run', cmd=c, cwd=os.environ.get('CASES_DIR', d), timeout_ms=15000) for m in (slow, fast, only))
+    a, b, o = (m.call('run', t=90, cmd=c, cwd=os.environ.get('CASES_DIR', d), timeout_ms=60000) for m in (slow, fast, only))
     if 'full output' in a: a, b = (re.sub(r'\d+-\d+\.txt', 'LOG', x) for x in (a, b))
     direct[0] += o != 'needs bash\n[exit 199]'
     if norm(c, a) != norm(c, b):
@@ -124,7 +125,7 @@ t = time.time()
 PART = os.environ.get('PART')
 if PART: C = [c for i, c in enumerate(C) if i % 3 == int(PART)]
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
-with ThreadPoolExecutor(6) as ex: list(ex.map(check, C))
+with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, C))
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
 print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s')
 shutil.rmtree(d, ignore_errors=True)

@@ -66,7 +66,7 @@ def group(cwd, part, tag):
         for c in part:
             cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds)}'),
                      f'{{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds) + 1}')]
-        m.call('run_batch', cmds=cmds, cwd=cwd, timeout_ms=20000)
+        m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
         for k, c in enumerate(part):
             a, b = (open(f'{out}/{tag}{2 * k + j}', encoding='utf-8', errors='replace').read() for j in (0, 1))
             os.remove(f'{out}/{tag}{2 * k}'); os.remove(f'{out}/{tag}{2 * k + 1}'); ran[0] += '\nrc ' in '\n' + b
