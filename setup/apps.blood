@@ -31,7 +31,8 @@ const PLAIN: str = "{\"command\":EXE,\"args\":[],\"env\":ENV}"
 const STDIO: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV}"
 const ENABLED: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV,\"enabled\":true}"
 const COPILOT: str = "{\"type\":\"local\",\"command\":EXE,\"args\":[],\"env\":ENV,\"tools\":[\"*\"]}"
-/// Kimi hides an added server's tools until the model asks for them, and it then uses its own terminal.
+/// Claude Code and Kimi hide an added server's tools until the model asks for them, and it then uses its own terminal.
+const CLAUDE: str = "{\"type\":\"stdio\",\"command\":EXE,\"args\":[],\"env\":ENV,\"alwaysLoad\":true}"
 const KIMI: str = "{\"command\":EXE,\"args\":[],\"env\":ENV,\"deferred\":false}"
 const OPENCODE: str = "{\"type\":\"local\",\"command\":[EXE],\"environment\":ENV,\"codemode\":false,\"timeout\":{\"execution\":3600000}}"
 
@@ -45,7 +46,7 @@ pub fn App.keys(a: App) -> Vec<str> {
 pub fn apps() -> Vec<App> {
     [
         App { name: "Antigravity", program: "antigravity", env: "", dir: "~\\.gemini\\config", file: "mcp_config.json", rule_file: "rules\\bloodsh.md", own_rule: true, found: "~\\.gemini\\antigravity|~\\.gemini\\antigravity-cli|~\\.gemini\\antigravity-ide|~\\.gemini\\config" }
-        App { name: "Claude Code", env: "CLAUDE_CONFIG_DIR", dir: "~", file: ".claude.json", rule_file: "rules\\bloodsh.md", own_rule: true, found: "~\\.claude.json", entry: STDIO }
+        App { name: "Claude Code", env: "CLAUDE_CONFIG_DIR", dir: "~", file: ".claude.json", rule_file: "rules\\bloodsh.md", own_rule: true, found: "~\\.claude.json", entry: CLAUDE }
         App { name: "Claude Desktop", env: "", dir: "%APPDATA%\\Claude", file: "claude_desktop_config.json", rule_file: "" }
         App { name: "Cursor", program: "cursor", env: "", dir: "~\\.cursor", file: "mcp.json", rule_file: "" }
         App { name: "Codex", env: "CODEX_HOME", dir: "~\\.codex", file: "config.toml", rule_file: "AGENTS.md", kind: .Toml }

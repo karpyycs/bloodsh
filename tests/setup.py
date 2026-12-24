@@ -69,6 +69,7 @@ for turn in ('install', 'again'):
         cmd = mine and (mine['command'][0] if app == 'opencode' else mine['command'])
         check(f'{turn} {app}: its entry', mine and os.path.samefile(cmd, at(r'.bloodsh\bloodsh.exe')) and (mine.get('env') or mine.get('environment')) == {'BLOOD_THREADS': '16'}, mine)
         check(f'{turn} {app}: the rest is as it was', json.dumps(new) == json.dumps(c), new)
+        if app == 'Claude Code': check('Claude Code: always shown', mine.get('alwaysLoad') is True, mine)
         if app == 'Kimi Code': check('Kimi Code: always shown', mine.get('deferred') is False, mine)
         if app == 'Crush': check('Crush: no backslashes', '\\' not in cmd, cmd)
     for app in ('Codex', 'Grok'):
