@@ -1,0 +1,74 @@
+/// `ls -l`, `-la`, `-lh`: the same lines as Git's `ls`.
+namespace bloodsh
+
+pub shareable extern service Info { fn read(path: [u8], mut out: [u64]) -> i32 = "bloodsh_info"; }
+
+const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+/// More files than this are quicker in one real `ls`.
+const LONG_MOST: u64 = 300
+
+struct Line { mode: str, links: str, bytes: str, when: str, name: str }
+
+/// Your name and group as `ls` prints them. The first `ls -l` is a real one and leaves them here.
+priv fn owner_file(ctx: Ctx) -> str { "${ctx.sh.tmp}\\owner.txt" }
+
+/// Keeps the owner from what the real `ls -l` printed.
+pub fn learn_owner(ctx: Ctx, o: Out) needs { std.sys.Fs } {
+    let text = o.data.to_str() catch { _ => return }
+    for l in text.split("\n") {
+        let f: Vec<str> = []
+        for w in l.split(" ") { if w.len() > 0 { f.push(w.clone()) } }
+        // A name with a space in it moves the rest, and `-n` prints numbers: neither will do.
+        if f.len() != 9 || !(digits(f[2]) is .None) || f[0].len() != 10 || digits(f[4]) is .None || digits(f[6]) is .None { continue }
+        std.sys.Fs.write(owner_file(ctx), std.bytes.of_str("${f[2]} ${f[3]}")) catch { _ => {} }
+        return
+    }
+}
+
+/// The lines for `names`, which are in the folder `ctx.cwd` or, with `dir`, in that. `total` for a whole folder.
+pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) -> Option<Out> needs { std.sys.Fs, Info } {
+    if names.len() > LONG_MOST { return .None }
+    for e in ctx.sh.direct { if e.starts_with("TZ=") || e.starts_with("BLOCK_SIZE=") || e.starts_with("LS_") || e.starts_with("TIME_STYLE=") || e.starts_with("BLOCKSIZE=") || e.starts_with("QUOTING_STYLE=") { return .None } }
+    let owner = std.sys.decode_utf8_lossy(std.sys.Fs.read(owner_file(ctx)) catch { _ => return .None })
+    if owner.len() < 3 { return .None }
+    let rows: Vec<Line> = []
+    let blocks: u64 = 0
+    let wide_links: u64 = 0
+    let wide_bytes: u64 = 0
+    for n in names {
+        let path = if dir == "" { at(ctx.cwd, n) catch { _ => return .None } } else { "$dir/$n" }
+        let i = std.buf.filled<u64>(10, 0)
+        if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
+        let folder = (i[0] & 16) != 0
+        let write = (i[0] & 1) == 0 || folder
+        let run = i[9] == 1
+        let mode = "${if folder { "d" } else { "-" }}r${if write { "w" } else { "-" }}${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}r-${if run { "x" } else { "-" }}"
+        blocks += (i[2] + 1023) / 1024
+        let day = if i[6] < 10 { " ${i[6]}" } else { "${i[6]}" }
+        let time = if i[8] == 1 { "${two(i[7] / 60)}:${two(i[7] % 60)}" } else { " ${i[4]}" }
+        let row = Line { mode, links: "${i[3]}", bytes: if human { short_size(i[1]) } else { "${i[1]}" }, when: "${MONTHS[i[5] - 1]} $day $time", name: n.clone() }
+        wide_links = std.num.max(wide_links, row.links.len())
+        wide_bytes = std.num.max(wide_bytes, row.bytes.len())
+        rows.push(row)
+    }
+    let out = std.bytes.Bytes.new()
+    if total { out.push_str("total ${if human { short_size(blocks * 1024) } else { "$blocks" }}\n") }
+    for r in rows { out.push_str("${r.mode} ${right(r.links, wide_links)} $owner ${right(r.bytes, wide_bytes)} ${r.when} ${r.name}\n") }
+    .Some(Out { data: move out, code: 0 })
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `-h`: always rounded up, one decimal below ten.
+pub fn short_size(n: u64) -> str {
+    if n < 1024 { return "$n" }
+    let unit: u64 = 1024
+    for u in ["K", "M", "G", "T"] {
+        let tenths = (n * 10 + unit - 1) / unit
+        if tenths < 100 { return "${tenths / 10}.${tenths % 10}$u" }
+        let whole = (n + unit - 1) / unit
+        if whole < 1024 { return "$whole$u" }
+        unit = unit * 1024
+    }
+    "$n"
+}

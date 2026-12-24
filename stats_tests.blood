@@ -24,9 +24,7 @@ test "stats add up" {
     let s = show_stats(text, 0, "all")
     assert s.contains("4.0 MB -> 1.0 MB (4.0x smaller; 3.0 MB saved, ~750000 tokens)")
     assert s.contains("6 commands in 2 calls (4 turns avoided, 1 batches, 5.0 commands each)")
-    assert s.contains("67% built-in (4 built-in / 2 Bash), 20 ms median / 20 ms p95")
-    // 750,000 x 3.23 / 1M = 2.42; 4 x 217,000 x 0.162 / 1M = 0.14
-    assert s.contains("about $$2.56 ($$2.42 output not read + $$0.14 steps joined)")
+    assert s.contains("67% without Bash (4 of 6), 20 ms median / 20 ms p95")
     assert show_stats(text, 15, "24h").contains("1 commands in 1 calls")
     assert show_stats("", 0, "all").contains("Nothing yet")
 }

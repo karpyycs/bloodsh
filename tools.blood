@@ -21,7 +21,7 @@ pub fn can_repeat(name: str) -> bool {
     name == "echo" || name == "cat"
 }
 
-pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     // What a tool here can't do, the real program may.
     let mine: Option<Out> = match args[0] {
         "echo" => .Some(echo(args)?),
@@ -48,10 +48,12 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     }
     if move mine is .Some(o) { return o }
     if !harmless(args) { fail Skip {} }
-    program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
+    let o = program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
+    if args[0] == "ls" { learn_owner(ctx, o) }
+    o
 }
 
-priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let how = awk_same(ctx, args, input, sorted)?
     if how is .No { return .None }
     let with = ctx.clone()
@@ -321,7 +323,7 @@ pub fn unix_args(args: [str]) -> str {
 }
 
 /// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
-pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let c = std.sys.command(path)
     let size: u64 = 0
     for a in args[1..] { size += a.len() + 3; if !path.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
@@ -369,7 +371,7 @@ priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs {
     exit_code(std.sys.IoChild.wait(move child)?)
 }
 
-priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     // `--no-pager` and `-C folder` may stand in front.
     let args: Vec<str> = ["git"]
     let i: u64 = 1
@@ -390,7 +392,7 @@ priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: 
     program(ctx, ctx.sh.git, all, input, feed, quiet, tag)?
 }
 
-priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if ctx.sh.rg.len() == 0 || ctx.sh.own_rg { fail Skip {} }
     // Bash rewrites arguments that look like its own paths.
     for a in args { if a.starts_with("/") || a.contains(":/") || a.contains("=/") || a.starts_with("--pre") { fail Skip {} } }
@@ -567,17 +569,20 @@ priv fn count_file(ctx: Ctx, f: str, w: bool) -> Option<(u64, u64, u64)> needs {
 }
 
 /// `ls` without details: the names in one folder, or the files it was given.
-priv fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+priv fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, Info } {
     // Another language has another order.
     for e in ctx.sh.direct { if (e.starts_with("LC_") || e.starts_with("LANG=")) && !e.ends_with("=") { return .None } }
     let dots = false
     let ends = false
     let self_only = false
+    let long = false
+    let human = false
+    let whole = ""
     let names: Vec<str> = []
     for a in args[1..] {
         if !a.starts_with("-") { names.push(a.clone()); continue }
         if a.len() < 2 { return .None }
-        for c in std.bytes.of_str(a)[1..] { match c { '1' => {}, 'a' => { dots = true; ends = true }, 'A' => dots = true, 'd' => self_only = true, _ => return .None } }
+        for c in std.bytes.of_str(a)[1..] { match c { '1' => {}, 'a' => { dots = true; ends = true }, 'A' => dots = true, 'd' => self_only = true, 'l' => long = true, 'h' => human = true, _ => return .None } }
     }
     let folders: u64 = 0
     for n in names {
@@ -591,6 +596,7 @@ priv fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     } else if names.len() == 0 || folders > 0 {
         if names.len() > 1 { return .None }
         let dir = if names.len() == 0 { ctx.cwd.clone() } else { at(ctx.cwd, names[0]) catch { _ => return .None } }
+        whole = dir.clone()
         names = if ends { [".", ".."] } else { [] }
         for e in std.sys.Fs.list(dir) catch { _ => return .None } {
             // Git shows a shortcut that is a link under another name.
@@ -599,6 +605,7 @@ priv fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
         }
     }
     names.sort()
+    if long { return long_list(ctx, whole, names, whole != "", human) }
     let out = std.bytes.Bytes.new()
     for n in names { out.push_str(n); out.push_byte('\n') }
     good(move out)

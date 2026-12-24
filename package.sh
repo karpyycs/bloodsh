@@ -27,6 +27,7 @@ python tests/setup.py
 python tests/e2e.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
+python tests/direct.py & pids="$pids $!"
 python tests/grep_same.py & pids="$pids $!"
 python tests/awk_same.py & pids="$pids $!"
 for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; done

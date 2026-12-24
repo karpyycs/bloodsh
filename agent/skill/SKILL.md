@@ -1,10 +1,10 @@
 ---
 name: bloodsh
-description: Tips for the bloodsh run and run_batch tools (batching, long jobs, dev servers).
+description: Only for trouble with the bloodsh tools, a build or test over 2 minutes, or a dev server. Everyday commands don't need it.
 ---
 
-- List everything you will need, then ask for it in one `run_batch`: `{"cwd": "C:/code/app", "cmds": ["git status --short", "rg -n parseUser src", "cat package.json"]}`
-- A batch runs all at once: join steps that need order with `&&`, and never write one file from two commands.
-- Read-only commands (`grep`, `find`, `sed`, `awk`, loops over them) take milliseconds. Other programs start slowly: `node check.js src/*.ts`, not one per file.
-- Long build or test: raise `timeout_ms`. Dev server: `run` with `keep: true` and a trailing `&`.
-- Long output is cut in the middle and names the missing lines and the full file: read more with `sed -n '300,400p'`.
+- Over 2 minutes: raise `timeout_ms` (default 120000). `[stopped after ...]` means it ran out.
+- Dev server: `run` with `keep: true` and a trailing `&`. It stays on after the call.
+- A batch runs all at once, so a command can't see what another one writes: join them with `&&`.
+- Cut output names the missing lines and the full file: read more with `sed -n '300,400p' file`.
+- Slow loop: give a program all its files at once (`node check.js src/*.ts`), not one start per file.

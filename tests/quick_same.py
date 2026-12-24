@@ -95,6 +95,11 @@ for _ in range(int(os.environ.get('FUZZ', '0' if 'CASES' in os.environ else '500
     C.append(f"grep -r{R.choice(['', 'n', 'l', 'h', 'i', 'o', 'w', 'nI', 'c', 'nE', 'E', 'ohE'])} {R.choice(['', '', '--include=*.py ', '--exclude-dir=deep ', '-A1 '])}'{pat(e)}' {R.choice(['src', 'src', 'src/deep', '-I .'])}")
     C.append(f"grep {'-E ' if e else ''}{R.choice(['', '-o ', '-c ', '-v ', '-n ', '-on ', '-i ', '-q ', '-io ', '-l '])}'{pat(e)}' {R.choice([f, f + ' ' + R.choice(T)])}")
     C.append(f"""awk '{R.choice(['', '/' + pat(True).replace('/', '') + '/'])}{{{R.choice(['print $1', 'print $NF, NF', 'c++', 'sub(/' + pat(True) + '/, "<&>"); print', 'n+=gsub(/[a-z]/, "x"); print n', 's+=$1; print s', 'print substr($0, 3, 5) "|" toupper($2)', 'split($0, a, "="); print a[2]', 'print index($0, "="), length($1)'])}}} END{{print NR, c+0}}' {f}""")
+# Long lists: sizes, dates old and new, programs, scripts, read-only files.
+put('long/a.sh', b'#!/bin/sh\n'); put('long/big.bin', bytes(1234567)); put('long/ten.k', bytes(10240)); put('long/nine.k', bytes(10139)); put('long/x.exe', b'x'); put('long/mz', b'MZ1'); put('long/one', b'#'); put('long/colon', b':\n'); put('long/sub/in.txt', b'1'); put('long/.hid', b''); put('long/ro.txt', b'ro'); put('long/a b.txt', b'1'); put('long/link1', b'12'); put('long/k1', bytes(1023)); put('long/k2', bytes(1025)); put('long/m1', bytes(1048575)); put('long/cmd.bat', b'echo'); put('long/late', b'1')
+os.chmod(d + '/long/ro.txt', 0o444); os.link(d + '/long/link1', d + '/long/link2')
+for n, days in (('one', 400), ('mz', 170), ('k1', 184), ('k2', 181), ('colon', 250), ('late', -3), ('ten.k', 8000)): os.utime(f'{d}/long/{n}', (time.time() - days * 86400,) * 2)
+C += [f'ls -{o} {w}'.strip() for o in ('l', 'la', 'al', 'lA', 'lh', 'lah', 'ld', 'l1', 'lt', 'lS', 'lr', 'l --full-time', 'ln') for w in ('', 'long', 'long/', './long', 'long/sub', 'long/a.sh', 'long/k1 long/big.bin', 'long/* -d', 'void', 'src', 'nope', '"long/a b.txt"', 'long src', '/c/Windows/win.ini', 'long/ro.txt', 'src/..//long', '*.txt', '.', 'C:/Windows/System32/drivers/etc')] + ['ls -l long | head -4', "ls -l long | awk '{s+=$5} END{print s}'", 'ls -la /c/ | head -5', 'ls -l long | wc -l', 'ls -l / | wc -l', 'ls -l ~ | wc -l']
 random.Random(1).shuffle(C)
 C = list(dict.fromkeys(C))
 
@@ -115,7 +120,7 @@ def check(c):
         k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
         bad.append((c, a[max(0, k - 60):k + 200], b[max(0, k - 60):k + 200]))
 # Everyday commands that must not need Bash, or they are slow again.
-FAST = ['ls', 'cat a.txt | wc -l', "find src -type f -name '*.py' | wc -l", "find . -name '*.py' -exec wc -l {} +", 'grep -rn foo src', 'grep -n foo a.txt | head -3', "awk '$3==\"ERROR\"{c++} END{print c+0}' app-*.log", "cat app-*.log | sed -n 's/.*ms=\\([0-9]*\\).*/\\1/p' | sort -nr | head -3", "sort -t= -k3 -rn app-1.log | uniq -c | head -3",
+FAST = ['ls', 'ls -la long', 'ls -lh long', 'cat a.txt | wc -l', "find src -type f -name '*.py' | wc -l", "find . -name '*.py' -exec wc -l {} +", 'grep -rn foo src', 'grep -n foo a.txt | head -3', "awk '$3==\"ERROR\"{c++} END{print c+0}' app-*.log", "cat app-*.log | sed -n 's/.*ms=\\([0-9]*\\).*/\\1/p' | sort -nr | head -3", "sort -t= -k3 -rn app-1.log | uniq -c | head -3",
         "sed -n '2,5p' a.txt; head -3 b.txt; tail -2 b.txt", "grep -ho 'ms=[0-9]*' app-*.log | cut -d= -f2 | sort -n | tail -1", 'for f in *.txt; do n=$(wc -l < "$f"); if [ "$n" -gt 5 ]; then echo "$f $n"; fi; done', "find src -name '*.py' -print0 | xargs -0 wc -l", 'm=0; while IFS= read -r f; do n=$(wc -l < "$f"); [ "$n" -gt "$m" ] && m=$n; done <<E\n$(find src -type f -name "*.py" -print)\nE\necho $m', 'cd src && ls']
 if 'CASES' not in os.environ:
     for c in FAST:

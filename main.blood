@@ -1,25 +1,25 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.3.6"
+const VERSION: str = "0.3.7"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 10_000
 /// Tool calls that can run at once.
 const WORKERS: u64 = 16
 
 const TOOLS: str = """
-[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"keep programs started with & running (dev servers)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
+[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"keep programs started with & running (dev servers)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
-pub fn main() -> u8 needs { std.sys.Host } {
+pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
-            std.sys.Stdio.write_out("bloodsh $VERSION\n") catch { _ => {} }
+            tell("bloodsh $VERSION\n")
             return 0
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
     } else if std.sys.Stdio.is_tty(0) {
-        std.sys.Stdio.write_out("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\n") catch { _ => {} }
+        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\n")
         return 0
     }
     let stats = stats_path()
@@ -28,7 +28,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
     }
-    provide { std.tasks.PoolTasks } { serve(sh, stats) }
+    provide { std.tasks.PoolTasks, Info } { serve(sh, stats) }
     0
 }
 
@@ -40,7 +40,7 @@ priv struct Request {
 
 /// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
 /// in one agent never blocks another.
-priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let out = Mutex.new("")
     let queue = std.sync.Channel.unbounded<Request>()
     scope {
@@ -56,7 +56,7 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     let _ = Mutex.into_inner(move out)
 }
 
-priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     while (try queue.recv()).ok() is .Some(r) { answer(sh, stats, r.line, r.seq, out) }
 }
 
@@ -91,7 +91,7 @@ priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
 }
 
 /// Handles one message and writes the reply, if it needs one. `out` holds the name of the app.
-priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let begun = std.sys.Clock.now()
     let note = Note {}
     let reply = handle(sh, line, seq, mut note)
@@ -111,7 +111,7 @@ priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) need
 }
 
 /// The reply to one JSON-RPC message, or `""` for a notification.
-pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let id = "null"
     try {
         let msg = std.json.Cursor.new(line)
@@ -138,7 +138,7 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
     }
 }
 
-priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.json.Bad } {
+priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { std.json.Bad } {
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?

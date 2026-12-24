@@ -47,7 +47,7 @@ struct Input { data: std.bytes.Bytes, pos: u64 = 0, feed: Feed, shared: bool = f
 struct Part { data: Vec<u8>, state: State, end: u8 }
 
 /// Runs `job` if every part of it is understood; otherwise fails with `Skip` and nothing has changed.
-pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if job.keep || job.cwd.len() == 0 { fail Skip {} }
     let list = parse(job.cmd)?
     let home = std.sys.Fs.stat(job.cwd)?.kind catch { _ => fail Skip {} }
@@ -153,7 +153,7 @@ priv fn in_time(ctx: Ctx) needs { std.sys.Clock } fails { Skip } {
 
 /// Runs commands that follow each other. They only read, so those that share no variables run side
 /// by side; the output keeps its order.
-priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let from: u64 = 0
     while from < list.len() {
         in_time(ctx)?
@@ -202,7 +202,7 @@ priv fn keep_set(mut st: State, from: State) {
 }
 
 /// `list` on its own, for running beside others.
-priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let st = base.clone()
     let out = std.bytes.Bytes.new()
     let end = 0u8
@@ -212,7 +212,7 @@ priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { 
     Part { data: std.bytes.Bytes.into_vec(move out), state: st, end }
 }
 
-priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     for i in 0..chain.pipes.len() {
         let p = chain.pipes[i]
         let go = match p.link { .First => true, .And => st.code == 0, .Or => st.code != 0 }
@@ -252,7 +252,7 @@ priv fn sorts(s: Step) -> bool {
     true
 }
 
-priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if st.cwd != ctx.cwd {
         let moved = ctx.clone()
         moved.cwd = st.cwd.clone()
@@ -268,7 +268,7 @@ priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool
     } else { run_open(ctx, s, mut st, mut input, sorted, tag, mut out)? }
 }
 
-priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let mark = out.len()
     if !(s.act is .Plain) && !(input.feed is .None) { input.shared = true }
     match s.act {
@@ -329,7 +329,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
 }
 
 /// One condition of `[[ ]]`: nothing in it is split or turned into file names.
-priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let n = words.len()
     let op = if n > 2 { fixed(words[n - 2]) ?? "" } else { "" }
     let args: Vec<str> = ["test"]
@@ -363,7 +363,7 @@ priv fn is_live(b: Bit) -> bool {
     match b { .Text { live, .. } => live, .Var { live, .. } => live, .Run { live, .. } => live, .Cut { live, .. } => live, _ => false }
 }
 
-priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let items = expand(ctx, words, mut st, tag)?
     if items.len() == 0 { st.code = 0 }
     let reads: Vec<str> = []
@@ -407,7 +407,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     st.loops -= 1
 }
 
-priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if s.words.len() == 0 {
         // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
         let ran = false
@@ -554,7 +554,7 @@ priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
 }
 
 /// What a variable, `$(...)` or sum stands for.
-priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     match b {
         .Text { s, .. } => s.clone(),
         .Var { name, .. } => look(ctx, st, name)? ?? "",
@@ -584,14 +584,14 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
 }
 
 /// A word as one string, never split: after `=`, `<` and `<<`.
-priv fn one(ctx: Ctx, bits: Vec<Bit>, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn one(ctx: Ctx, bits: Vec<Bit>, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let s = ""
     for i in 0..bits.len() { s.push(fill(ctx, bits[i], mut st, "$tag-$i")?) }
     s
 }
 
 /// Words as arguments: variables filled in and split at spaces, `*` and `?` filled in.
-priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let out: Vec<str> = []
     for n in 0..words.len() {
         let w = words[n]

@@ -103,6 +103,8 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
         env.push("BASH_FUNC_grep%%=$GREP")
     }
     env.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
+    // Bash sets this one for its programs.
+    if std.sys.Env.var("HOME") is .None { if std.sys.Env.var("USERPROFILE") is .Some(p) { direct.push("HOME=$p") } }
     let base = std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
@@ -128,7 +130,7 @@ priv fn clean(tmp: str) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 /// Runs `job` and reads back at most `budget` bytes of what it printed.
-pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let begun = std.sys.Clock.now()
     let fast: Option<Out> = if sh.mode == "off" { .None } else { try { .Some(quick(sh, job)?) } catch { Skip { .. } => .None } }
     if sh.mode == "only" && !(fast is .Some(_)) { return Done { text: "needs bash", code: 199, ms: 0, timed_out: false } }
@@ -139,12 +141,22 @@ pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
     let script = "$log.sh"
     let long = job.cmd.len() > LONG_CMD
+    let own = direct(sh, job)
     let c = std.sys.command(sh.bash)
-    c.raw_win_args = .Some(if long { unix_args([script.clone()]) } else { unix_args(["-c", job.cmd.clone()]) })
-    c.cwd = job.cwd.clone()
-    c.env = .Some(sh.env.clone())
+    if own is .Some(d) {
+        c = std.sys.command(d.exe)
+        c.args = d.args.clone()
+        c.cwd = d.cwd.clone()
+        c.env = .Some(sh.direct.clone())
+        long = false
+    } else {
+        c.raw_win_args = .Some(if long { unix_args([script.clone()]) } else { unix_args(["-c", job.cmd.clone()]) })
+        c.cwd = job.cwd.clone()
+        c.env = .Some(sh.env.clone())
+    }
     c.stdout = std.sys.Stream.File { path: log.clone() }
     c.stderr = std.sys.Stream.File { path: log.clone() }
+    if own is .Some(d) { if d.quiet { c.stderr = .Null } }
     // The time limit puts the command in a group that ends with it. `keep` opts out, for servers.
     if !job.keep { c.timeout_ns = job.timeout_ms * MS }
     let done = Done { text: "", code: 0, ms: 0, timed_out: false }
@@ -156,6 +168,7 @@ pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process
             done.code = exit_code(run_kept(c, job.timeout_ms, mut done.running)?)
         } else {
             done.code = exit_code(std.sys.Process.run_status(c)?.status)
+            done.quick = own is .Some(_)
         }
     } catch {
         std.sys.IoError { kind, path } => {

@@ -1,0 +1,77 @@
+/// Starts `python`, `node`, `git commit` and the like without Bash in between, which saves its 20 ms.
+/// Only a line that is one plain command, maybe after `cd folder &&`, and that Bash would pass on
+/// word for word. This decides before anything starts, so a command never runs twice.
+namespace bloodsh
+
+const DIRECT: [str; 22] = ["python", "python3", "py", "node", "deno", "bun", "git", "cargo", "rustc", "rustup", "go", "dotnet", "java", "javac", "uv", "uvx", "ruff", "pytest", "mypy", "pip", "gh", "blood"]
+
+pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool }
+
+pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs } {
+    if sh.mode != "" || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
+    let list = parse(job.cmd) catch { _ => return .None }
+    if list.len() != 1 || list[0].pipes.len() > 2 { return .None }
+    let cwd = job.cwd.clone()
+    let pipes = list[0].pipes
+    if pipes.len() == 2 {
+        if !(pipes[1].link is .And) { return .None }
+        let .Some(a) = plain_words(pipes[0]) else { return .None }
+        if a.len() != 2 || a[0] != "cd" || a[1].starts_with("-") || a[1].contains("..") || pipes[0].steps[0].quiet { return .None }
+        cwd = at(cwd, a[1]) catch { _ => return .None }
+    }
+    let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return .None }
+    if !(kind is .Dir) { return .None }
+    let p = pipes[pipes.len() - 1]
+    let .Some(args) = plain_words(p) else { return .None }
+    let known = false
+    for d in DIRECT { if args[0] == d { known = true } }
+    if !known { return .None }
+    for a in args[1..] { if !same_word(a) { return .None } }
+    let .Some(exe) = find_exe(sh, args[0]) else { return .None }
+    .Some(Direct { exe, args: args[1..].to_vec(), cwd, quiet: p.steps[0].quiet })
+}
+
+/// The words of a command without variables, patterns, input or `>/dev/null`.
+priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
+    if p.flip || p.steps.len() != 1 { return .None }
+    let s = p.steps[0]
+    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.input.len() > 0 || s.silent { return .None }
+    let out: Vec<str> = []
+    for w in s.words { out.push(fixed(w)?) }
+    .Some(out)
+}
+
+/// Bash rewrites words that look like its own paths (`/c/x`, `--to=/x`, `-I/x`, `a:/x`) for Windows
+/// programs, and some programs fill in `*` themselves, depending on how it was quoted.
+priv fn same_word(a: str) -> bool {
+    let b = std.bytes.of_str(a)
+    let spaced = a.contains(" ")
+    for i in 0..b.len() {
+        let c = b[i]
+        if (c == '*' || c == '?' || c == '[') && !spaced { return false }
+        if c != '/' { continue }
+        if i == 0 || (b[0] == '-' && i == 2) { return false }
+        if i == 2 && b[1] == ':' && letter(b[0]) { continue }
+        let p = b[i - 1]
+        if !(letter(p) || (p >= '0' && p <= '9') || p == '.' || p == '_' || p == '-') { return false }
+    }
+    // `a/b:c/d` can read as a list of paths.
+    !(a.contains("/") && std.bytes.find_byte(b, std.num.min(2, b.len()), b.len(), ':') < b.len())
+}
+
+/// The program Bash would find: the first in PATH, if it is a real `.exe` and no script.
+priv fn find_exe(sh: Shell, name: str) -> Option<str> needs { std.sys.Fs } {
+    for e in sh.direct {
+        if !e.starts_with("PATH=") { continue }
+        let path = e[5..].clone()
+        for dir in path.split(";") {
+            if dir.len() == 0 || dir == sh.unix { continue }
+            // Store programs are links of a special kind.
+            if dir.contains("WindowsApps") { return .None }
+            let there = "$dir\\$name"
+            if std.sys.Fs.exists(there) catch { _ => true } { return .None }
+            if std.sys.Fs.exists("$there.exe") catch { _ => false } { return .Some("$there.exe") }
+        }
+    }
+    .None
+}

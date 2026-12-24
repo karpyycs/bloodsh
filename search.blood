@@ -166,12 +166,13 @@ priv fn word_only(p: str) -> bool {
     true
 }
 
-pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     // The real grep never writes, so it can take whatever is not understood here.
     let real = "${ctx.sh.unix}\\grep.exe"
     let .Some(g) = grep_args(args) else { return program(ctx, real, args, input, feed, quiet, tag)? }
     let kind = kind_of(g)
     if g.recursive {
+        if grep_small(ctx, g, kind)? is .Some(o) { return o }
         if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o }
         if grep_found(ctx, g, kind, tag)? is .Some(o) { return o }
         let none = std.bytes.Bytes.new()
@@ -228,7 +229,7 @@ priv fn grep_here(ctx: Ctx, g: Grep, kind: Kind, input: std.bytes.Bytes) -> Opti
 
 /// `grep -r` for what Blood's grep can't say itself: it finds the files, and they are read here or by
 /// the real grep.
-priv fn grep_found(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn grep_found(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if ctx.sh.rg.len() == 0 || g.files.len() > 1 || g.count || g.invert || (g.hush && g.list) { return .None }
     let top = if g.files.len() == 0 { "." } else { g.files[0].clone() }
     if !plain_folder(ctx, top) { return .None }
@@ -363,8 +364,73 @@ priv fn rg_args(g: Grep, kind: Kind, binary: bool) -> Vec<str> {
     a
 }
 
+/// Files and bytes up to which reading them here beats starting a program.
+const FEW_FILES: u64 = 150
+const FEW_BYTES: u64 = 3_000_000
+
+/// `grep -r` in a small folder, right here.
+priv fn grep_small(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+    if g.word || (g.hush && (g.list || g.count)) { return .None }
+    let rules: Vec<str> = []
+    let i: u64 = 0
+    while i < g.rest.len() {
+        if g.rest[i] != "-g" || holds(g.rest[i + 1], "[\\{") { return .None }
+        rules.push(g.rest[i + 1].clone())
+        i += 2
+    }
+    let files: Vec<str> = []
+    let left = FEW_BYTES
+    if g.files.len() == 0 { if !small_walk(ctx, rules, "", ctx.cwd, mut files, mut left) { return .None } }
+    for f in g.files {
+        if !plain_folder(ctx, f) { return .None }
+        // grep leaves out a folder you name too.
+        for r in rules { if r.ends_with("/") && matches(std.bytes.of_str(r[1..r.len() - 1]), std.bytes.of_str(project(f))) { return .None } }
+        let dir = at(ctx.cwd, f) catch { _ => return .None }
+        if !small_walk(ctx, rules, if f.ends_with("/") { f.clone() } else { "$f/" }, dir, mut files, mut left) { return .None }
+    }
+    if files.len() == 0 { return .Some(Out { data: std.bytes.Bytes.new(), code: 1 }) }
+    let own = g.clone()
+    own.recursive = false
+    own.files = files
+    own.rest = []
+    if g.names == 0 { own.names = 1 }
+    // What can't be read as text is for the others.
+    try { grep_here(ctx, own, kind, std.bytes.Bytes.new())? } catch { Skip { late } => if late { fail Skip { late: true } } else { .None } }
+}
+
+/// Adds the files under `dir` in the order grep meets them. False when there is too much.
+priv fn small_walk(ctx: Ctx, rules: Vec<str>, shown: str, dir: str, mut files: Vec<str>, mut left: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let list = std.sys.Fs.list(dir) catch { _ => return false }
+    if list.len() > FEW_FILES || std.sys.Clock.now() > ctx.until { return false }
+    list.sort_by { a, b => upper_cmp(a.name, b.name) }
+    for e in list {
+        if !std.bytes.is_ascii(std.bytes.of_str(e.name)) { return false }
+        let name = std.bytes.of_str(e.name)
+        let keep = true
+        for r in rules {
+            let folders = r.ends_with("/")
+            if folders != (e.kind is .Dir) { continue }
+            if folders { if matches(std.bytes.of_str(r[1..r.len() - 1]), name) { keep = false } } else if r.starts_with("!") { if matches(std.bytes.of_str(r[1..]), name) { keep = false } }
+        }
+        let any = false
+        let asked = false
+        for r in rules { if !r.starts_with("!") { asked = true; if matches(std.bytes.of_str(r), name) { any = true } } }
+        if asked && !any && !(e.kind is .Dir) { keep = false }
+        if !keep { continue }
+        if e.kind is .Dir {
+            if !small_walk(ctx, rules, "$shown${e.name}/", "$dir/${e.name}", mut files, mut left) { return false }
+        } else if e.kind is .File {
+            let size = std.sys.Fs.stat("$dir/${e.name}")?.len catch { _ => return false }
+            if size > left || files.len() == FEW_FILES { return false }
+            left -= size
+            files.push("$shown${e.name}")
+        } else { return false }
+    }
+    true
+}
+
 /// `grep -r`, by Blood's grep. The same rules as the Bash function in `grep.blood`.
-priv fn grep_tree(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn grep_tree(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if kind is .Other || ctx.sh.rg.len() == 0 || g.files.len() == 0 || (g.count && g.list) || g.invert || g.only || g.hush || g.text { return .None }
     if kind is .Start && holds(g.pattern, "(){}+?|") { return .None }
     for f in g.files { if !plain_folder(ctx, f) { return .None } }
@@ -605,7 +671,7 @@ priv fn find_args(args: Vec<str>) -> Option<Find> {
     .Some(f)
 }
 
-pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let .Some(f) = find_args(args) else {
         if !harmless(args) { fail Skip {} }
         return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
@@ -672,7 +738,7 @@ priv fn walk(ctx: Ctx, f: Find, shown: str, dir: str, depth: u64, mut found: Vec
 }
 
 /// Runs one of our own commands over a list of files.
-priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     // `find` and `xargs` inside each other are for Bash.
     if !can_repeat(run[0]) { fail Skip {} }
     let args = run.clone()
@@ -682,7 +748,7 @@ priv fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: s
 }
 
 /// Runs a command once for each file, its name in place of `mark`. The code is 1 if any was not 0.
-priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if run[0].contains(mark) || !can_repeat(run[0]) { fail Skip {} }
     let out = std.bytes.Bytes.new()
     let code: u64 = 0
@@ -697,7 +763,7 @@ priv fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: boo
     Out { data: move out, code }
 }
 
-pub fn xargs(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+pub fn xargs(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let i: u64 = 1
     let zero = false
     let maybe = false
