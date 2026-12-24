@@ -75,7 +75,14 @@ pub fn compile(p: str, extended: bool) -> Option<Pattern> {
         }
         if c == '^' || (extended && (c == '{' || c == '|' || c == '}')) { return .None }
         single = true
-        if c == '\\' {
+        if c == '\\' && (next == 's' || next == 'S' || next == 'w' || next == 'W') {
+            let low = next == 's' || next == 'w'
+            let set = all_set(!low)
+            let _ = class(if next == 's' || next == 'S' { "[:space:]" } else { "[:alnum:]" }, mut set, low)
+            if next == 'w' || next == 'W' { set[95] = low }
+            r.atoms.push(Atom { op: 's', set })
+            i += 2
+        } else if c == '\\' {
             if letter(next) || next == 0u8 || (next >= '0' && next <= '9') || next == '<' || next == '>' || next == '`' || next == '\'' { return .None }
             if !extended && (next == '{' || next == '}' || next == '|') { return .None }
             r.atoms.push(Atom { op: 'c', c: next, set: [] })
@@ -160,6 +167,9 @@ priv fn class(s: str, mut set: Vec<bool>, v: bool) -> u64 {
 /// Where a match and its groups start and end. `work` counts steps, so a hard pattern can stop.
 pub struct Found { pub lo: Vec<u64>, pub hi: Vec<u64>, pub work: u64 }
 
+/// About a second of work.
+pub const TOO_MUCH: u64 = 200_000_000
+
 pub fn found() -> Found { Found { lo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], hi: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], work: 0 } }
 
 /// Finds the first match in `b[at..end]`, a part of the line that starts at `line`.
@@ -190,6 +200,7 @@ priv fn step(r: Pattern, from: u64, b: [u8], start: u64, end: u64, mut f: Found)
     let k = from
     let p = start
     f.work += 1
+    if f.work > TOO_MUCH { return false }
     while k < r.atoms.len() {
         let op = r.atoms[k].op
         if op == '(' { f.lo[r.atoms[k].c.to_u64()] = p; k += 1; continue }
@@ -236,16 +247,66 @@ struct Piece { text: str, group: u64 = TEXT }
 
 const TEXT: u64 = 99
 
-struct Change { from: Pattern, to: Vec<Piece>, all: bool, show: bool }
+/// A place in front of a sed command: a line number, `$`, or a pattern (`blank` is `^$`).
+struct Place { line: u64 = 0, last: bool = false, blank: bool = false, re: Vec<Pattern> }
 
-/// Reads `s/a/b/` with flags `g` and `p`, several separated by `;`.
+/// One sed command. `from` holds the pattern of an `s`.
+struct Change { what: u8, places: Vec<Place>, not: bool, from: Vec<Pattern>, to: Vec<Piece>, all: bool, show: bool }
+
+priv fn place(b: [u8], mut i: u64, extended: bool) -> Option<Place> {
+    let p = Place { re: [] }
+    if b[i] == '$' { i += 1; p.last = true; return .Some(p) }
+    if b[i] != '/' {
+        while i < b.len() && b[i] >= '0' && b[i] <= '9' && p.line < 1_000_000_000 { p.line = p.line * 10 + (b[i] - '0').to_u64(); i += 1 }
+        return if p.line == 0 { .None } else { .Some(p) }
+    }
+    i += 1
+    let t = std.bytes.Bytes.new()
+    while i < b.len() && b[i] != '/' {
+        if b[i] == '\\' { if i + 1 < b.len() && b[i + 1] == '/' { i += 1 } else { t.push_byte('\\'); i += 1; if i >= b.len() { return .None } } }
+        t.push_byte(b[i])
+        i += 1
+    }
+    if i >= b.len() || t.len() == 0 || slash_in_set(t.view_of()) || std.bytes.count_byte(t.view_of(), '[') != std.bytes.count_byte(t.view_of(), ']') { return .None }
+    i += 1
+    let s = t.to_str() catch { _ => return .None }
+    if s == "^$" { p.blank = true; return .Some(p) }
+    let .Some(r) = compile(s, extended) else { return .None }
+    p.re.push(r)
+    .Some(p)
+}
+
+/// Reads `s/a/b/` with flags `g` and `p`, and `p`, `d`, `q`, `=`, each with up to two places in front.
 priv fn changes(script: str, extended: bool) -> Option<Vec<Change>> {
     let b = std.bytes.of_str(script)
     let out: Vec<Change> = []
     let i: u64 = 0
     while i < b.len() {
-        if b[i] == ' ' || b[i] == ';' { i += 1; continue }
-        if b[i] != 's' || i + 1 >= b.len() { return .None }
+        if b[i] == ' ' || b[i] == ';' || b[i] == '\n' { i += 1; continue }
+        let places: Vec<Place> = []
+        let not = false
+        if b[i] == '/' || b[i] == '$' || (b[i] >= '0' && b[i] <= '9') {
+            let .Some(p) = place(b, mut i, extended) else { return .None }
+            places.push(p)
+            if i + 1 < b.len() && b[i] == ',' {
+                i += 1
+                if b[i] != '/' && b[i] != '$' && !(b[i] >= '0' && b[i] <= '9') { return .None }
+                let .Some(q) = place(b, mut i, extended) else { return .None }
+                places.push(q)
+            }
+            while i < b.len() && b[i] == ' ' { i += 1 }
+            if i < b.len() && b[i] == '!' { not = true; i += 1 }
+        }
+        if i < b.len() && (b[i] == 'p' || b[i] == 'd' || b[i] == 'q' || b[i] == '=') {
+            let what = b[i]
+            if what == 'q' && places.len() > 1 { return .None }
+            i += 1
+            while i < b.len() && b[i] == ' ' { i += 1 }
+            if i < b.len() && b[i] != ';' && b[i] != '\n' { return .None }
+            out.push(Change { what, places, not, from: [], to: [], all: false, show: false })
+            continue
+        }
+        if i >= b.len() || b[i] != 's' || i + 1 >= b.len() { return .None }
         let d = b[i + 1]
         if letter(d) || d == '\\' || d == ' ' || d == ';' || d < ' ' || (d >= '0' && d <= '9') { return .None }
         i += 2
@@ -290,19 +351,60 @@ priv fn changes(script: str, extended: bool) -> Option<Vec<Change>> {
         i += 1
         let all = false
         let show = false
-        while i < b.len() && b[i] != ';' && b[i] != ' ' {
+        while i < b.len() && b[i] != ';' && b[i] != ' ' && b[i] != '\n' {
             if b[i] == 'g' { all = true } else if b[i] == 'p' { show = true } else { return .None }
             i += 1
         }
         while i < b.len() && b[i] == ' ' { i += 1 }
-        if i < b.len() && b[i] != ';' { return .None }
+        if i < b.len() && b[i] != ';' && b[i] != '\n' { return .None }
         let s = from.to_str() catch { _ => return .None }
+        if slash_in_set(from.view_of()) { return .None }
         let .Some(p) = compile(s, extended) else { return .None }
         if all && (p.least == 0 || p.start) { return .None }
         for t in to { if t.group != TEXT && t.group > p.groups { return .None } }
-        out.push(Change { from: p, to, all, show })
+        out.push(Change { what: 's', places, not, from: [p], to, all, show })
     }
     if out.len() == 0 { .None } else { .Some(out) }
+}
+
+/// `[\t]` is a tab to sed and two characters to grep.
+priv fn slash_in_set(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\\' { i += 2; continue }
+        if b[i] != '[' { i += 1; continue }
+        i += 1
+        if i < b.len() && b[i] == '^' { i += 1 }
+        let first = i
+        while i < b.len() && (b[i] != ']' || i == first) { if b[i] == '\\' { return true }; i += 1 }
+        i += 1
+    }
+    false
+}
+
+priv fn there(p: Place, b: [u8], lo: u64, hi: u64, n: u64, last: bool, mut f: Found) -> bool {
+    if p.line > 0 { return p.line == n }
+    if p.last { return last }
+    if p.blank { return lo == hi }
+    search(p.re[0], b, lo, lo, hi, mut f)
+}
+
+/// Whether a command is for line `n`. `on` says it is between its two places.
+priv fn meant(c: Change, b: [u8], n: u64, last: bool, mut on: bool, mut f: Found) -> bool {
+    if c.places.len() == 0 { return true }
+    let hi = b.len()
+    if c.places.len() == 1 { return there(c.places[0], b, 0, hi, n, last, mut f) != c.not }
+    let to = c.places[1].line
+    let hit = false
+    if on && (to == 0 || n <= to) {
+        hit = true
+        if to > 0 { on = n < to } else if there(c.places[1], b, 0, hi, n, last, mut f) { on = false }
+    } else {
+        on = false
+        hit = there(c.places[0], b, 0, hi, n, last, mut f)
+        if hit { on = to == 0 || n < to }
+    }
+    hit != c.not
 }
 
 /// `sed 's/a/b/'`, with `-n`, `-E` and `-e`.
@@ -311,6 +413,9 @@ pub fn sed_change(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
     let extended = false
     let script = ""
     let files: Vec<str> = []
+    // With an `-e` anywhere, every other word is a file.
+    let given = false
+    for a in args[1..] { if a == "-e" { given = true } }
     let i: u64 = 1
     while i < args.len() {
         let a = args[i]
@@ -320,21 +425,28 @@ pub fn sed_change(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
             "-E" | "-r" => extended = true,
             "-nE" | "-nr" | "-En" | "-rn" => { silent = true; extended = true },
             "-e" => {
-                if i >= args.len() || (script.len() == 0 && files.len() > 0) { return .None }
+                if i >= args.len() { return .None }
                 script = if script.len() > 0 { "$script;${args[i]}" } else { args[i].clone() }
                 i += 1
             },
             _ => {
                 if a.starts_with("-") { return .None }
-                if script.len() == 0 { script = a.clone() } else { files.push(a.clone()) }
+                if !given && script.len() == 0 { script = a.clone() } else { files.push(a.clone()) }
             },
         }
     }
     let .Some(cs) = changes(script, extended) else { return .None }
-    for c in cs { if c.show && (!silent || cs.len() > 1) { return .None } }
+    // A range from a line that an earlier `d` took away starts late. The real one knows when.
+    let gone_before = false
+    for c in cs {
+        if gone_before && c.places.len() == 2 && c.places[0].line > 0 { return .None }
+        if c.what == 'd' { gone_before = true }
+    }
     let data = std.bytes.Bytes.new()
     if files.len() == 0 { data = unix(input.clone()) } else {
+        once(files)?
         for f in files {
+            if f == "-" { fail Skip {} }
             if data.len() > 0 && data.byte(data.len() - 1) != '\n' { data.push_byte('\n') }
             data.push_bytes(unix(read(ctx, f)?).view_of())
         }
@@ -344,7 +456,12 @@ pub fn sed_change(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
     let out = std.bytes.Bytes.with_capacity(all.len() + 64)
     let f = found()
     let lo: u64 = 0
-    let one = cs.len() == 1
+    let one = cs.len() == 1 && cs[0].what == 's' && cs[0].places.len() == 0 && silent == cs[0].show
+    let on: Vec<bool> = []
+    for _ in cs { on.push(false) }
+    let n: u64 = 0
+    // The last line printed had no line end, so the next one needs it.
+    let bare = false
     let now = std.bytes.Bytes.new()
     let made = std.bytes.Bytes.new()
     while lo < all.len() {
@@ -356,25 +473,52 @@ pub fn sed_change(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
         } else {
             now.clear()
             now.push_bytes(all[lo..hi])
-            for c in cs {
-                made.clear()
-                let _ = change(c, now.view_of(), 0, now.len(), mut made, mut f)
-                now.clear()
-                now.push_bytes(made.view_of())
+            n += 1
+            let ends = hi < all.len()
+            let last = hi + 1 >= all.len()
+            let gone = false
+            let quit = false
+            for k in 0..cs.len() {
+                let c = cs[k]
+                let is_on = on[k]
+                let mine = meant(c, now.view_of(), n, last, mut is_on, mut f)
+                on[k] = is_on
+                if !mine { continue }
+                match c.what {
+                    's' => {
+                        made.clear()
+                        let did = change(c, now.view_of(), 0, now.len(), mut made, mut f)
+                        now.clear()
+                        now.push_bytes(made.view_of())
+                        if did && c.show { say(now.view_of(), ends, mut bare, mut out) }
+                    },
+                    'p' => say(now.view_of(), ends, mut bare, mut out),
+                    '=' => say(std.bytes.of_str("$n"), true, mut bare, mut out),
+                    'd' => { gone = true; break },
+                    _ => { quit = true; break },
+                }
             }
-            if !silent { out.push_bytes(now.view_of()); if hi < all.len() { out.push_byte('\n') } }
+            if !gone && !silent { say(now.view_of(), ends, mut bare, mut out) }
+            if quit { break }
         }
-        if f.work > 200_000_000 { fail Skip {} }
+        if f.work > TOO_MUCH { fail Skip {} }
         lo = hi + 1
     }
     .Some(Out { data: move out, code: 0 })
+}
+
+priv fn say(b: [u8], ends: bool, mut bare: bool, mut out: std.bytes.Bytes) {
+    if bare { out.push_byte('\n') }
+    out.push_bytes(b)
+    if ends { out.push_byte('\n') }
+    bare = !ends
 }
 
 /// Writes the line `b[lo..hi]` with the change made.
 priv fn change(c: Change, b: [u8], lo: u64, hi: u64, mut out: std.bytes.Bytes, mut f: Found) -> bool {
     let at = lo
     let did = false
-    while at <= hi && search(c.from, b, lo, at, hi, mut f) {
+    while at <= hi && search(c.from[0], b, lo, at, hi, mut f) {
         did = true
         out.push_bytes(b[at..f.lo[0]])
         for t in c.to {

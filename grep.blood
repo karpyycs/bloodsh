@@ -9,6 +9,7 @@ pub const GREP: str = r#"() {
   while (($#)); do
     a=$1; shift
     case $a in
+      --include=[!]*|--exclude=[!]*|--exclude-dir=[!]*|--include=*[/{}]*|--exclude=*[/{}]*|--exclude-dir=*[/{}]*) same=; break ;;
       --include=?*) inc=1; o+=(-g "${a#*=}") ;;
       --exclude=*[!/]) exc=1; o+=(-g "!${a#*=}") ;;
       --exclude-dir=*[!/]) exc=1; o+=(-g "!${a#*=}/") ;;

@@ -3,6 +3,9 @@
 set -e
 sh build.sh
 mkdir -p tools
+# Our awk loops over arrays in GNU awk's order when asked to: tools/awk.patch.
+patch=$PWD/tools/awk.patch
+[ -f tools/awk.exe ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && { git apply --reverse --check "$patch" 2>/dev/null || git apply "$patch"; })
 for t in rg:bgrep awk:bawk2; do
   out=$(cygpath -m "$PWD/tools/${t%:*}.exe")
   [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build ${t#*:}.main -o "$out")
@@ -12,6 +15,7 @@ python tests/e2e.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
 python tests/grep_same.py & pids="$pids $!"
+python tests/awk_same.py & pids="$pids $!"
 for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; done
 for p in $pids; do wait $p; done
 v=$(./bloodsh.exe --version | cut -d' ' -f2)

@@ -13,7 +13,7 @@ pub fn take_line(args: Vec<str>, keep: bool, mut st: State, mut input: Input) ->
         if a == "-r" { raw = true } else if a == "-d" && i < args.len() && args[i].len() == 0 { end = 0u8; i += 1 } else if a.starts_with("-") { fail Skip {} } else { names.push(a.clone()) }
     }
     if names.len() == 0 || (keep && names.len() > 1) { fail Skip {} }
-    for n in names { if name_at(std.bytes.of_str(n), 0) != n || n.len() == 0 { fail Skip {} } }
+    for n in names { if name_at(std.bytes.of_str(n), 0) != n || !may_set(n) { fail Skip {} } }
     let b = input.data.view_of()
     let from = input.pos
     let to = std.bytes.find_byte(b, from, b.len(), end)
@@ -50,7 +50,7 @@ pub fn check(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip
         if last != "]" { fail Skip {} }
     }
     if a.len() == 0 { return false }
-    if a.len() > 1 && a[0] == "!" && a[1] != "=" {
+    if a.len() > 1 && a[0] == "!" && a[1] != "=" && a[1] != "==" && a[1] != "!=" {
         let rest: Vec<str> = ["test"]
         for x in a[1..] { rest.push(x.clone()) }
         if rest.len() < 3 { fail Skip {} }
@@ -70,6 +70,8 @@ pub fn check(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip
                     return false
                 }
                 let s = std.sys.Fs.stat(path) catch { _ => fail Skip {} }
+                // What a link points to is what counts.
+                if !(s.kind is .File) && !(s.kind is .Dir) { fail Skip {} }
                 return match a[0] { "-e" => true, "-f" => s.kind is .File, "-d" => s.kind is .Dir, _ => if s.kind is .File { s.len > 0 } else { fail Skip {} } }
             },
             _ => fail Skip {},

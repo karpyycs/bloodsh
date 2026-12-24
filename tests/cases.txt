@@ -487,3 +487,519 @@ awk 'BEGIN { x["a"]; if ("a" in x) print "in"; for (i = 0; i < 3; i++) print i i
 grep -F 'foo(' a.txt; grep 'a\.b\\' a.txt; grep "\"" a.txt
 %%
 sed 's/"/Q/g; s/\\/B/g' a.txt | head -3
+%%
+false; x=$?; echo $x
+%%
+false; x=$(echo $?); echo $x
+%%
+if false; then echo y; else echo $?; fi
+%%
+false; for i in a; do echo $?; done
+%%
+x=old; x=new; for i in $x; do echo $i; done
+%%
+true; false; for i in $?; do echo $i; done
+%%
+b=init; for i in 1 2; do if [ $i = 1 ]; then b=one; fi; done; echo $b
+%%
+printf 'x\na.txt\n' | while read l; do grep -e foo -e a.txt; done
+%%
+wc <<< "hello world"
+%%
+wc <<E
+hello world
+E
+%%
+wc < a.txt
+%%
+echo $((16#ff)) $((2#101))
+%%
+x=-5; echo $((1-$x))
+%%
+x=-5; echo $((-$x))
+%%
+echo , | { read IFS; x=a,b; echo $x; }
+%%
+echo "cat" | awk -F t '{print $1}'
+%%
+echo "cat" | awk -Ft '{print $1}'
+%%
+echo "FOO" | awk -v IGNORECASE=1 '/foo/{print}'
+%%
+awk '/foo/{print}' IGNORECASE=1 a.txt
+%%
+echo "a,b" | awk -v FPAT='[^,]+' '{print NF}'
+%%
+printf 'b\na\nc\n' | awk '{a[$1]=1} END{for (k in a) print k}' | sort -C; echo $?
+%%
+awk 'BEGIN{s="x"; a["1"]=1; a["2"]=2; for (k in a) print sub(/x/,"y",s), k}' | sort
+%%
+awk 'BEGIN{print strtonum("0xff")}' 2>/dev/null
+%%
+echo hi | cat - -
+%%
+echo hi | head -1 - -
+%%
+echo a,b,c | cut -d, -f1 -f3
+%%
+cut -d' ' -f3 one.txt a.txt | head -1
+%%
+head a.txt -2
+%%
+head -c 5 -2 a.txt
+%%
+basename foo-a -a
+%%
+basename a.txt -z
+%%
+sed -n '2,0p' a.txt
+%%
+printf 'a\tb\\tc\n' | sed 's/[\t]/X/g'
+%%
+sed 's/foo/X/' -e 's/bar/Y/' a.txt
+%%
+echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaa | grep -E 'a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*[b]'
+%%
+echo foo | grep foo - -
+%%
+grep -rlI foo .
+%%
+grep -rn --include='*.{py,txt}' foo src
+%%
+grep -rn --include='deep/*.txt' w src
+%%
+grep -rh foo src
+%%
+grep -rh foo .
+%%
+printf 'a\0\0b\0' > /dev/null; tr '\n' '\0' < blank.txt | xargs -0 echo
+%%
+tr '\n' '\0' < empty.txt | xargs -0 -r echo hi
+%%
+xargs echo < nb.txt
+%%
+echo --version | xargs echo | head -1
+%%
+printf 'a\nB\n' | sort
+%%
+git --version
+%%
+! grep -q foo a.txt
+%%
+if ! [ -f x ]; then echo no; fi
+%%
+[[ -f a.txt ]] && echo yes
+%%
+a=1; [[ "$a" == "1" ]] && echo same; [[ -z "$b" ]] && echo empty
+%%
+cd src && cd deep && ls
+%%
+(cd src && ls); ls | head -3
+%%
+sed -n '/foo/p' a.txt; sed '/foo/d' a.txt
+%%
+sed -n '/foo/,/bar/p' a.txt
+%%
+grep -rn --include='*.py' --exclude-dir=deep foo .
+%%
+grep -rn foo
+%%
+grep -rn -e foo -e bar src
+%%
+cat a.txt nope 2>&1 | head -5
+%%
+IFS="" read -r x < a.txt; echo $x
+%%
+sort --reverse a.txt; tail --lines=3 a.txt
+%%
+f=src/m.py; echo ${f%.py} ${f#src/} ${f##*/} ${f%/*} ${zz:-none}
+%%
+find . -path './src/*' -prune -o -name '*.txt' -print
+%%
+find . -name '*.py' -o -name '*.txt'
+%%
+find . -type f -name '*.py' -exec wc -l {} \;
+%%
+ls *.txt | xargs -n1 wc -l
+%%
+ls *.txt | xargs -I{} wc -l {}
+%%
+realpath a.txt; readlink a.txt; file a.txt
+%%
+for i in 1 2 3 4; do if [ $i = 3 ]; then break; fi; echo $i; done
+%%
+echo {a,b}{1,2}; echo ~
+%%
+x=foo; case $x in foo) echo yes;; *) echo no;; esac
+%%
+f() { echo "got $1"; }; f a; f b
+%%
+date +%Y; whoami
+%%
+grep -A2 -n foo a.txt; grep -w foo b.txt
+%%
+echo "=== a"; cat a.txt | head -5; echo "=== b"; sed -n '1,5p' b.txt
+%%
+! grep -q foo a.txt; echo $?
+%%
+! grep -q zzz a.txt && echo none
+%%
+if ! grep -q zzz a.txt; then echo no; fi
+%%
+! false | true; echo $?
+%%
+! ! true; echo $?
+%%
+[[ -f a.txt && -d src ]] && echo both
+%%
+[[ -f nope || -d src ]] && echo one
+%%
+[[ -f nope || -d src && -f a.txt ]] && echo mix
+%%
+for f in *.txt src/*; do [[ $f == *.py ]] && echo "py $f"; done
+%%
+for f in *.txt; do [[ $f != a* ]] || echo "$f"; done
+%%
+x='a b'; [[ $x == a\ b ]] && echo eq; [[ $x == "a"* ]] && echo star; [[ $x == 'a*' ]] || echo quoted
+%%
+x=5; [[ $x -gt 3 ]] && echo big; [[ ! $x -gt 9 ]] && echo small; [[ ! -f nope ]] && echo gone
+%%
+[[ abc =~ b ]] && echo re
+%%
+[[ $nope ]] || echo unset; [[ -z $nope ]] && echo z; [[ -n "$nope" ]] || echo n
+%%
+[[ a < b ]] && echo lt
+%%
+p='*.txt'; [[ a.txt == $p ]] && echo pat; [[ a.txt == "$p" ]] || echo lit
+%%
+[[ "" == "" ]] && echo e; [[ $? -eq 0 ]] && echo zero
+%%
+false; [[ $? -eq 1 && $? -ne 0 ]] && echo still
+%%
+[[ x == x ]] > /dev/null; echo $?
+%%
+cd src; pwd | wc -l; ls; cd ..; ls | head -3
+%%
+cd src && cd deep && ls && cd ../.. && ls | wc -l
+%%
+(cd src; ls; cd deep && ls); ls src | head -2
+%%
+cd src; for f in *.py; do wc -l $f; done; cd deep; cat w.txt
+%%
+for d in src src/deep; do cd $d; ls | wc -l; cd ..; done
+%%
+for d in src void; do (cd $d && ls | wc -l); done
+%%
+x=$(cd src && ls | wc -l); echo $x; ls *.txt | wc -l
+%%
+cd src | cat; ls | head -2
+%%
+cd nope || echo missing
+%%
+cd nope 2>/dev/null || echo missing
+%%
+cd ./src/../src/deep/./er && ls
+%%
+cd a.txt; echo $?
+%%
+cd src; cat < m.py; grep -c foo < m.py; wc -l ../a.txt
+%%
+{ cd src; ls; }; ls | head -2
+%%
+cd src; echo *.py; [ -f m.py ] && echo here; cd ..; echo *.log
+%%
+cd "sp ace"; cat *; head -1 "f g.txt"
+%%
+cd src/; ls; cd - > /dev/null; ls | head -1
+%%
+for i in 1 2 3 4 5; do if [ $i -eq 3 ]; then break; fi; echo $i; done; echo end $?
+%%
+for i in 1 2 3 4 5; do [ $i -eq 3 ] && continue; echo $i; done; echo $?
+%%
+for i in 1 2 3; do for j in a b c; do [ $j = b ] && break; echo $i$j; done; done
+%%
+for i in 1 2 3; do for j in a b c; do [ $j = b ] && continue; echo $i$j; done; [ $i = 2 ] && break; done
+%%
+for i in 1 2 3; do for j in a b; do break 2; done; echo $i; done; echo x
+%%
+i=0; while true; do i=$((i+1)); [ $i -gt 4 ] && break; [ $i = 2 ] && continue; echo $i; done; echo $i
+%%
+printf '1\n2\n3\n4\n' | while read n; do [ $n = 3 ] && break; echo n$n; done
+%%
+printf '1\n2\n3\n4\n' | while read n; do [ $n = 3 ] && continue; echo n$n; done
+%%
+i=0; until [ $i = 5 ]; do i=$((i+1)); if [ $i = 2 ]; then continue; elif [ $i = 4 ]; then break; fi; echo $i; done; echo out $i $?
+%%
+for f in *.txt; do [ -s "$f" ] || continue; wc -l "$f"; done
+%%
+break; echo x
+%%
+for i in 1 2; do (break; echo in); echo $i; done
+%%
+for i in 1 2; do break | cat; echo $i; done
+%%
+for i in 1 2; do x=$(break; echo in); echo "$i$x"; done
+%%
+for i in 1 2 3; do echo $i; false; continue; done; echo $?
+%%
+for i in 1 2 3; do echo $i; break && echo no; done; echo $?
+%%
+for i in 1 2 3; do { [ $i = 2 ] && break; }; echo $i; done
+%%
+while true; do echo once; break; done | cat
+%%
+f=src/deep/w.tar.gz; echo ${f%.*} ${f%%.*} ${f#*/} ${f##*/} ${f%/*} ${f%/} ${f##*.}
+%%
+f=src/m.py; echo "${f%.py}.bak" "${f/py/txt}" "${f//m/X}" "${f/zz/y}" "${f//s/}"
+%%
+for f in src/*.py; do b=${f##*/}; echo "${b%.py}"; done
+%%
+echo ${nope:-dflt} "${nope:-two words}" ${nope:-two  words} ${nope:+x}. ; x=1; echo ${x:-no} ${x:+yes}
+%%
+x=; echo "[${x:-e}]" "[${x:+s}]" [${x%a}]
+%%
+echo "[$nope]" [$nope] $nope end; echo ${#nope}
+%%
+x=café; echo ${x%?} ${x#c?}
+%%
+x='a*b*c'; echo "${x%\**}" "${x#a}" "${x%b*}"
+%%
+x=aaa; echo ${x#a*} ${x##a*}. ${x%a*} ${x%%a*}. ${x%%b}
+%%
+x='a b  c'; echo ${x% *} "${x% *}" ${x#* }
+%%
+f=a.txt; echo ${f%.txt}.{log,md}
+%%
+x=hello; echo ${x:1:3} ${x^^} ${x/l/&}
+%%
+echo $SYSTEMROOT | wc -l; echo ${TEMP:-x} | wc -l
+%%
+grep -rln foo | head -3
+%%
+grep -rn 'foo\|bar' src
+%%
+grep -rn "TODO\|class" . | sort
+%%
+grep -n 'foo\|bar' a.txt
+%%
+grep -nE 'foo|bar|TODO' b.txt | head -5
+%%
+grep -c -E 'foo|10' a.txt b.txt
+%%
+grep -v 'foo\|bar\|^$' a.txt
+%%
+grep -i 'todo\|error' a.txt b.txt
+%%
+grep -oE 'foo|foo.bar' a.txt
+%%
+grep -o 'foo\|foo.bar' a.txt
+%%
+grep -E 'foo|^10$' a.txt; grep -E '^(foo|bar)' a.txt
+%%
+grep -e foo -e bar a.txt; grep -F -e foo. -e 'foo(' a.txt; grep foo -e bar a.txt
+%%
+grep -w 'foo\|bar' a.txt; grep -rnw 'foo\|bar' src
+%%
+grep -rnE 'def [a-z]+\(' .
+%%
+grep -rn 'import\s' .
+%%
+grep -rnE '^\s*return' src; grep -rn 'def \w*(' src
+%%
+grep -rn '\bfoo\b' src
+%%
+grep -rnE 'foo.{0,3}=' .
+%%
+grep -rn --include='*.py' --include='*.txt' foo .
+%%
+grep -rn --include='*.py' --exclude-dir=deep --exclude-dir=.hid foo .
+%%
+grep -rn --exclude='*.txt' foo .
+%%
+grep -rho 'foo[^ ]*' . | sort | uniq -c
+%%
+grep -rohE 'foo.?' src
+%%
+grep -rn -A1 'def foo' .
+%%
+grep -rn -C1 'def \w' src
+%%
+grep -rnI foo .
+%%
+grep -rlI foo . ; grep -rlE 'fo+' .
+%%
+grep -rn 'no such text' . || echo none
+%%
+grep -rq foo . && echo found
+%%
+grep -rc foo src
+%%
+grep -rL foo src
+%%
+grep -rn '[[:space:]]foo' .
+%%
+grep -rn 'foo\.bar' .
+%%
+grep -rin 'FOO(' .
+%%
+grep -rn foo src app-1.log a.txt
+%%
+grep -rn foo ./src/
+%%
+grep -rvn foo src
+%%
+grep -rm1 foo .
+%%
+grep -rhn 'foo ' .
+%%
+cd src && grep -rn foo
+%%
+cd src; grep -rn 'fo\+' | head
+%%
+grep -rn "x = 1" --include=*.py
+%%
+grep -P 'fo+(?=\.)' a.txt
+%%
+grep --color=always foo a.txt | head -2
+%%
+sed -n '/foo/p' a.txt
+%%
+sed '/foo/d' b.txt
+%%
+sed '/^$/d' a.txt
+%%
+sed -n '/def/,/return/p' src/m.py
+%%
+sed -n '/foo/,/bar/p' a.txt; sed '/foo/,/bar/d' a.txt
+%%
+sed -n '/foo/,5p' a.txt; sed -n '3,/foo/p' a.txt; sed -n '/bar/,$p' a.txt
+%%
+sed -n '$p' a.txt; sed '$d' b.txt; sed -n '$=' b.txt; sed -n '/foo/=' a.txt
+%%
+sed -n '/foo/!p' a.txt; sed '/foo/!d' a.txt; sed '2,4!d' a.txt
+%%
+sed '/foo/s/o/0/g' a.txt; sed '2s/$/X/' a.txt; sed '1,3s/o/0/' a.txt
+%%
+sed -n '/foo/{p;q}' a.txt; sed '/foo/q' a.txt; sed 5q a.txt
+%%
+sed '1d;$d' a.txt; sed '/foo/d;s/bar/BAR/' a.txt; sed -n '1p;/foo/p' one.txt
+%%
+sed -n 'p;p' one.txt; sed p one.txt; sed 's/just/J/;p' one.txt; sed -n 's/o/0/gp;p' one.txt
+%%
+sed -E '/^(foo|bar)/d' a.txt; sed -E '/^\s*$/d' a.txt; sed 's/\s\+/ /g' b.txt; sed 's/\w*/W/' a.txt
+%%
+sed -n '/foo/p' crlf.txt uni.txt; sed '/foo/d' cr2.txt; sed -n '2p' src/crlf.py
+%%
+sed '/a\/b/d' a.txt; sed 's/foo/x/2' a.txt; sed 's/foo/x/I' a.txt
+%%
+cat b.txt | sed '1d' | sed '$d' | sed -n '1,3p'
+%%
+find . -name '*.py' -exec wc -l {} \;
+%%
+find . -type f -name '*.py' -exec grep -l foo {} \;
+%%
+find . -type f -name '*.txt' -exec head -1 {} \; | sort
+%%
+find src -name '*.py' -exec echo "f:{}:{}" x \;
+%%
+find . -name '*.zzz' -exec wc -l {} \; ; echo $?
+%%
+find src -type f -exec basename {} \;
+%%
+find src -type f -exec sh -c 'echo $1' _ {} \;
+%%
+find src -name '*.py' -exec sed -n 1p {} \;
+%%
+find src -name '*.py' -exec awk 'NR==1{print FILENAME": "$0}' {} \;
+%%
+find src -name '*.py' -exec awk '{n++} END{print n}' {} +
+%%
+find src -type f -print0 | xargs -0 awk 'END{print NR}'
+%%
+ls *.txt | xargs -n1 wc -l; ls *.txt | xargs -n 2 echo
+%%
+ls *.log | xargs -I{} echo "f {} {}"; ls *.log | xargs -I % head -1 %
+%%
+ls *.log | xargs -P4 -n1 wc -l | sort
+%%
+printf 'a.txt\nb.txt\n' | xargs -d '\n' wc -l; printf 'a\n\nb\n' | xargs -I{} echo '<{}>'
+%%
+printf '' | xargs -I{} echo x{}; echo $?; echo nope | xargs -n1 grep foo; echo $?
+%%
+echo a.txt | xargs -I{} grep -c zzz {}; echo $?; ls *.log | xargs -n1 grep -c zzz; echo $?
+%%
+printf 'x y\n' | xargs -I{} echo '[{}]'; printf ' x \n' | xargs -I{} echo '[{}]'
+%%
+printf 'a\0b c\0' | xargs -0 -n1 echo; printf 'a\0\0b\0' | xargs -0 echo
+%%
+file a.txt bin.dat; file -b src/m.py; realpath src/m.py | wc -l; readlink a.txt; echo $?
+%%
+date +%Y-%m-%d; date -u +%H; whoami; uname -s; id -un
+%%
+git --version; git --no-pager --version
+%%
+if [[ -d src ]]; then cd src; fi; ls
+%%
+x=1; if false; then x=2; fi; echo $x $?
+%%
+for f in a.txt b.txt; do if [[ -f $f ]] && grep -q foo $f; then echo "$f has"; else echo "$f no"; fi; done
+%%
+n=0; for f in *.txt; do n=$((n+1)); done; echo $n; for f in *.txt; do n=$((n+1)); [ $n -gt 20 ] && break; done; echo $n
+%%
+while read a b; do [[ $a == foo* ]] && echo "$b"; done < b.txt
+%%
+while IFS="" read -r l; do echo "[$l]"; done < b.txt | head -5
+%%
+find . -name '*.py' | while read -r f; do echo "$(wc -l < "$f") ${f#./}"; done | sort -n
+%%
+find . -type f | grep -v '\.log$\|\.txt$' | sort | head
+%%
+cat app-*.log | awk '{split($3,a,"="); c[a[2]]++} END{for(k in c) print k,c[k]}'
+%%
+cat app-*.log | awk '{c[$5]+=1} END{for(k in c) if(c[k]>m){m=c[k];w=k} print w,m}'
+%%
+awk '{c[$2]++} END{for(k in c) printf "%s %d\n",k,c[k]}' app-*.log
+%%
+awk 'BEGIN{print 1e30, 2^70, 010+0, log(0)}'; awk 'BEGIN{print log(-1)}' 2>/dev/null
+%%
+awk '{print > "/dev/stderr"}' one.txt 2>/dev/null; awk 'BEGIN{printf "%c", 65}'; awk 'BEGIN{print length("é")}'
+%%
+echo a#b $((1+2)) # tail
+%%
+echo {} \; ';' ; echo a\;b
+%%
+x=café; echo ${x%?} ${x#c?}; echo ${x%é}
+%%
+[[ é == ? ]] && echo one
+%%
+sed -E '/^(foo|bar)/d' a.txt
+%%
+sed -E '/^\s*$/d' a.txt
+%%
+sed 's/\s\+/ /g' b.txt
+%%
+sed 's/\w*/W/' a.txt
+%%
+sed -n '/foo/p' uni.txt
+%%
+sed '/fo\{1,\}/d' a.txt; sed -n '/foo\|bar/p' a.txt; sed -n '/[/]/p' a.txt; sed '/foo/e echo hi' a.txt | head -3
+%%
+sed -n '/foo/r b.txt' a.txt; sed 's/foo/echo x/e' one.txt; sed '1!G;h;$!d' b.txt | head -3
+%%
+sed '/^$/!s/$/./' a.txt; sed '/foo/,+2d' a.txt; sed '1~2d' a.txt; sed '0,/foo/d' a.txt
+%%
+grep -rn --include='*.py' --include='*.txt' foo . | sort
+%%
+grep -rn 'foo[[:space:]]*=' . ; grep -rnE '"?foo"?\(' .; grep -rnoE '[a-z]+\(\)' src
+%%
+grep -rn 'def foo()' --include=*.py . ; grep -rnE 'class|def ' src | cut -d: -f1 | sort -u
+%%
+grep -rnie todo .; grep -rnw foo . ; grep -rnwE 'foo|TODO' . | sort
+%%
+grep -c 'foo\|bar' *.txt; cat a.txt | grep -v 'foo\|bar' | wc -l; cat a.txt | grep -cE 'foo|bar'
+%%
+sed -n -E '/7/!p;3d;3,/.*([^[:space:]])/!p' tab.tsv
+%%
+sed '/foo/!d;7,$!d' b.txt
+%%
+sed -E '/foo/,/foo/d;1,$!s/o/0/;p' b.txt

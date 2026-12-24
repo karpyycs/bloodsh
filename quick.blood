@@ -21,10 +21,25 @@ pub struct Ctx {
 }
 
 /// What a step printed and its exit code.
-pub struct Out { data: std.bytes.Bytes, code: u64, late: bool = false }
+pub struct Out {
+    data: std.bytes.Bytes
+    code: u64
+    late: bool = false
+    /// The program wrote to stderr, which was to be dropped.
+    noise: bool = false
+}
 
-/// The variables a line has set, and `$?`.
-struct State { names: Vec<str>, values: Vec<str>, code: u64 }
+/// The variables a line has set, and `$?`. `dirty` are those set since this copy was made.
+struct State {
+    names: Vec<str>
+    values: Vec<str>
+    code: u64
+    dirty: Vec<str>
+    cwd: str
+    /// How many loops we are in, and 1 after `break` or 2 after `continue` until the loop sees it.
+    loops: u64 = 0
+    leave: u8 = 0u8
+}
 
 /// What a step can read. In a loop, `read` takes one line at a time and the rest stays.
 struct Input { data: std.bytes.Bytes, pos: u64 = 0, feed: Feed, shared: bool = false }
@@ -35,41 +50,18 @@ struct Part { data: Vec<u8>, state: State, end: u8 }
 pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     if job.keep || job.cwd.len() == 0 { fail Skip {} }
     let list = parse(job.cmd)?
+    let home = std.sys.Fs.stat(job.cwd)?.kind catch { _ => fail Skip {} }
+    if !(home is .Dir) { fail Skip {} }
     let ctx = Ctx { sh: sh.clone(), cwd: job.cwd.clone(), until: std.sys.Clock.now() + job.timeout_ms * 1_000_000, id: job.id.clone() }
-    if list.len() > 0 { enter(mut ctx, mut list)? }
     if !all_known(list) { fail Skip {} }
     let out = std.bytes.Bytes.new()
-    let st = State { names: [], values: [], code: 0 }
+    let st = State { names: [], values: [], code: 0, dirty: [], cwd: job.cwd.clone() }
     let late = false
     try { run_list(ctx, list, mut st, mut nothing(), "", mut out)? } catch { Skip { late: l } => if l { late = true } else { fail Skip {} } }
     Out { data: move out, code: st.code, late }
 }
 
 priv fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
-
-/// `cd folder` at the very start becomes the working folder.
-priv fn enter(mut ctx: Ctx, mut list: Vec<Chain>) needs { std.sys.Fs } fails { Skip } {
-    let s = list[0].pipes[0].steps
-    if s.len() != 1 || !(s[0].act is .Plain) || s[0].words.len() != 2 || s[0].input.len() > 0 { return }
-    let .Some(name) = fixed(s[0].words[0]) else { return }
-    if name != "cd" { return }
-    let .Some(to) = fixed(s[0].words[1]) else { fail Skip {} }
-    if to.starts_with("-") || (list[0].pipes.len() > 1 && !(list[0].pipes[1].link is .And)) { fail Skip {} }
-    let path = at(ctx.cwd, to)?
-    let kind = std.sys.Fs.stat(path)?.kind catch { _ => fail Skip {} }
-    if !(kind is .Dir) { fail Skip {} }
-    ctx.cwd = path
-    let rest: Vec<Pipe> = []
-    for p in list[0].pipes[1..] { rest.push(p.clone()) }
-    if rest.len() > 0 {
-        rest[0].link = .First
-        list[0].pipes = rest
-    } else {
-        let left: Vec<Chain> = []
-        for c in list[1..] { left.push(c.clone()) }
-        list = left
-    }
-}
 
 /// Whether every command in there is one we can run.
 priv fn all_known(list: Vec<Chain>) -> bool {
@@ -88,6 +80,11 @@ priv fn all_known(list: Vec<Chain>) -> bool {
                 for t in bodies { if !all_known(t.list) { fine = false } }
                 fine
             },
+            .Test { conds } => {
+                let fine = true
+                for c in conds { for w in c.words { if !known_bits(w.bits) { fine = false } } }
+                fine
+            },
         }
         if !ok { return false }
     } } }
@@ -99,26 +96,33 @@ priv fn known_bits(bits: Vec<Bit>) -> bool {
     true
 }
 
-// Which variables a part reads and sets, to know what can run side by side. `?` is the exit code.
+// Which variables a part reads and sets, to know what can run side by side. `?` is the exit code,
+// `/at` the folder and the way out of a loop, `/go` a `continue`.
 
 priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
     for c in list { for p in c.pipes { for s in p.steps {
+        reads.push("/at")
+        reads.push("/go")
         for w in s.words { uses_bits(w.bits, mut reads, mut sets) }
         for w in s.input { uses_bits(w.bits, mut reads, mut sets) }
         for w in s.sets { sets.push(w.name.clone()); uses_bits(w.word.bits, mut reads, mut sets) }
         match s.act {
             .Plain => {
-                if s.words.len() > 1 && (fixed(s.words[0]) ?? "") == "read" {
+                let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
+                if name == "cd" || name == "break" { sets.push("/at") }
+                if name == "continue" { sets.push("/go") }
+                if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
                 }
             },
             .Group { body, .. } => uses(body, mut reads, mut sets),
-            .For { name, body, .. } => { sets.push(name.clone()); uses(body, mut reads, mut sets) },
+            .For { name, words, body } => { for w in words { uses_bits(w.bits, mut reads, mut sets) }; sets.push(name.clone()); uses(body, mut reads, mut sets) },
             .While { cond, body, .. } => { uses(cond, mut reads, mut sets); uses(body, mut reads, mut sets) },
             .If { tests, bodies } => {
                 for t in tests { uses(t.list, mut reads, mut sets) }
                 for t in bodies { uses(t.list, mut reads, mut sets) }
             },
+            .Test { conds } => for c in conds { for w in c.words { uses_bits(w.bits, mut reads, mut sets) } },
         }
     } } }
 }
@@ -129,6 +133,7 @@ priv fn uses_bits(bits: Vec<Bit>, mut reads: Vec<str>, mut sets: Vec<str>) {
             .Text { .. } => {},
             .Var { name, .. } => reads.push(name.clone()),
             .Size { name } => reads.push(name.clone()),
+            .Cut { name, .. } => reads.push(name.clone()),
             .Run { list, .. } => uses(list, mut reads, mut sets),
             .Sum { expr } => for w in names_in(expr) { reads.push(w.clone()) },
         }
@@ -171,26 +176,29 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
         }
         if to == from + 1 {
             run_chain(ctx, list[from], mut st, mut input, "$tag-$from", mut out)?
+            if st.leave != 0u8 { return }
             from = to
             continue
         }
         let numbered: Vec<u64> = []
         for i in from..to { numbered.push(i) }
         let base = st.clone()
+        base.dirty = []
         let parts = std.tasks.par_map_dynamic(numbered, 1) { i => part(ctx, [list[i].clone()], base, "$tag-$i") }
         for p in parts {
             if p.end == 1u8 { fail Skip {} }
             out.push_bytes(p.data)
             if p.end == 2u8 { fail Skip { late: true } }
-            for k in 0..p.state.names.len() {
-                let n = p.state.names[k]
-                let v = p.state.values[k]
-                if (value(base, n) ?? "\0") != v { set(mut st, n, v.clone()) }
-            }
+            keep_set(mut st, p.state)
             st.code = p.state.code
         }
         from = to
     }
+}
+
+/// Takes over what a part that ran beside others has set.
+priv fn keep_set(mut st: State, from: State) {
+    for n in from.dirty { if value(from, n) is .Some(v) { set(mut st, n, v) } }
 }
 
 /// `list` on its own, for running beside others.
@@ -199,7 +207,7 @@ priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { 
     let out = std.bytes.Bytes.new()
     let end = 0u8
     try {
-        for i in 0..list.len() { run_chain(ctx, list[i], mut st, mut nothing(), "$tag-$i", mut out)? }
+        for i in 0..list.len() { run_chain(ctx, list[i], mut st, mut nothing(), "$tag-$i", mut out)?; if st.leave != 0u8 { break } }
     } catch { Skip { late } => end = if late { 2u8 } else { 1u8 } }
     Part { data: std.bytes.Bytes.into_vec(move out), state: st, end }
 }
@@ -209,11 +217,12 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         let p = chain.pipes[i]
         let go = match p.link { .First => true, .And => st.code == 0, .Or => st.code != 0 }
         if !go { continue }
-        if p.steps.len() == 1 { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; continue }
+        if p.steps.len() == 1 { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; if st.leave != 0u8 { return }; if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }; continue }
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
         for k in 0..p.steps.len() {
             let own = st.clone()
+            own.loops = 0
             let made = std.bytes.Bytes.new()
             let sorted = k + 1 < p.steps.len() && sorts(p.steps[k + 1])
             if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
@@ -223,6 +232,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             data = move made
             if k + 1 == p.steps.len() { st.code = own.code }
         }
+        if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
         out.push_bytes(data.view_of())
     }
 }
@@ -230,19 +240,30 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
 /// `sort` without `-s` or `-u`: what it prints does not depend on the order it got.
 priv fn sorts(s: Step) -> bool {
     if !(s.act is .Plain) || s.words.len() == 0 || (fixed(s.words[0]) ?? "") != "sort" { return false }
+    let given = false
     for w in s.words[1..] {
         let .Some(t) = fixed(w) else { return false }
-        if !t.starts_with("-") || t.contains("s") || t.contains("u") { return false }
+        if given { given = false; continue }
+        if t == "-t" || t == "-k" { given = true; continue }
+        if t.starts_with("-t") { continue }
+        if !t.starts_with("-") || t.len() < 2 { return false }
+        for c in std.bytes.of_str(t)[1..] { if !((c >= '0' && c <= '9') || std.bytes.find_byte(std.bytes.of_str("nrkbghVf,."), 0, 10, c) < 10) { return false } }
     }
     true
 }
 
 priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+    if st.cwd != ctx.cwd {
+        let moved = ctx.clone()
+        moved.cwd = st.cwd.clone()
+        run_act(moved, s, mut st, mut input, sorted, tag, mut out)?
+        return
+    }
     if s.input.len() > 0 {
         let text = one(ctx, s.input[0].bits, mut st, tag)?
         let data = std.bytes.Bytes.new()
         if s.here { data.push_str(text) } else if text != "/dev/null" { data = read(ctx, text)? }
-        let own = Input { data: move data, feed: if !s.here && text == "/dev/null" { .None } else { .File } }
+        let own = Input { data: move data, feed: if s.here && text.len() < 4096 { .Pipe } else if !s.here && text == "/dev/null" { .None } else { .File } }
         run_open(ctx, s, mut st, mut own, sorted, tag, mut out)?
     } else { run_open(ctx, s, mut st, mut input, sorted, tag, mut out)? }
 }
@@ -255,6 +276,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
         .Group { body, apart } => {
             if apart {
                 let own = st.clone()
+                own.loops = 0
                 run_list(ctx, body, mut own, mut input, tag, mut out)?
                 st.code = own.code
             } else { run_list(ctx, body, mut st, mut input, tag, mut out)? }
@@ -263,6 +285,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
             let done = false
             for i in 0..tests.len() {
                 run_list(ctx, tests[i].list, mut st, mut input, "$tag-t$i", mut out)?
+                if st.leave != 0u8 { done = true; break }
                 if st.code == 0 {
                     run_list(ctx, bodies[i].list, mut st, mut input, "$tag-b$i", mut out)?
                     done = true
@@ -270,20 +293,33 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
                 }
             }
             if !done {
-                st.code = 0
-                if bodies.len() > tests.len() { run_list(ctx, bodies[tests.len()].list, mut st, mut input, "$tag-e", mut out)? }
+                if bodies.len() == tests.len() { st.code = 0 } else { run_list(ctx, bodies[tests.len()].list, mut st, mut input, "$tag-e", mut out)? }
             }
         },
         .While { cond, body, flip } => {
             let code: u64 = 0
             let n: u64 = 0
+            st.loops += 1
             loop {
                 in_time(ctx)?
                 run_list(ctx, cond, mut st, mut input, "$tag-t$n", mut out)?
+                if st.leave != 0u8 { let end = st.leave; st.leave = 0u8; code = 0; if end == 1u8 { break }; n += 1; continue }
                 if (st.code == 0) == flip { break }
                 run_list(ctx, body, mut st, mut input, "$tag-$n", mut out)?
                 code = st.code
                 n += 1
+                let end = st.leave
+                st.leave = 0u8
+                if end == 1u8 { break }
+            }
+            st.loops -= 1
+            st.code = code
+        },
+        .Test { conds } => {
+            let code: u64 = 0
+            for c in conds {
+                let go = match c.link { .First => true, .And => code == 0, .Or => code != 0 }
+                if go { let own = st.clone(); code = if judge(ctx, c.words, mut own, tag)? { 0 } else { 1 } }
             }
             st.code = code
         },
@@ -292,21 +328,61 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
     if s.silent { out.truncate(mark) }
 }
 
+/// One condition of `[[ ]]`: nothing in it is split or turned into file names.
+priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
+    let n = words.len()
+    let op = if n > 2 { fixed(words[n - 2]) ?? "" } else { "" }
+    let args: Vec<str> = ["test"]
+    for i in 0..n - 1 { args.push(one(ctx, words[i].bits, mut st, "$tag-c$i")?) }
+    if op != "=" && op != "==" && op != "!=" {
+        args.push(one(ctx, words[n - 1].bits, mut st, "$tag-c")?)
+        return check(ctx, args)?
+    }
+    if n == 4 && args[1] != "!" { fail Skip {} }
+    // The right side is a pattern where it was not quoted.
+    let p = std.bytes.Bytes.new()
+    let star = false
+    let dead = false
+    let bits = words[n - 1].bits
+    for i in 0..bits.len() {
+        let live = is_live(bits[i])
+        for c in std.bytes.of_str(fill(ctx, bits[i], mut st, "$tag-c-$i")?) {
+            if live && (c == '[' || c == '\\' || c == '(') { fail Skip {} }
+            if c == '*' || c == '?' || c == '[' || c == '\\' { if live { star = true } else { dead = true } }
+            p.push_byte(c)
+        }
+    }
+    if star && dead { fail Skip {} }
+    let left = std.bytes.of_str(args[n - 2])
+    if star && !std.bytes.is_ascii(left) && std.bytes.find_byte(p.view_of(), 0, p.len(), '?') < p.len() { fail Skip {} }
+    let hit = if star { matches(p.view_of(), left) } else { std.bytes.eq(p.view_of(), left) }
+    (hit != (op == "!=")) != (n == 4)
+}
+
+priv fn is_live(b: Bit) -> bool {
+    match b { .Text { live, .. } => live, .Var { live, .. } => live, .Run { live, .. } => live, .Cut { live, .. } => live, _ => false }
+}
+
 priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     let items = expand(ctx, words, mut st, tag)?
-    st.code = 0
+    if items.len() == 0 { st.code = 0 }
     let reads: Vec<str> = []
     let sets: Vec<str> = []
     uses(body, mut reads, mut sets)
     let code = false
     for r in reads { if r == "?" { code = true } }
+    // A `continue` ends only its own round.
+    let kept: Vec<str> = []
+    for x in sets { if x != "/go" { kept.push(x.clone()) } }
     // Rounds that leave nothing for the next one run side by side.
-    if input.feed is .None && !code && items.len() > 1 && !share(reads, sets) {
+    if input.feed is .None && !code && items.len() > 1 && !share(reads, kept) {
         let numbered: Vec<u64> = []
         for i in 0..items.len() { numbered.push(i) }
         let base = st.clone()
         let parts = std.tasks.par_map_dynamic(numbered, 1) { i =>
             let own = base.clone()
+            own.dirty = []
+            own.loops += 1
             set(mut own, name, items[i].clone())
             part(ctx, body, own, "$tag-$i")
         }
@@ -314,31 +390,54 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
             if p.end == 1u8 { fail Skip {} }
             out.push_bytes(p.data)
             if p.end == 2u8 { fail Skip { late: true } }
-            for k in 0..p.state.names.len() { set(mut st, p.state.names[k], p.state.values[k].clone()) }
+            keep_set(mut st, p.state)
             st.code = p.state.code
         }
         return
     }
+    st.loops += 1
     for i in 0..items.len() {
         in_time(ctx)?
         set(mut st, name, items[i].clone())
         run_list(ctx, body, mut st, mut input, "$tag-$i", mut out)?
+        let end = st.leave
+        st.leave = 0u8
+        if end == 1u8 { break }
     }
+    st.loops -= 1
 }
 
 priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     if s.words.len() == 0 {
-        st.code = 0
-        for w in s.sets { let v = one(ctx, w.word.bits, mut st, tag)?; set(mut st, w.name, v) }
+        // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
+        let ran = false
+        for w in s.sets {
+            for b in w.word.bits { if b is .Run { .. } { ran = true } }
+            let v = one(ctx, w.word.bits, mut st, tag)?
+            set(mut st, w.name, v)
+        }
+        if !ran { st.code = 0 }
         return
     }
     let args = expand(ctx, s.words, mut st, tag)?
     // `IFS= read` keeps the spaces around a line. Other settings for one command are Bash's.
-    if s.sets.len() > 0 && (args[0] != "read" || s.sets.len() > 1 || s.sets[0].name != "IFS" || s.sets[0].word.bits.len() > 0) { fail Skip {} }
+    if s.sets.len() > 0 && (args[0] != "read" || s.sets.len() > 1 || s.sets[0].name != "IFS" || (fixed(s.sets[0].word) ?? "x").len() > 0) { fail Skip {} }
     match args[0] {
         "read" => { st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
         "[" | "test" => { st.code = if check(ctx, args)? { 0 } else { 1 }; return },
         "printf" => { print_format(args, mut out)?; st.code = 0; return },
+        "break" | "continue" => {
+            if args.len() > 1 || st.loops == 0 { fail Skip {} }
+            st.leave = if args[0] == "break" { 1u8 } else { 2u8 }
+            st.code = 0
+            return
+        },
+        "cd" => {
+            if args.len() != 2 || args[1].starts_with("-") { fail Skip {} }
+            st.cwd = move_to(ctx, args[1])?
+            st.code = 0
+            return
+        },
         "pwd" => {
             if args.len() > 1 { fail Skip {} }
             out.push_str(where_now(ctx)?)
@@ -356,12 +455,43 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     st.code = o.code
 }
 
+/// The folder `cd to` ends up in, without `.` and `..`.
+priv fn move_to(ctx: Ctx, to: str) -> str needs { std.sys.Fs } fails { Skip } {
+    let full = at(ctx.cwd, to)?.replace("\\", "/")
+    if full.contains("//") || full.contains(":/../") { fail Skip {} }
+    let parts: Vec<str> = []
+    for p in full.split("/") {
+        if p == ".." { if parts.len() < 2 { fail Skip {} }; let _ = parts.pop() catch { _ => "" } } else if p != "." && p.len() > 0 { parts.push(p.clone()) }
+        // Every folder on the way must be a real one: `..` out of a link is Bash's.
+        let so_far = joined(parts)
+        if parts.len() > 1 { let k = std.sys.Fs.stat(so_far)?.kind catch { _ => fail Skip {} }; if !(k is .Dir) { fail Skip {} } }
+    }
+    if parts.len() < 2 { fail Skip {} }
+    joined(parts)
+}
+
+priv fn joined(parts: Vec<str>) -> str {
+    let s = ""
+    for p in parts { if s.len() > 0 { s.push("/") }; s.push(p) }
+    s
+}
+
 /// In a loop with input, a command must not touch that input: it reads files it names, or nothing.
 priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
+    if args.len() < 2 { return args[0] == "echo" || args[0] == "true" || args[0] == "false" }
     for w in ["echo", "true", "false", "basename", "dirname", "seq", "find"] { if args[0] == w { return true } }
+    if args[0] == "grep" {
+        let .Some(g) = grep_args(args) else { return false }
+        for f in g.files { if f == "-" { return false } }
+        return g.files.len() > 0
+    }
+    // The last word must be a file, not what an option asked for.
+    let before = args[args.len() - 2].clone()
+    if before.starts_with("-") { for w in ["e", "f", "F", "v", "k", "t", "N", "j", "A"] { if before.ends_with(w) { return false } } }
+    if (args[0] == "head" || args[0] == "tail") && (before == "-n" || before == "-c") { return false }
     let plain: u64 = 0
     for a in args[1..] { if a == "-" { return false }; if !a.starts_with("-") { plain += 1 } }
-    let need: u64 = match args[0] { "grep" | "sed" | "awk" | "gawk" => 2, "wc" | "cat" | "head" | "tail" | "sort" | "od" | "stat" | "md5sum" | "sha1sum" | "sha256sum" | "nl" | "ls" => 1, _ => return false }
+    let need: u64 = match args[0] { "sed" | "awk" | "gawk" => 2, "wc" | "cat" | "head" | "tail" | "sort" | "od" | "stat" | "md5sum" | "sha1sum" | "sha256sum" | "nl" | "ls" => 1, _ => return false }
     if plain < need { return false }
     let path = at(ctx.cwd, args[args.len() - 1]) catch { _ => return false }
     std.sys.Fs.exists(path) catch { _ => false }
@@ -376,16 +506,64 @@ priv fn value(st: State, name: str) -> Option<str> {
 }
 
 priv fn set(mut st: State, name: str, move v: str) {
+    let known_dirty = false
+    for n in st.dirty { if n == name { known_dirty = true } }
+    if !known_dirty { st.dirty.push(name.clone()) }
     for i in 0..st.names.len() { if st.names[i] == name { st.values[i] = v; return } }
     st.names.push(name.clone())
     st.values.push(v)
 }
 
-/// What a variable, `$(...)` or sum stands for. A variable we never set is Bash's to know.
+/// A variable, or `None` if Bash would not know it either. One from outside is Bash's to say.
+priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> fails { Skip } {
+    if value(st, name) is .Some(v) { return .Some(v) }
+    if !may_set(name) { fail Skip {} }
+    let up = std.text.ascii_upper_str(name)
+    for e in ctx.sh.direct {
+        let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')
+        let key = std.text.ascii_upper_str(e[..n].clone())
+        if key == up || key == "BASH_ENV" { fail Skip {} }
+    }
+    .None
+}
+
+/// `${v%text}` and the others.
+priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
+    let b = std.bytes.of_str(v)
+    let t = std.bytes.of_str(text)
+    match op {
+        ":-" => return if v.len() == 0 { text.clone() } else { v.clone() },
+        ":+" => return if v.len() == 0 { "" } else { text.clone() },
+        "//" => return v.replace(text, to),
+        "/" => {
+            let i = std.bytes.find(b, 0, b.len(), t)
+            return if i >= b.len() { v.clone() } else { "${v[..i]}$to${v[i + text.len()..]}" }
+        },
+        _ => {},
+    }
+    // From the back for `%`, from the front for `#`; the shortest piece first, or the longest.
+    let back = op.starts_with("%")
+    let short = op.len() == 1
+    for n in 0..b.len() + 1 {
+        let size = if short { n } else { b.len() - n }
+        let i = if back { b.len() - size } else { size }
+        if i < b.len() && (b[i] & 0xC0u8) == 0x80u8 { continue }
+        if matches(t, if back { b[i..] } else { b[..i] }) { return if back { v[..i].clone() } else { v[i..].clone() } }
+    }
+    v.clone()
+}
+
+/// What a variable, `$(...)` or sum stands for.
 priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Skip } {
     match b {
         .Text { s, .. } => s.clone(),
-        .Var { name, .. } => value(st, name) ?? fail Skip {},
+        .Var { name, .. } => look(ctx, st, name)? ?? "",
+        .Cut { name, op, text, to, .. } => {
+            let v = look(ctx, st, name)? ?? ""
+            // What `?` takes of a letter beyond ASCII depends on Bash's locale.
+            if text.contains("?") && !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
+            cut_text(v, op, text, to)
+        },
         .Size { name } => {
             let v = value(st, name) ?? fail Skip {}
             if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
@@ -394,6 +572,7 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Sum { expr } => "${sum(expr, st)?}",
         .Run { list, .. } => {
             let own = st.clone()
+            own.loops = 0
             let out = std.bytes.Bytes.new()
             run_list(ctx, list, mut own, mut nothing(), "$tag-r", mut out)?
             st.code = own.code
@@ -424,7 +603,7 @@ priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> 
         for i in 0..w.bits.len() {
             let s = fill(ctx, w.bits[i], mut st, "$tag-w$n-$i")?
             let b = std.bytes.of_str(s)
-            let live = match w.bits[i] { .Text { live, .. } => live, .Var { live, .. } => live, .Run { live, .. } => live, _ => false }
+            let live = is_live(w.bits[i])
             if w.bits[i] is .Text { .. } || !live {
                 begun = true
                 cur.push_bytes(b)
@@ -483,7 +662,7 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
         found = more
     }
     // Nothing found: Bash keeps the pattern itself.
-    if found.len() == 0 { fail Skip {} }
+    if found.len() == 0 { out.push(text.clone()); return }
     found.sort()
     for f in found { out.push(f.clone()) }
 }

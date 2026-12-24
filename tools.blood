@@ -6,13 +6,19 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 32] = ["ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
-const OWN: [str; 13] = ["echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
+const PROGRAMS: [str; 39] = ["file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const OWN: [str; 16] = ["cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
 
 pub fn known(name: str) -> bool {
     for p in PROGRAMS { if p == name { return true } }
     for p in OWN { if p == name { return true } }
     false
+}
+
+/// What `find -exec` and `xargs` may run: only programs, and not those two inside each other.
+pub fn can_repeat(name: str) -> bool {
+    for p in PROGRAMS { if p == name { return name != "find" } }
+    name == "echo" || name == "cat"
 }
 
 pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
@@ -31,7 +37,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "cut" => cut(ctx, args, input)?,
         "tr" => tr(args, input),
         "sed" => if sed_range(ctx, args, input)? is .Some(o) { .Some(o) } else { sed_change(ctx, args, input)? },
-        "awk" | "gawk" => if awk_same(ctx, args, input, sorted)? { .Some(program(ctx, ctx.sh.awk, args, input, feed, quiet, tag)?) } else { .None },
+        "awk" | "gawk" => own_awk(ctx, args, input, feed, quiet, sorted, tag)?,
         "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
         "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
@@ -44,6 +50,17 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
 }
 
+priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    let how = awk_same(ctx, args, input, sorted)?
+    if how is .No { return .None }
+    let with = ctx.clone()
+    if how is .Order { with.sh.direct.push("BLOODSH_AWK_ORDER=1") }
+    // It says so when it can't keep GNU awk's order, or does not know a word.
+    let o = program(with, ctx.sh.awk, args, input, feed, true, tag)?
+    if o.noise || o.code == 2 { return .None }
+    .Some(o)
+}
+
 /// Whether these arguments leave the program with nothing but reading to do.
 pub fn harmless(args: Vec<str>) -> bool {
     match args[0] {
@@ -52,6 +69,14 @@ pub fn harmless(args: Vec<str>) -> bool {
             true
         },
         "uniq" => plain_args(args).len() < 2,
+        "date" => {
+            for a in args[1..] { if !a.starts_with("+") && a != "-u" { return false } }
+            true
+        },
+        "file" => {
+            for a in args[1..] { if a.starts_with("-") && a != "-b" && a != "-i" && a != "--mime-type" && a != "-bi" { return false } }
+            true
+        },
         "tail" => {
             for a in args[1..] { if a.starts_with("-") && (a.contains("f") || a.contains("F") || a.starts_with("--")) { return false } }
             true
@@ -86,6 +111,7 @@ pub fn awk_reads(args: Vec<str>) -> bool {
             let text = false
             while i < b.len() {
                 let c = b[i]
+                if c == '\\' && !text { i += 2; continue }
                 if text {
                     if c == '\\' { i += 1 } else if c == '"' { text = false }
                 } else if c == '"' { text = true } else if c == ';' || c == '}' || c == '\n' { break } else if c == '>' || c == '|' { return false } else if c == '/' {
@@ -119,15 +145,36 @@ pub fn sed_reads(args: Vec<str>) -> bool {
     given
 }
 
+/// Past `12`, `$` or `/pattern/`.
+priv fn skip_place(b: [u8], mut i: u64) -> bool {
+    if i >= b.len() { return false }
+    if b[i] == '$' { i += 1; return true }
+    let from = i
+    while i < b.len() && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    if i > from { return true }
+    if b[i] != '/' { return false }
+    i += 1
+    from = i
+    while i < b.len() && b[i] != '/' { if b[i] == '\n' { return false }; i += if b[i] == '\\' { 2 } else { 1 } }
+    if i >= b.len() || std.bytes.count_byte(b[from..i], '[') != std.bytes.count_byte(b[from..i], ']') { return false }
+    i += 1
+    true
+}
+
 priv fn script_reads(b: [u8]) -> bool {
     let i: u64 = 0
     while i < b.len() {
         let c = b[i]
         if c == ' ' || c == ';' { i += 1; continue }
-        if c != 's' {
-            let from = i
-            while i < b.len() && ((b[i] >= '0' && b[i] <= '9') || b[i] == ',' || b[i] == '$') { i += 1 }
-            if i >= b.len() || !(b[i] == 'p' || b[i] == 'd' || b[i] == 'q') || (i == from && b[i] == 'q') { return false }
+        if c == '/' || c == '$' || (c >= '0' && c <= '9') {
+            if !skip_place(b, mut i) { return false }
+            if i < b.len() && b[i] == ',' { i += 1; if !skip_place(b, mut i) { return false } }
+            while i < b.len() && b[i] == ' ' { i += 1 }
+            if i < b.len() && b[i] == '!' { i += 1 }
+        }
+        if i >= b.len() { return false }
+        if b[i] != 's' {
+            if b[i] != 'p' && b[i] != 'd' && b[i] != 'q' && b[i] != '=' { return false }
             i += 1
         } else {
             if i + 1 >= b.len() { return false }
@@ -150,56 +197,77 @@ priv fn script_reads(b: [u8]) -> bool {
     true
 }
 
-/// Whether Blood's awk prints exactly what Git's would: plain text, sane numbers, and nothing that
-/// shows the order of `for (k in a)`, unless `sort` comes next.
-priv fn awk_same(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, sorted: bool) -> bool needs { std.sys.Fs } fails { Skip } {
-    if ctx.sh.awk.len() == 0 || !awk_reads(args) { return false }
+/// How Blood's awk can stand in for Git's: not at all, as it is, or asked for the same loop order.
+enum Awk { No, Same, Order }
+
+/// GNU awk's own names, letters by number, other ways to split lines, and numbers in octal.
+priv fn awk_plain(s: str) -> bool {
+    for w in ["\\/", "%c", "RS", "RT", "**", "^=", "exp(", "rand", "FPAT", "FIELDWIDTHS", "IGNORECASE", "BINMODE", "LINT", "TEXTDOMAIN", "SYMTAB", "FUNCTAB", "asort", "gensub", "strftime", "systime", "mktime", "switch", "BEGINFILE", "ENDFILE", "nextfile", "printf %", "function", "func ", "strtonum", "patsplit", "shift(", "and(", "or(", "compl(", "typeof", "isarray", "intdiv", "@"] {
+        // `RSTART` is in both.
+        if s.replace("RSTART", "").contains(w) { return false }
+    }
+    let b = std.bytes.of_str(s)
+    if !ascii_text(b) { return false }
+    // `\s`, `\w`, `\y` and the like are GNU's; only these letters are not.
+    let j: u64 = 0
+    while j + 1 < b.len() {
+        if b[j] != '\\' { j += 1; continue }
+        let e = b[j + 1]
+        if (letter(e) && e != 'n' && e != 't' && e != 'r') || (e >= '0' && e <= '9') || e == '<' || e == '>' || e == '`' || e == '\'' { return false }
+        j += 2
+    }
+    for k in 0..b.len() {
+        let was: u8 = if k > 0 { b[k - 1] } else { ' ' }
+        let next: u8 = if k + 1 < b.len() { b[k + 1] } else { ' ' }
+        let digit = was >= '0' && was <= '9'
+        if k > 0 && b[k] == '^' && (digit || was == ' ' || was == ')' || letter(was)) { return false }
+        if b[k] == '0' && !digit && was != '.' && !letter(was) && was != '_' && ((next >= '0' && next <= '9') || next == 'x' || next == 'X') { return false }
+    }
+    true
+}
+
+/// Whether Blood's awk prints what Git's would. Plain text only; `sorted` says `sort` comes next.
+priv fn awk_same(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, sorted: bool) -> Awk needs { std.sys.Fs } fails { Skip } {
+    if ctx.sh.awk.len() == 0 || !awk_reads(args) { return .No }
     let script = ""
     let i: u64 = 1
     let files: u64 = 0
     while i < args.len() {
         let a = args[i]
         i += 1
-        if !ascii_text(std.bytes.of_str(a)) { return false }
         if files == 0 && script.len() == 0 && a.starts_with("-") {
-            if a == "-F" || a == "-v" { i += 1 }
-            if i > args.len() || (a.starts_with("-v") && a.len() > 2) { return false }
+            if a == "-F" || a == "-v" {
+                if i >= args.len() || !awk_plain(args[i]) { return .No }
+                i += 1
+            } else if !a.starts_with("-F") || !awk_plain(a) { return .No }
             continue
         }
         if script.len() == 0 { script = a.clone(); continue }
         files += 1
-        if a.contains("=") { continue }
-        if a == "-" || !tame(read(ctx, a)?.view_of()) { return false }
+        if a.contains("=") { if !awk_plain(a) { return .No }; continue }
+        if a == "-" || !tame(read(ctx, a)?.view_of()) { return .No }
     }
-    if script.len() == 0 || (files == 0 && !tame(input.view_of())) { return false }
-    // A stray `\\/`, letters by number, other ways to split lines, huge numbers, and gawk's own extras.
-    for w in ["\\/", "%c", "RS", "RT", "**", "^=", "exp(", "rand", "FPAT", "FIELDWIDTHS", "IGNORECASE", "BINMODE", "LINT", "TEXTDOMAIN", "SYMTAB", "FUNCTAB", "asort", "gensub", "strftime", "systime", "mktime", "switch", "BEGINFILE", "ENDFILE", "nextfile", "printf %", "function", "func "] { if script.contains(w) { return false } }
+    if script.len() == 0 || !awk_plain(script) || (files == 0 && !tame(input.view_of())) { return .No }
     let b = std.bytes.of_str(script)
-    for k in 1..b.len() { if b[k] == '^' && ((b[k - 1] >= '0' && b[k - 1] <= '9') || b[k - 1] == ' ' || b[k - 1] == ')' || letter(b[k - 1])) { return false } }
-    if !tame(b) { return false }
-    // Loops over an array may count, or print when the lines get sorted anyway.
+    // Loops over an array that count, or print lines that get sorted, look the same in any order.
+    let how: Awk = .Same
     let at: u64 = 0
     loop {
-        let p = std.bytes.find(b, at, b.len(), std.bytes.of_str(" in "))
+        let p = std.bytes.find(b, at, b.len(), std.bytes.of_str("for"))
         if p >= b.len() { break }
-        at = p + 4
-        let q = p
-        while q > 0 && (letter(b[q - 1]) || b[q - 1] == '_' || (b[q - 1] >= '0' && b[q - 1] <= '9')) { q -= 1 }
-        while q > 0 && b[q - 1] == ' ' { q -= 1 }
-        if q == 0 || b[q - 1] != '(' { continue }
-        q -= 1
-        while q > 0 && b[q - 1] == ' ' { q -= 1 }
-        if q < 3 || !std.bytes.eq(b[q - 3..q], std.bytes.of_str("for")) { continue }
+        at = p + 3
         let e = std.bytes.find_byte(b, p, b.len(), ')') + 1
+        if e >= b.len() { how = .Order; break }
+        let head = script[p..e]
+        if head.contains(";") { continue }
         while e < b.len() && (b[e] == ' ' || b[e] == '\n') { e += 1 }
         let stop = e
         while stop < b.len() && b[stop] != ';' && b[stop] != '}' && b[stop] != '\n' { stop += 1 }
-        let body = script[std.num.min(e, b.len())..stop]
+        let body = script[e..stop]
         let counts = body.ends_with("++") && word_like(body[..body.len() - 2])
-        if !(counts || (sorted && body.starts_with("print ") && !body.contains("++") && !body.contains("--") && !body.contains("="))) { return false }
+        if !(counts || (sorted && body.starts_with("print ") && !body.contains("++") && !body.contains("--") && !body.contains("=") && !body.contains("sub(") && !body.contains("split(") && !body.contains("match("))) { how = .Order }
     }
-    if script.contains("for(") || script.contains("for (") { if script.contains("\tin") || script.contains("in\t") || script.contains("\nin ") || script.contains(" in\n") { return false } }
-    true
+    how
 }
 
 priv fn word_like(s: str) -> bool {
@@ -207,29 +275,11 @@ priv fn word_like(s: str) -> bool {
     s.len() > 0
 }
 
-/// ASCII without numbers so big that the two print them differently.
-priv fn tame(b: [u8]) -> bool {
-    if !ascii_text(b) || (b.len() > 0 && b[b.len() - 1] == '\r') { return false }
-    let run: u64 = 0
-    for i in 0..b.len() {
-        let c = b[i]
-        if c >= '0' && c <= '9' { run += 1; if run > 16 { return false }; continue }
-        if run > 0 && (c == 'e' || c == 'E') && i + 2 < b.len() {
-            // `1e30` standing alone, not part of an id.
-            let k = i + 1
-            if b[k] == '+' { k += 1 }
-            let digits: u64 = 0
-            while k < b.len() && b[k] >= '0' && b[k] <= '9' { k += 1; digits += 1 }
-            // Past three digits both print infinity.
-            if digits >= 2 && digits <= 3 && (k >= b.len() || !letter(b[k])) && !(i > run && letter(b[i - run - 1])) { return false }
-        }
-        run = 0
-    }
-    true
-}
+/// ASCII text without a `\r` at its very end.
+priv fn tame(b: [u8]) -> bool { ascii_text(b) && (b.len() == 0 || b[b.len() - 1] != '\r') }
 
 priv fn basename(args: Vec<str>) -> Option<Out> {
-    if args.len() < 2 || args.len() > 3 || args[1].starts_with("-") || args[1].len() == 0 || args[1].ends_with("/") { return .None }
+    if args.len() < 2 || args.len() > 3 || args[args.len() - 1].starts_with("-") || args[1].starts_with("-") || args[1].len() == 0 || args[1].ends_with("/") { return .None }
     let parts = args[1].split("/")
     let s = parts[parts.len() - 1].clone()
     if args.len() == 3 && s != args[2] && s.ends_with(args[2]) { s = s[..s.len() - args[2].len()].clone() }
@@ -273,7 +323,7 @@ pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed
     if feed is .None {
         let r = std.sys.run_bytes(c, 0) catch { std.sys.IoError { kind, .. } => fail Skip { late: kind is .TimedOut } }
         if r.truncated || (r.stderr.len() > 0 && !quiet) { fail Skip {} }
-        return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status) }
+        return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), noise: r.stderr.len() > 0 }
     }
     // Output goes to a file so that writing the input can never wait on it.
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
@@ -286,7 +336,7 @@ pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed
         std.sys.Fs.read_into("$log.err", mut err)?
     } catch { _ => fail Skip {} }
     if err.len() > 0 && !quiet { fail Skip {} }
-    Out { data: move out, code }
+    Out { data: move out, code, noise: err.len() > 0 }
 }
 
 priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
@@ -303,15 +353,25 @@ priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs {
     exit_code(std.sys.IoChild.wait(move child)?)
 }
 
-priv fn git(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
+    // `--no-pager` and `-C folder` may stand in front.
+    let args: Vec<str> = ["git"]
+    let i: u64 = 1
+    while i < all.len() && (all[i] == "--no-pager" || (all[i] == "-C" && i + 1 < all.len())) { i += if all[i] == "-C" { 2 } else { 1 } }
+    for a in all[i..] { args.push(a.clone()) }
     if args.len() < 2 { fail Skip {} }
-    let reads = false
-    for w in ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "ls-tree", "cat-file"] { if args[1] == w { reads = true } }
+    let reads = args.len() == 2 && args[1] == "--version"
+    let more = if args.len() > 2 { args[2].clone() } else { "" }
+    if args[1] == "remote" && (args.len() == 2 || (args.len() == 3 && more == "-v")) { reads = true }
+    if args[1] == "tag" && (args.len() == 2 || more == "-l" || more == "--list") { reads = true }
+    if args[1] == "stash" && more == "list" { reads = true }
+    if args[1] == "config" && (more == "--get" || more == "--list" || more == "-l") { reads = true }
+    for w in ["status", "log", "diff", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog", "ls-tree", "cat-file", "rev-list", "merge-base", "name-rev"] { if args[1] == w { reads = true } }
     if args[1] == "branch" && args.len() == 3 && (args[2] == "--show-current" || args[2] == "-a" || args[2] == "-v" || args[2] == "-vv") { reads = true }
     if args[1] == "branch" && args.len() == 2 { reads = true }
     if !reads { fail Skip {} }
-    for a in args { if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} } }
-    program(ctx, ctx.sh.git, args, input, feed, quiet, tag)?
+    for a in all { if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} } }
+    program(ctx, ctx.sh.git, all, input, feed, quiet, tag)?
 }
 
 priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Skip } {
@@ -326,9 +386,17 @@ priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: 
 /// The input of a text tool: every file in turn, or what came down the pipe.
 priv fn sources(ctx: Ctx, files: Vec<str>, input: std.bytes.Bytes) -> std.bytes.Bytes needs { std.sys.Fs } fails { Skip } {
     if files.len() == 0 { return input.clone() }
+    once(files)?
     let all = std.bytes.Bytes.new()
     for f in files { all.push_bytes(if f == "-" { input.clone() } else { read(ctx, f)? }.view_of()) }
     all
+}
+
+/// Input can only be read once, so `-` may stand there once.
+pub fn once(files: Vec<str>) fails { Skip } {
+    let n: u64 = 0
+    for f in files { if f == "-" { n += 1 } }
+    if n > 1 { fail Skip {} }
 }
 
 priv fn good(move data: std.bytes.Bytes) -> Option<Out> { .Some(Out { data: move data, code: 0 }) }
@@ -377,6 +445,7 @@ priv fn ends(args: Vec<str>) -> Option<Ends> {
         i += 1
         if !a.starts_with("-") || a == "-" { e.files.push(a.clone()); continue }
         let v = a[1..].clone()
+        if i > 2 && !v.starts_with("n") && !v.starts_with("c") { return .None }
         if v.starts_with("n") || v.starts_with("c") {
             e.bytes = v.starts_with("c")
             v = v[1..].clone()
@@ -423,6 +492,7 @@ priv fn last_lines(b: [u8], n: u64) -> u64 {
 priv fn each_end(ctx: Ctx, e: Ends, input: std.bytes.Bytes, tail: bool) -> Out needs { std.sys.Fs } fails { Skip } {
     let out = std.bytes.Bytes.new()
     let files: Vec<str> = if e.files.len() == 0 { ["-"] } else { e.files.clone() }
+    once(files)?
     for i in 0..files.len() {
         let data = if files[i] == "-" { input.clone() } else { read(ctx, files[i])? }
         let b = data.view_of()
@@ -718,7 +788,7 @@ priv fn cut(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> nee
                 v = args[i].clone()
                 i += 1
             }
-            if a.starts_with("-f") { list = v } else {
+            if a.starts_with("-f") { if list.len() > 0 { return .None }; list = v } else {
                 if v.len() != 1 { return .None }
                 gap = v.byte(0)
             }
@@ -739,7 +809,14 @@ priv fn cut(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> nee
         if lo == 0 || hi < lo { return .None }
         want.push((lo, hi))
     }
-    let data = sources(ctx, files, input)?
+    let data = std.bytes.Bytes.new()
+    if files.len() < 2 { data = sources(ctx, files, input)? } else {
+        for f in files {
+            data.push_bytes(sources(ctx, [f.clone()], input)?.view_of())
+            if data.len() > 0 && data.byte(data.len() - 1) != '\n' { data.push_byte('\n') }
+        }
+        once(files)?
+    }
     let b = data.view_of()
     let out = std.bytes.Bytes.new()
     for s in spans(b) {
@@ -785,6 +862,7 @@ priv fn sed_range(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
     if ab.len() == 2 {
         if ab[1] == "$" { hi = 1_000_000_000_000 } else {
             let .Some(h) = number(ab[1]) else { return .None }
+            if h == 0 { return .None }
             hi = std.num.max(h, lo)
         }
     }

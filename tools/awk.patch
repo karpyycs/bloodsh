@@ -1,0 +1,189 @@
+diff --git a/apps/bawk2/array.blood b/apps/bawk2/array.blood
+index 73e8a1a..55c1311 100644
+--- a/apps/bawk2/array.blood
++++ b/apps/bawk2/array.blood
+@@ -74,6 +74,8 @@ pub struct AwkArray {
+     priv last_key_b0: u8 = 0u8,
+     priv last_key_bm: u8 = 0u8,
+     priv last_key_bl: u8 = 0u8,
++    /// A single key was deleted at some point, so GNU awk's order is not known any more.
++    pub gone: bool = false,
+ }
+ 
+ pub fn AwkArray.new() -> AwkArray {
+@@ -724,6 +726,7 @@ priv fn AwkArray.tombstone_at(mut arr: AwkArray, idx: u64, pos: u64) -> Val {
+     let p: u64 = idx >> ARR_PAGE_SHIFT
+     let s: u64 = idx & ARR_PAGE_MASK
+     let slot: Val = arr.read_entry_val(p, s)
++    arr.gone = true
+     arr.tag_pages[p][s] = ARR_TAG_DEAD
+     arr.payload_pages[p][s] = 0u64
+     arr.clear_str_id_at(p, s)
+@@ -988,6 +991,83 @@ pub fn AwkArray.iter_next_idx(arr: AwkArray, mut cursor: u64, limit: u64, clear_
+     .None
+ }
+ 
++/// The number in a key GNU awk stores as one, or `.None` for text. `0..=9999` only; others say 10000.
++priv fn gnu_number(key: [u8]) -> Option<u64> {
++    let i: u64 = if key.len > 1 && key[0] == '-' { 1 } else { 0 }
++    if key.len == i || (key[i] == '0' && key.len > 1) { return .None }
++    let v: u64 = 0
++    for k in i..key.len {
++        if key[k] < '0' || key[k] > '9' { return .None }
++        if v < 10_000 { v = v * 10 + (key[k] - '0').to_u64() }
++    }
++    .Some(if i == 1 || v > 9999 { 10_000 } else { v })
++}
++
++/// The entries in the order GNU awk 5.4 visits them, or `.None` when that is not known.
++///
++/// It keeps text keys in a chained table: 32-bit sdbm hash, newest first in each chain, the next
++/// size once there are more than ten keys a chain. Small numbers come out sorted.
++@overflow(wrap)
++pub fn AwkArray.gnu_order(arr: AwkArray) -> Option<Vec<u64>> {
++    if arr.gone || arr.live_count != arr.entry_count { return .None }
++    let out: Vec<u64> = []
++    if arr.entry_count == 0 { return .Some(out) }
++    let keys: Vec<(u64, u64)> = []
++    let first_is_number: bool = false
++    let top: u64 = 0
++    for i in 0..arr.entry_count {
++        let ek: ArrKey = arr.key_pages[i >> ARR_PAGE_SHIFT][i & ARR_PAGE_MASK]
++        let key: [u8] = key_slice_at(arr.key_chunks, ek.chunk_id, ek.chunk_off, ek.key_len)
++        if i == 0 { first_is_number = gnu_number(key) is .Some(_) }
++        if first_is_number {
++            let .Some(v) = gnu_number(key) else { return .None }
++            if v > top { top = v }
++            keys.push((v, i))
++            continue
++        }
++        let h: u64 = 0
++        for c in key { h = (h * 65_599 + c.to_u64()) & 0xffff_ffffu64 }
++        keys.push((h, i))
++    }
++    if first_is_number {
++        if !((top <= 999) || (top <= 9999 && keys.len() <= 20)) { return .None }
++        keys.sort_by { a, b => a.0.cmp(b.0) }
++        for k in keys { out.push(k.1) }
++        return .Some(out)
++    }
++    let sizes: [u64; 6] = [13, 127, 1021, 8191, 131_071, 1_048_573]
++    let level: u64 = 0
++    let none: u64 = 0xffff_ffff_ffffu64
++    let heads: Vec<u64> = Vec.filled<u64>(sizes[0], none)
++    let next: Vec<u64> = Vec.filled<u64>(keys.len(), none)
++    for i in 0..keys.len() {
++        if (i + 1) / heads.len() > 10 {
++            if level + 1 >= 6 { return .None }
++            level += 1
++            let wide: Vec<u64> = Vec.filled<u64>(sizes[level], none)
++            for b in 0..heads.len() {
++                let e: u64 = heads[b]
++                while e != none {
++                    let after: u64 = next[e]
++                    let to: u64 = keys[e].0 % sizes[level]
++                    next[e] = wide[to]
++                    wide[to] = e
++                    e = after
++                }
++            }
++            heads = move wide
++        }
++        let at: u64 = keys[i].0 % heads.len()
++        next[i] = heads[at]
++        heads[at] = i
++    }
++    for b in 0..heads.len() {
++        let e: u64 = heads[b]
++        while e != none { out.push(e); e = next[e] }
++    }
++    .Some(out)
++}
++
+ /// Clears `out` and copies the key bytes of live entry `entry_idx` into `out`.
+ /// Leaves `out` empty if `entry_idx` is out of range, dead, or the empty key.
+ pub fn AwkArray.copy_key_into(arr: AwkArray, entry_idx: u64, mut out: std.bytes.Bytes) {
+diff --git a/apps/bawk2/main.blood b/apps/bawk2/main.blood
+index 87669ca..9a92c1d 100644
+--- a/apps/bawk2/main.blood
++++ b/apps/bawk2/main.blood
+@@ -189,7 +189,7 @@ priv fn cli_parse_args(raw_args: Vec<std.bytes.Bytes>, env_posix: bool) -> CliPa
+     for op in move pre_raw {
+         match move op {
+             .SetFs { val: raw_fs } => {
+-                if !posix_mode && std.bytes.eq(raw_fs.view_of(), "t") {
++                if posix_mode && std.bytes.eq(raw_fs.view_of(), "t") {
+                     let tb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1)
+                     tb.push_byte('\t')
+                     pre_ops.push(CliPreOp.SetFs { val: move tb })
+diff --git a/apps/bawk2/num.blood b/apps/bawk2/num.blood
+index 7c29b84..1150419 100644
+--- a/apps/bawk2/num.blood
++++ b/apps/bawk2/num.blood
+@@ -1192,8 +1192,9 @@ pub fn format_awk_num_into(mut out: std.bytes.Bytes, x: f64, fmt: [u8], enc: Enc
+     if x.trunc() == x {
+         if x >= NUM_NEG_TWO_POW_63 && x < NUM_TWO_POW_63 { out.push_i64(x.to_i64()); return }
+         if x >= 0.0 && x < NUM_TWO_POW_64 { out.push_u64(x.to_u64()); return }
+-        if x < 0.0 { out.push_byte('-'); num_format_float_body(mut out, 0.0 - x, 'g', false, 30u64, false) }
+-        else { num_format_float_body(mut out, x, 'g', false, 30u64, false) }
++        // GNU awk writes whole numbers out in full, however long.
++        if x < 0.0 { out.push_byte('-'); num_format_float_body(mut out, 0.0 - x, 'f', false, 0u64, false) }
++        else { num_format_float_body(mut out, x, 'f', false, 0u64, false) }
+         return
+     }
+     if std.bytes.eq(fmt, "%.6g") {
+diff --git a/apps/bawk2/vm.blood b/apps/bawk2/vm.blood
+index 7955b59..e6ac376 100644
+--- a/apps/bawk2/vm.blood
++++ b/apps/bawk2/vm.blood
+@@ -151,6 +151,8 @@ pub struct Vm {
+     pub frames: Vec<CallFrame>,
+     pub local_slots: Vec<LocalSlot>,
+     pub iters: Vec<ForInIter>,
++    /// One for each of `iters` when `BLOODSH_AWK_ORDER` asks for GNU awk's order.
++    pub orders: Vec<Vec<u64>> = [],
+     pub live_rec_spans: u64,
+     pub rec: RecordState,
+     pub reader: InputReader,
+diff --git a/apps/bawk2/vm/arrays.blood b/apps/bawk2/vm/arrays.blood
+index 4889633..242be9c 100644
+--- a/apps/bawk2/vm/arrays.blood
++++ b/apps/bawk2/vm/arrays.blood
+@@ -366,6 +366,7 @@ priv fn vm_unwind_iters_to(mut vm: Vm, target_len: u64) {
+         let last: u64 = vm.iters.len() - 1
+         let it: ForInIter = vm.iters[last]
+         vm.iters.truncate(last)
++        if vm.orders.len() > last { vm.orders.truncate(last) }
+         vm_iter_end_one(mut vm, it)
+     }
+ }
+diff --git a/apps/bawk2/vm/mem.blood b/apps/bawk2/vm/mem.blood
+index 75d6673..7e3bf5f 100644
+--- a/apps/bawk2/vm/mem.blood
++++ b/apps/bawk2/vm/mem.blood
+@@ -383,6 +383,11 @@ priv fn vm_op_forin_beg(mut vm: Vm, ak: u8, a: u32, slot_base: u64) -> bool need
+             else if tag == 1u8 { vm.array_pool.arrays[id].iter_begin() }
+             else if tag == 2u8 { vm.argv_arr.iter_begin() }
+             else { vm.environ_arr.iter_begin() }
++        if std.sys.Env.var("BLOODSH_AWK_ORDER") is .Some(_) {
++            let order: Option<Vec<u64>> = if tag == 0u8 { vm.globals_arr[id].gnu_order() } else if tag == 1u8 { vm.array_pool.arrays[id].gnu_order() } else { .None }
++            let .Some(o) = order else { fail RuntimeError { msg: "order of this array is not known" } }
++            vm.orders.push(o)
++        }
+         vm.iters.push(ForInIter { arr: root, cursor: 0, limit, clear_epoch })
+         true
+     } catch { e => vm_set_err(mut vm, move e) }
+@@ -394,7 +399,12 @@ priv fn vm_op_forin_next(mut vm: Vm, d_abs: u64, a_abs: u64) -> bool {
+         let it: ForInIter = vm.iters[top]
+         let (tag, id) = vm_root_to_storage(vm, it.arr)?
+         let cur: u64 = it.cursor
+-        let next_idx: Option<u64> = if tag == 0u8 { vm.globals_arr[id].iter_next_idx(mut cur, it.limit, it.clear_epoch) }
++        let next_idx: Option<u64> = if top < vm.orders.len() {
++            let changed: bool = if tag == 0u8 { vm.globals_arr[id].gone } else { vm.array_pool.arrays[id].gone }
++            if changed { fail RuntimeError { msg: "order of this array is not known" } }
++            cur += 1
++            if cur > vm.orders[top].len() { .None } else { .Some(vm.orders[top][cur - 1]) }
++        } else if tag == 0u8 { vm.globals_arr[id].iter_next_idx(mut cur, it.limit, it.clear_epoch) }
+             else if tag == 1u8 { vm.array_pool.arrays[id].iter_next_idx(mut cur, it.limit, it.clear_epoch) }
+             else if tag == 2u8 { vm.argv_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }
+             else { vm.environ_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }

@@ -90,7 +90,9 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     if !(std.sys.Fs.exists(rg) catch { _ => false }) { rg = "" }
     let awk = "$tools\\awk.exe"
     if !(std.sys.Fs.exists(awk) catch { _ => false }) { awk = "" }
-    if rg.len() > 0 {
+    let mode = std.sys.Env.var("BLOODSH_QUICK") ?? ""
+    // `off` is what the tests compare with: nothing of ours in it.
+    if rg.len() > 0 && mode != "off" {
         env.push("BLOODSH_RG=$rg")
         env.push("BASH_FUNC_grep%%=$GREP")
     }
@@ -99,7 +101,7 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
     clean(tmp)
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode: std.sys.Env.var("BLOODSH_QUICK") ?? "" })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode })
 }
 
 /// The folder a Windows path is in.

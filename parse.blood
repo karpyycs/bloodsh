@@ -7,6 +7,8 @@ pub enum Bit {
     Var { name: str, live: bool },
     Size { name: str },
     Run { list: Vec<Chain>, live: bool },
+    /// `${name%text}` and its relatives; `to` is the new text of `${name/text/to}`.
+    Cut { name: str, op: str, text: str, to: str, live: bool },
     Sum { expr: str },
 }
 
@@ -25,7 +27,11 @@ pub enum Act {
     While { cond: Vec<Chain>, body: Vec<Chain>, flip: bool },
     /// One more body than tests means an `else`.
     If { tests: Vec<Body>, bodies: Vec<Body> },
+    /// `[[ a == b && -f c ]]`
+    Test { conds: Vec<Cond> },
 }
+
+pub struct Cond { link: Link, words: Vec<Word> }
 
 /// One program of a pipeline, or a loop or `if` in its place.
 pub struct Step {
@@ -42,7 +48,8 @@ pub struct Step {
 
 pub enum Link { First, And, Or }
 
-pub struct Pipe { link: Link, steps: Vec<Step> }
+/// `flip` is a `!` in front.
+pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool }
 
 /// Pipelines joined by `&&` and `||`.
 pub struct Chain { pipes: Vec<Pipe> }
@@ -128,6 +135,9 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
         let link: Link = .First
         loop {
             let steps: Vec<Step> = []
+            blanks(b, mut p)
+            let flip = word_here(b, p.i, "!")
+            if flip { p.i += 1; blanks(b, mut p); if word_here(b, p.i, "!") { fail Skip {} } }
             loop {
                 steps.push(step_of(b, mut p, depth)?)
                 blanks(b, mut p)
@@ -135,7 +145,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
                 p.i += 1
                 lines(b, mut p)
             }
-            pipes.push(Pipe { link, steps })
+            pipes.push(Pipe { link, steps, flip })
             let c = byte(b, p.i)
             if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
             link = if c == '&' { .And } else { .Or }
@@ -198,6 +208,9 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             break
         }
         s.act = .If { tests, bodies }
+    } else if word_here(b, p.i, "[[") {
+        p.i += 2
+        s.act = .Test { conds: conds_of(b, mut p, depth)? }
     } else if word_here(b, p.i, "for") {
         p.i += 3
         blanks(b, mut p)
@@ -252,6 +265,32 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         for x in s.sets { if x.name == "IFS" { fail Skip {} } }
     }
     s
+}
+
+/// What stands between `[[` and `]]`. `&&` and `||` together have their own order: that is Bash's.
+priv fn conds_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Cond> fails { Skip } {
+    let conds: Vec<Cond> = []
+    let link: Link = .First
+    let joined = 0u8
+    loop {
+        let words: Vec<Word> = []
+        loop {
+            blanks(b, mut p)
+            let c = byte(b, p.i)
+            if word_here(b, p.i, "]]") || c == '&' || c == '|' { break }
+            if ends_word(b, p.i) { fail Skip {} }
+            words.push(word_of(b, mut p, depth)?)
+        }
+        if words.len() == 0 || words.len() > 4 { fail Skip {} }
+        conds.push(Cond { link, words })
+        let c = byte(b, p.i)
+        if c == ']' { p.i += 2; return conds }
+        if byte(b, p.i + 1) != c || (joined != 0u8 && joined != c) { fail Skip {} }
+        joined = c
+        link = if c == '&' { .And } else { .Or }
+        p.i += 2
+        lines(b, mut p)
+    }
 }
 
 /// `2>/dev/null`, `>/dev/null`, `2>&1`, `< file`, `<<END` and `<<< text`. Never a real file to write.
@@ -337,7 +376,7 @@ pub fn name_at(b: [u8], i: u64) -> str {
 }
 
 /// Names that mean nothing special to Bash or the programs it starts.
-priv fn may_set(name: str) -> bool {
+pub fn may_set(name: str) -> bool {
     if name.len() == 0 { return false }
     for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PS4", "PAGER", "EDITOR", "_"] { if name == w { return false } }
     for w in ["BASH", "LC_", "OPT", "HIST", "COMP", "EPOCH", "GREP", "GIT", "AWK", "RIPGREP", "MSYS2", "BLOODSH", "LS_"] { if name.starts_with(w) { return false } }
@@ -428,7 +467,12 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         let size = byte(b, p.i + 2) == '#'
         let name = name_at(b, p.i + if size { 3 } else { 2 })
         p.i += name.len() + if size { 3 } else { 2 }
-        if name.len() == 0 || byte(b, p.i) != '}' { fail Skip {} }
+        if name.len() == 0 { fail Skip {} }
+        if byte(b, p.i) != '}' {
+            if size { fail Skip {} }
+            w.bits.push(cut_of(b, mut p, name, live)?)
+            return
+        }
         p.i += 1
         w.bits.push(if size { .Size { name } } else { .Var { name, live } })
     } else if c == '(' && byte(b, p.i + 2) == '(' {
@@ -470,6 +514,30 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
     } else { fail Skip {} }
 }
 
+/// The rest of `${name...}` from its operator on. Plain text only, with `*` and `?` in a pattern.
+priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip } {
+    let op = ""
+    for o in [":-", ":+", "%%", "##", "//", "%", "#", "/"] {
+        let t = std.bytes.of_str(o)
+        if op.len() == 0 && p.i + 2 < b.len() && std.bytes.eq(b[p.i..p.i + t.len()], t) { op = o.clone() }
+    }
+    if op.len() == 0 { fail Skip {} }
+    p.i += op.len()
+    let end = std.bytes.find_byte(b, p.i, b.len(), '}')
+    if end >= b.len() { fail Skip {} }
+    for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '(' | '\n' | '\r' => fail Skip {}, _ => {} } }
+    let text = std.bytes.to_str(b[p.i..end]) catch { _ => fail Skip {} }
+    let to = ""
+    if op.starts_with("/") {
+        let cut = std.bytes.find_byte(std.bytes.of_str(text), 0, text.len(), '/')
+        if cut < text.len() { to = text[cut + 1..].clone() }
+        text = text[..cut].clone()
+        if text.len() == 0 || text.starts_with("#") || text.starts_with("%") || has_star(std.bytes.of_str(text)) || to.contains("&") { fail Skip {} }
+    }
+    p.i = end + 1
+    .Cut { name: name.clone(), op, text, to, live }
+}
+
 // Sums: whole numbers, names, + - * / %, comparisons and brackets.
 
 pub fn names_in(expr: str) -> Vec<str> {
@@ -487,7 +555,7 @@ pub fn sum(expr: str, st: State) -> i64 fails { Skip } {
     let b = std.bytes.of_str(expr)
     let p = Pos { i: 0 }
     let v = level(b, mut p, 0, st)?
-    blanks(b, mut p)
+    while byte(b, p.i) == ' ' { p.i += 1 }
     if p.i < b.len() { fail Skip {} }
     v
 }

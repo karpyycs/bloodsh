@@ -27,10 +27,10 @@ Every call costs a model turn, which takes far longer than the command. Before c
 
 `rg` and `grep -r` are both fast (they use Blood's grep). `rg` skips ignored and hidden files, `grep -r` does not.
 
-Starting a program is slow on Windows. Never start one per file:
+Everyday read-only commands (`grep`, `find`, `sed`, `awk`, `sort`, `wc`, `git log`, and loops over them) answer in milliseconds. Any other program is slow to start on Windows, so do not start one per file:
 
-- Slow: `find . -name '*.ts' | while read f; do wc -l "$f"; done`, or `-exec wc -l {} \;`
-- Fast: `find . -name '*.ts' -exec wc -l {} +`
+- Slow: `for f in src/*.ts; do node check.js "$f"; done`
+- Fast: `node check.js src/*.ts`
 
 ## Long jobs and servers
 
