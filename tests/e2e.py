@@ -56,6 +56,21 @@ def basics():
         r = real.req('tools/call', {'name': 'run_batch', 'arguments': {'cmds': cmds, 'cwd': os.getcwd()}})
         size = len(json.dumps(r, separators=(',', ':'), ensure_ascii=False).encode())
         check(f'{len(cmds)} long outputs fit one reply', size < 9200, size)
+        check(f'{len(cmds)} long outputs use the room', len(cmds) == 1 or size > 7000, size)
+    roomy = Mcp([EXE], client='opencode', env={'BLOODSH_PLAIN': ''})
+    r = roomy.call('run_batch', cmds=[f'sed -n 1,{n}p main.blood' for n in range(100, 200, 10)], cwd=os.getcwd())
+    check('opencode gets a longer reply', 12000 < len(r) < 16000, len(r))
+    got, cmd = '', 'cat quick.blood'
+    for _ in range(40):
+        r = real.call('run', cmd=cmd, cwd=os.getcwd())
+        more = re.search(r'\[cut after line (\d+) of \d+, next: (.*)\]\n$', r)
+        got += r[:more.start()] if more else r
+        n = got.count('\n')
+        cmd = more[2] if more else f"sed -n '{n + 1},{n + 200}p' quick.blood"
+        if r == '[no output]':
+            break
+    whole = open('quick.blood', encoding='utf-8', newline='').read()
+    check('a long file can be read on from each cut', got == whole + '[no output]', len(got))
     r = real.call('run', cmd='mkdir -p a/long/one; touch a/long/one/x a/long/one/y a/long/one/z; find a -type f | sort; find a -type f | sort | tail -1', cwd=tempfile.mkdtemp())
     check('a list names its folder once', r == 'a/long/one/:\n x\n y\n z\n z\n', r)
     r = m.call('run', cmd='if then')

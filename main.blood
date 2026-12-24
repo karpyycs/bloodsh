@@ -1,10 +1,12 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.4.0"
+const VERSION: str = "0.4.1"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 8_400
 const REPLY_MOST: u64 = 8_900
+/// Apps that take a reply of 16 KB as it is.
+const ROOMY: [str; 4] = ["opencode", "claude", "codex", "cursor"]
 /// Tool calls that can run at once.
 const WORKERS: u64 = 16
 
@@ -95,6 +97,7 @@ priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
 priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let begun = std.sys.Clock.now()
     let note = Note {}
+    note.client = out.with { mut app => app.clone() }
     let reply = handle(sh, line, seq, mut note)
     note.ms = (std.sys.Clock.now() - begun) / MS
     if reply.len() == 0 { return }
@@ -145,9 +148,10 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
     let cwd = a.str_or("cwd", "")?
     note.project = project(cwd)
     let limit = std.num.clamp(a.u64_or("timeout_ms", DEFAULT_TIMEOUT_MS)?, 1, 3_600_000)
+    let most = reply_most(note.client)
     if name == "run" {
         let job = Job { cmd: a.field("cmd")?.as_str()?, cwd, timeout_ms: limit, keep: a.bool_or("keep", false)?, id: "$seq" }
-        let d = fit(sh, [job.clone()], [run_job(sh, job, DEFAULT_BUDGET)])[0].clone()
+        let d = fit(sh, [job.clone()], [run_job(sh, job, job_budget(job.cmd, most))], most)[0].clone()
         if !sh.plain { d.text = compact(job.cmd, d.text) }
         let shown = show_one(d, limit)
         note.add(d)
@@ -161,9 +165,8 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
         jobs.push(Job { cmd: c.as_str()?, cwd: cwd.clone(), timeout_ms: limit, keep: false, id: "$seq-${jobs.len()}" })
     }
     if jobs.len() == 0 { return text(id, "no commands", true) }
-    let share = std.num.max(DEFAULT_BUDGET / jobs.len(), 1_500)
-    let results = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(sh, j, share) }
-    let results = fit(sh, jobs, results)
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(sh, j, job_budget(j.cmd, most)) }
+    let results = fit(sh, jobs, results, most)
     let s = ""
     for i in 0..jobs.len() {
         s.push("== ${i + 1}: ${first_line(jobs[i].cmd)}\n")
@@ -188,19 +191,55 @@ pub fn show_one(d: Done, limit: u64) -> str {
     if s.len() == 0 { "[no output]" } else { s }
 }
 
-/// Antigravity puts a reply over about 9 KB in a file, and reading that is another turn. This cuts the
-/// longest outputs until all of them fit, counted the way they are sent.
-priv fn fit(sh: Shell, jobs: Vec<Job>, results: Vec<Done>) -> Vec<Done> needs { std.sys.Fs } {
+/// The longest reply for an app. Antigravity puts one over about 9 KB in a file, and reading that is
+/// another turn; an app not known here may do the same.
+pub fn reply_most(client: str) -> u64 {
+    let c = std.text.ascii_lower_str(client)
+    for r in ROOMY { if c.contains(r) { return 16_000 } }
+    REPLY_MOST
+}
+
+/// Cuts the longest outputs until all of them fit in `room`, counted the way they are sent.
+priv fn fit(sh: Shell, jobs: Vec<Job>, results: Vec<Done>, room: u64) -> Vec<Done> needs { std.sys.Fs } {
     let sizes: Vec<u64> = []
-    for d in results { sizes.push(quote(d.text).len() + 50) }
-    let most = fair_share(sizes, REPLY_MOST)
+    for d in results { sizes.push(sent_size(d)) }
+    let most = fair_share(sizes, room)
     let all: Vec<Done> = []
+    let sum: u64 = 0
+    let left: u64 = 0
     for i in 0..results.len() {
-        let d = results[i]
-        // Less what the note about the cut takes.
-        all.push(if sizes[i] > most { cut_again(sh, jobs[i], d, std.num.max(most, 400) * d.text.len() / sizes[i] - 150 * d.text.len() / sizes[i]) } else { d.clone() })
+        let d = if sizes[i] > most { cut_to(sh, jobs[i], results[i], most) } else { results[i].clone() }
+        if sizes[i] > most { left += 1 }
+        sum += sent_size(d)
+        all.push(d)
+    }
+    // Cuts are made on whole lines and with some to spare: hand out what that left, one by one.
+    for i in 0..results.len() {
+        if sizes[i] <= most { continue }
+        let had = sent_size(all[i])
+        if sum < room {
+            let more = cut_to(sh, jobs[i], results[i], std.num.max(most, had) + (room - sum) / left)
+            let now = sent_size(more)
+            if now > had && sum - had + now <= room { sum = sum - had + now; all[i] = more }
+        }
+        left -= 1
     }
     all
+}
+
+priv fn sent_size(d: Done) -> u64 { quote(d.text).len() + 50 }
+
+/// One output cut to be sent in `most` bytes, less what the note about the cut takes.
+priv fn cut_to(sh: Shell, job: Job, d: Done, most: u64) -> Done needs { std.sys.Fs } {
+    let size = sent_size(d)
+    if size <= most { return d.clone() }
+    cut_again(sh, job, d, (std.num.max(most, 400) - 150) * d.text.len() / size)
+}
+
+/// What one command may print before it is cut. A roomy app gets more only of what it asked for by
+/// line numbers; a whole batch may still fill its reply.
+priv fn job_budget(cmd: str, most: u64) -> u64 {
+    if !(slice_of(cmd) is .None) && !cmd.contains("cat ") { most * DEFAULT_BUDGET / REPLY_MOST } else { DEFAULT_BUDGET }
 }
 
 /// The size over which outputs are cut so that all of them fit in `budget`: small ones stay whole.

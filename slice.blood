@@ -1,0 +1,66 @@
+/// `cat f`, `head -60 f` and `sed -n '60,239p' f`: the agent reads a file from some line on. When
+/// that is too long, it gets the start and the command for the next part, not a start and an end.
+namespace bloodsh
+
+pub struct Slice {
+    /// The number of the first line it prints.
+    pub from: u64
+    /// `cd folder && `, or nothing.
+    pub before: str
+    pub file: str
+}
+
+/// None for anything but one plain read of one file.
+pub fn slice_of(cmd: str) -> Option<Slice> {
+    let c = cmd.trim().clone()
+    let before = ""
+    if c.starts_with("cd ") {
+        let at = c.find(" && ") catch { _ => return .None }
+        before = c[..at + 4].clone()
+        c = c[at + 4..].trim().clone()
+    }
+    if c.ends_with(" 2>/dev/null") { c = c[..c.len() - 12].trim().clone() }
+    let w: Vec<str> = []
+    for x in c.split(" ") { if x.len() > 0 { w.push(x.clone()) } }
+    if w.len() < 2 { return .None }
+    let file = w[w.len() - 1].clone()
+    if file.starts_with("-") || !one_file(file) { return .None }
+    let from: u64 = 1
+    if w[0] == "cat" {
+        if w.len() > 3 || (w.len() == 3 && w[1] != "-n") { return .None }
+        // The end of a log says how it went.
+        for e in [".log", ".out", ".txt"] { if file.replace("\"", "").replace("'", "").ends_with(e) { return .None } }
+    } else if w[0] == "head" {
+        let n = if w.len() == 3 { w[1].clone() } else if w.len() == 4 && w[1] == "-n" { "-${w[2]}" } else { return .None }
+        if n.starts_with("-n") { n = "-${n[2..]}" }
+        if !n.starts_with("-") || number(n[1..].clone()) is .None { return .None }
+    } else if w[0] == "sed" {
+        if w.len() != 4 || w[1] != "-n" { return .None }
+        let s = w[2].replace("'", "").replace("\"", "")
+        let comma = s.find(",") catch { _ => return .None }
+        if !s.ends_with("p") { return .None }
+        let to = s[comma + 1..s.len() - 1].clone()
+        if to != "$$" && number(to) is .None { return .None }
+        let .Some(n) = number(s[..comma].clone()) else { return .None }
+        from = n
+    } else { return .None }
+    if from == 0 { return .None }
+    .Some(Slice { from, before, file })
+}
+
+priv fn one_file(s: str) -> bool {
+    for c in std.bytes.of_str(s) { for x in std.bytes.of_str("|;&<>$$*?`(){}[]\\\n") { if c == x { return false } } }
+    true
+}
+
+/// As many whole lines from the start of `b` as fit in `keep`, and where to go on. None when not even
+/// one does.
+pub fn cut_slice(b: [u8], keep: u64, s: Slice) -> Option<str> {
+    let a = std.num.min(keep, b.len())
+    while a > 0 && b[a - 1] != '\n' { a -= 1 }
+    if a == 0 || a == b.len() { return .None }
+    let last = s.from + std.bytes.count_byte(b, '\n') - (if b[b.len() - 1] == '\n' { 1 } else { 0 })
+    let next = s.from + std.bytes.count_byte(b[0..a], '\n')
+    let text = std.sys.decode_utf8_lossy(b[0..a].to_vec())
+    .Some("$text[cut after line ${next - 1} of $last, next: ${s.before}sed -n '$next,${std.num.min(next + 199, last)}p' ${s.file}]\n")
+}

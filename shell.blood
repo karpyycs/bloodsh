@@ -253,7 +253,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
     done.text = if problem.len() > 0 { problem } else {
-        read_log(log, budget, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
+        read_log(log, job.cmd, budget, 0, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
     }
     done.text = tidy(done.text)
     done.cut = !whole && problem.len() == 0
@@ -270,7 +270,7 @@ pub fn cut_again(sh: Shell, job: Job, d: Done, budget: u64) -> Done needs { std.
     let size: u64 = 0
     try {
         if !d.cut { std.sys.Fs.write(log, std.bytes.of_str(d.text))? }
-        now.text = tidy(read_log(log, budget, mut whole, mut size)?)
+        now.text = tidy(read_log(log, windows_paths(job.cmd), budget, budget * 8 / 10, mut whole, mut size)?)
         now.cut = true
     } catch { _ => return d.clone() }
     now
@@ -284,7 +284,7 @@ priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64, mut 
     whole = false
     try {
         std.sys.Fs.write(log, std.bytes.Bytes.into_vec(data.clone()))?
-        let text = read_log(log, budget, mut whole, mut size)?
+        let text = read_log(log, job.cmd, budget, 0, mut whole, mut size)?
         if whole { std.sys.Fs.remove(log)? }
         .Some(text)
     } catch { _ => .None }
@@ -322,8 +322,9 @@ priv fn run_kept(c: std.sys.Command, ms: u64, mut running: bool) -> std.sys.Exit
 }
 
 /// The file at `path` if it fits in `budget` bytes, else its start and end with a note between.
-/// Cutting costs the reader another look, so what is cut at all is cut well below the budget.
-priv fn read_log(path: str, budget: u64, mut whole: bool, mut size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Cutting costs the reader another look, so what is cut at all is cut well below the budget, or to
+/// `share` if that is not 0. A file being read is filled up to the budget instead.
+priv fn read_log(path: str, cmd: str, budget: u64, share: u64, mut whole: bool, mut size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close(move fd) catch { _ => {} }
     size = std.sys.Fs.size(fd)?
@@ -333,7 +334,7 @@ priv fn read_log(path: str, budget: u64, mut whole: bool, mut size: u64) -> str 
         whole = true
         return std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move b))
     }
-    let keep = std.num.max(budget * 6 / 10, std.num.min(budget * 8 / 10, 1_200))
+    let keep = if share > 0 { share } else { std.num.max(budget * 6 / 10, std.num.min(budget * 8 / 10, 1_200)) }
     let head = keep / 3
     let tail = keep - head
     if size <= 16_777_216 {
@@ -342,6 +343,12 @@ priv fn read_log(path: str, budget: u64, mut whole: bool, mut size: u64) -> str 
             // Without its repeats it may fit.
             let t = tidy(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(b.clone())))
             if t.len() <= budget { whole = true; return t }
+        }
+        // With repeats counted instead of written out, the lines have other numbers.
+        if slice_of(cmd) is .Some(s) {
+            if std.bytes.find(b.view_of(), 0, b.len(), std.bytes.of_str(" more times]")) >= b.len() {
+                if cut_slice(b.view_of(), budget, s) is .Some(t) { return t }
+            }
         }
         if cut_lines(b.view_of(), head, tail, path) is .Some(t) { return t }
         b.clear()
@@ -403,6 +410,8 @@ priv fn errors_in(b: [u8], lo: u64, hi: u64) -> Vec<u64> {
             n += 1
             if n > 20 { return [] }
             while p > lo && b[p - 1] != '\n' { p -= 1 }
+            let end = std.bytes.find_byte(b, p, hi, '\n')
+            if code_like(b, p, end) { i = end + 1; if i >= hi { break }; continue }
             i = std.bytes.find_byte(b, p, hi, '\n') + 1
             // A lone name such as `src/error.c` is part of a list.
             if std.bytes.find_byte(b, p, i - 1, ' ') < i - 1 { found.push(p) }
@@ -415,6 +424,18 @@ priv fn errors_in(b: [u8], lo: u64, hi: u64) -> Vec<u64> {
     if once.len() > 20 { return [] }
     while once.len() > 6 { let _ = once.pop() catch { _ => 0 } }
     once
+}
+
+/// A line of source code or a comment, which may well name an error.
+priv fn code_like(b: [u8], lo: u64, hi: u64) -> bool {
+    let from = lo
+    let to = hi
+    while from < to && (b[from] == ' ' || b[from] == '\t') { from += 1 }
+    while to > from && (b[to - 1] == '\r' || b[to - 1] == ' ') { to -= 1 }
+    if from == to { return false }
+    let z = b[to - 1]
+    if z == '{' || z == ';' || (z == '}' && b[from] != '{') { return true }
+    to - from > 1 && b[from] == '/' && (b[from + 1] == '/' || b[from + 1] == '*')
 }
 
 /// Joins the kept start and end of a long output on whole lines.

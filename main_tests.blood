@@ -82,3 +82,25 @@ test "shorter lists say the same" {
     assert compact("ls -l a", "-rw-r--r-- 1 Me 197121 347058 Dec 24  2024 a.log\n") == "-rw-r--r-- 1 Me 197121 347058 Dec 24  2024 a.log\n"
     assert short_row("-r--r--r-- 1 Me 197121 347058 Dec 24  2024 a.log") is .None
 }
+
+test "a cut file says where to go on" {
+    let s = slice_of("sed -n '60,239p' a.c") ?? Slice { from: 0, before: "", file: "" }
+    assert s.from == 60 && s.file == "a.c"
+    assert cut_slice(std.bytes.of_str("one\ntwo\nsix\nten\n"), 9, s) == .Some("one\ntwo\n[cut after line 61 of 63, next: sed -n '62,63p' a.c]\n")
+    let t = slice_of("cd src && head -n 40 b.c 2>/dev/null") ?? Slice { from: 0, before: "", file: "" }
+    assert cut_slice(std.bytes.of_str("one\ntwo\nsix"), 5, t) == .Some("one\n[cut after line 1 of 3, next: cd src && sed -n '2,3p' b.c]\n")
+    for c in ["cat a.c", "cat -n a.c", "head -5 a.c", "head -n5 a.c", "sed -n 5,9p a.c", "sed -n '5,$$p' a.c"] { assert !(slice_of(c) is .None) }
+    for c in ["cat a.c b.c", "cat a.log", "cat *.c", "cat a.c | wc", "head a.c; ls", "sed 5,9p a.c", "sed -n 5p a.c", "sed -n /x/,9p a.c", "tail -5 a.c", "ls -la x"] { assert slice_of(c) is .None }
+}
+
+test "code that names an error is not one" {
+    let b = std.bytes.of_str("a\n  IoError { x } => {\n// on error\nx = Error();\nTypeError: bad\nz\n")
+    assert cut_lines(b, 2, 3, "f") == .Some("a\n[... lines 2-5 of 6 cut, full output: f ...]\n[errors in the cut lines:]\n5: TypeError: bad\n[line 6 on:]\nz\n")
+}
+
+test "room per app" {
+    assert reply_most("opencode") == 16_000
+    assert reply_most("Claude Code") == 16_000
+    assert reply_most("antigravity-client") == 8_900
+    assert reply_most("") == 8_900
+}
