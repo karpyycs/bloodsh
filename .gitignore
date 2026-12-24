@@ -3,3 +3,4 @@
 *.pdb
 dist/
 __pycache__/
+stats.txt*

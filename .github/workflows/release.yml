@@ -65,7 +65,7 @@ jobs:
           path: |
             tools/rg.exe
             tools/awk.exe
-          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'tools/awk.profdata') }}
+          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'tools/awk.profdata', 'crt.sh') }}
       - name: Install Blood and LLVM
         run: |
           mkdir -p /c/dl /c/llvm && cd /c/dl

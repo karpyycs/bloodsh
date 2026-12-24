@@ -63,7 +63,7 @@ fn waiting(s: State) -> u64 {
     n
 }
 
-fn act(mut s: State, msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Process } {
     s.bad = false
     match msg {
         .Add(i) => add(mut s, i)
@@ -85,15 +85,13 @@ fn act(mut s: State, msg: Msg) needs { std.sys.Env, std.sys.Fs, std.sys.Process 
     s.git = has_git()
 }
 
-fn add(mut s: State, i: u64) needs { std.sys.Env, std.sys.Fs } {
+fn add(mut s: State, i: u64) needs { Win, std.sys.Env, std.sys.Fs } {
     let app = s.rows[i].app.clone()
     s.note = { install(app, s.pack)?; "Added to ${app.name}. Restart it to use bloodsh." } catch { e => { s.bad = true; e.why } }
 }
 
-extern service Icons { fn read(path: [u8], mut out: [u8]) -> i32 = "setup_app_icon"; }
-
 /// The app's own picture, from its program.
-fn picture(app: App, mut sh: ui.Window) -> ui.ImageId needs { Icons, ui.WindowHost, std.sys.Env, std.sys.Fs } {
+fn picture(app: App, mut sh: ui.Window) -> ui.ImageId needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs } {
     if app.program == "" { return ui.ImageId.none() }
     let p = app.program
     let spots: Vec<str> = [full("%LOCALAPPDATA%\\Programs\\$p\\$p.exe")]
@@ -102,19 +100,19 @@ fn picture(app: App, mut sh: ui.Window) -> ui.ImageId needs { Icons, ui.WindowHo
     for s in spots {
         if !exists(s) { continue }
         let path = std.bytes.of_str(s)
-        if Icons.read(path, mut std.buf.slice_mut<u8>(mut px, 0, 64 * 64 * 4)) == 1 { return sh.upload_image(px.view_of(), 64, 64) }
+        if Win.icon(path, mut std.buf.slice_mut<u8>(mut px, 0, 64 * 64 * 4)) == 1 { return sh.upload_image(px.view_of(), 64, 64) }
     }
     ui.ImageId.none()
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
     let pack = open_pack() catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
-    if std.sys.Env.arg(0) is .Some(what) { return quiet(what, pack) }
-    provide { ui.WindowHost, Icons } { window(pack) }
+    if std.sys.Env.arg(0) is .Some(what) { provide { Win } { return quiet(what, pack) } }
+    provide { ui.WindowHost, Win } { window(pack) }
 }
 
 /// `--install [app]` and `--uninstall [app]`: the same without a window. No app means all that are here.
-fn quiet(what: str, pack: Pack) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let only = std.sys.Env.arg(1) ?? ""
     let code: u8 = if what == "--install" || what == "--uninstall" || what == "--list" { 0 } else { 2 }
     if code != 0 { std.sys.Stdio.eprintln("Use --install, --uninstall or --list, and the name of an app if you want just one.") }
@@ -129,7 +127,7 @@ fn quiet(what: str, pack: Pack) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
     code
 }
 
-fn window(pack: Pack) -> u8 needs { Icons, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
+fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let here: Vec<(App, Status)> = []
     for a in apps() {
         let now = status(a, pack)

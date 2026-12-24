@@ -8,10 +8,10 @@ Package {
         Dep { name: "ui.tokens", source: .Blood }
     ]
     ffi: .Some { value: Ffi {
-        symbols: ["setup_app_icon"]
+        symbols: ["setup_app_icon", "setup_path"]
         windows: Link {
-            c_sources: ["icon.c"]
-            libs: ["user32", "gdi32"]
+            c_sources: ["win.c"]
+            libs: ["user32", "gdi32", "advapi32"]
         }
     } }
 }

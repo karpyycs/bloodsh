@@ -111,12 +111,13 @@ pub fn status(a: App, p: Pack) -> Status needs { std.sys.Env, std.sys.Fs } {
     .Missing
 }
 
-pub fn install(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+pub fn install(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     // First what can go wrong without having changed anything.
     let edits: Vec<(str, str)> = []
     for f in a.files() { edits.push((f.clone(), edit(a, f, true)?)) }
     if edits.len() == 0 { fail Oops { why: "Open ${a.name} once, then try again." } }
     put_files(p)?
+    on_path(true)
     for e in edits { save(e.0, e.1)? }
     let dir = a.folder()
     let rule = text_of(p.get("agent/rule.md"))
@@ -130,7 +131,7 @@ pub fn install(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops }
     }
 }
 
-pub fn remove(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+pub fn remove(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     let dir = a.folder()
     for f in a.files() { if exists(f) { save(f, edit(a, f, false)?)? } }
     if a.rule() is .Some(path) && exists(path) { save(path, if a.own_rule { "" } else { line_end(without_block(read_text(path)?, MARK_BEGIN, MARK_END)) })? }
@@ -138,6 +139,20 @@ pub fn remove(a: App, p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } 
     for other in apps() { let s = status(other, p); if s is .Installed || s is .Old { return } }
     // Nothing uses it any more. An open app can still hold a file; the next install cleans up.
     clear(target())
+    on_path(false)
+}
+
+/// The C side, `win.c`.
+pub extern service Win {
+    fn icon(path: [u8], mut out: [u8]) -> i32 = "setup_app_icon"
+    fn path(dir: [u8], key: [u8], add: i32) -> i32 = "setup_path"
+}
+
+/// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.
+fn on_path(add: bool) needs { Win, std.sys.Env } {
+    let dir = std.bytes.of_str(target())
+    let key = std.bytes.of_str(std.sys.Env.var("BLOODSH_SETUP_KEY") ?? "Environment")
+    let _ = Win.path(dir, key, if add { 1 } else { 0 })
 }
 
 fn App.skill(a: App) -> bool { a.name == "opencode" || a.name == "Antigravity" }

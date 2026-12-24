@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds dist/bloodsh-setup.exe and dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood v0.0.21, for rg and awk.
 set -e
+. ./crt.sh
 sh build.sh
 mkdir -p tools
 # Our awk loops over arrays in GNU awk's order when asked to: tools/awk.patch.
@@ -13,8 +14,12 @@ for t in rg:bgrep awk:bawk2; do
   [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build ${t#*:}.main $pgo -o "$out")
 done
 rm -f bloodsh-setup.exe
-(cd setup && blood build setup.main -o ../bloodsh-setup.exe)
+# A new PC has none of the window library yet.
+(cd setup && blood pkg fetch && blood build setup.main -o ../bloodsh-setup.exe)
 v=$(./bloodsh.exe --version | cut -d' ' -f2)
+for f in bloodsh.exe bloodsh-setup.exe tools/rg.exe tools/awk.exe; do
+  if grep -qai vcruntime140 $f; then echo "$f needs a DLL that a new Windows does not have"; exit 1; fi
+done
 files="bloodsh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
 python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done)
 blood test

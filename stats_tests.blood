@@ -1,0 +1,32 @@
+namespace bloodsh
+
+priv fn sample(at: u64, app: str, jobs: u64, raw: u64, sent: u64) -> str {
+    Note { at, client: app.clone(), project: "shop", jobs, quick: jobs - 1, failed: 1, raw, sent, ms: at }.line()
+}
+
+test "a line reads back as it was written" {
+    let n = Note { at: 5, client: "a\tb", project: "", jobs: 2, quick: 1, failed: 1, stopped: 0, cut: 1, raw: 900, sent: 30, ms: 7 }
+    let .Some(r) = read_note(n.line()) else { assert false; return }
+    assert r.client == "a b"
+    assert r.project == "?"
+    assert r.line() == n.line()
+    assert read_note("half a li") is .None
+}
+
+test "a project is the last folder" {
+    assert project("C:\\code\\shop\\") == "shop"
+    assert project("/c/code/shop") == "shop"
+    assert project("") == ""
+}
+
+test "stats add up" {
+    let text = "${sample(10, "claude-code", 5, 4_000_000, 1_000_000)}broken\n${sample(20, "antigravity", 1, 100, 300)}"
+    let s = show_stats(text, 0, "all")
+    assert s.contains("4.0 MB -> 1.0 MB (4.0x smaller; 3.0 MB saved, ~750000 tokens)")
+    assert s.contains("6 commands in 2 calls (4 turns avoided, 1 batches, 5.0 commands each)")
+    assert s.contains("67% built-in (4 built-in / 2 Bash), 20 ms median / 20 ms p95")
+    // 750,000 x 3.23 / 1M = 2.42; 4 x 217,000 x 0.162 / 1M = 0.14
+    assert s.contains("about $$2.56 ($$2.42 output not read + $$0.14 steps joined)")
+    assert show_stats(text, 15, "24h").contains("1 commands in 1 calls")
+    assert show_stats("", 0, "all").contains("Nothing yet")
+}

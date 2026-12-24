@@ -54,6 +54,25 @@ def basics():
     check('syntax error', 'syntax error' in r and '[exit 2]' in r, r)
 
 
+def stats():
+    path = os.path.join(tempfile.mkdtemp(), 'stats.txt')
+    env = {'BLOODSH_STATS': path}
+    show = lambda *a: subprocess.run([EXE, '--stats', *a], env={**os.environ, **env}, capture_output=True, text=True, encoding='utf-8').stdout
+    check('stats before any call', 'Nothing yet' in show(), show())
+    apps = [Mcp([EXE], client=c, env=env) for c in ('opencode', 'antigravity')]
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(lambda i: apps[i % 2].call('run', cmd='echo hi', cwd='C:\\Windows'), range(200)))
+    apps[0].call('run_batch', cmds=['seq 1 20000', 'false', 'awk "BEGIN{print 1}" | bash -c cat'], cwd='C:\\Windows')
+    time.sleep(.3)
+    lines = open(path).read().splitlines()
+    check('one whole line per call', len(lines) == 201 and all(len(x.split('\t')) == 11 for x in lines), lines[-2:])
+    check('no commands in it', not re.search('echo|seq|awk', open(path).read()))
+    out = show()
+    check('stats page', all(x in out for x in ('203 commands in 201 calls (2 turns avoided, 1 batches', '1 failed, 0 out of time, 1 long outputs cut', 'opencode', 'antigravity', 'Windows', 'smaller')), out)
+    check('stats for a day', '(24h)' in show('24h') and '203 commands' in show('24h'), show('24h'))
+    for a in apps: a.close()
+
+
 def hangs():
     r, t = timed('run', cmd='sleep 47 & echo hi')
     check('background program does not hold the call', r == 'hi\n' and t < 2, (r, t))
@@ -107,6 +126,7 @@ with ThreadPoolExecutor() as pool:
     for job in [pool.submit(basics), pool.submit(hangs)]:
         job.result()
 load()
+stats()
 
 m.start('tools/call', {'name': 'run', 'arguments': {'cmd': 'sleep 49'}})
 time.sleep(.5)

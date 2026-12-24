@@ -1,7 +1,7 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.3.5"
+const VERSION: str = "0.3.6"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 10_000
 /// Tool calls that can run at once.
@@ -17,12 +17,18 @@ pub fn main() -> u8 needs { std.sys.Host } {
             std.sys.Stdio.write_out("bloodsh $VERSION\n") catch { _ => {} }
             return 0
         }
+        if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+    } else if std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.write_out("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\n") catch { _ => {} }
+        return 0
     }
+    let stats = stats_path()
+    trim_stats(stats)
     let .Some(sh) = open_shell() else {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
     }
-    provide { std.tasks.PoolTasks } { serve(sh) }
+    provide { std.tasks.PoolTasks } { serve(sh, stats) }
     0
 }
 
@@ -34,12 +40,12 @@ priv struct Request {
 
 /// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
 /// in one agent never blocks another.
-priv fn serve(sh: Shell) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let out = Mutex.new(0u64)
+priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let out = Mutex.new("")
     let queue = std.sync.Channel.unbounded<Request>()
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..WORKERS { workers.push_linear(fork { work(sh, queue, out) }) }
+        for _ in 0..WORKERS { workers.push_linear(fork { work(sh, stats, queue, out) }) }
         read_requests(queue)
         // The client is gone: end now. Windows ends every running command with this process.
         std.sys.Process.exit(0)
@@ -50,8 +56,8 @@ priv fn serve(sh: Shell) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std
     let _ = Mutex.into_inner(move out)
 }
 
-priv fn work(sh: Shell, queue: std.sync.Channel<Request>, out: Mutex<u64>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    while (try queue.recv()).ok() is .Some(r) { answer(sh, r.line, r.seq, out) }
+priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    while (try queue.recv()).ok() is .Some(r) { answer(sh, stats, r.line, r.seq, out) }
 }
 
 priv fn read_requests(queue: std.sync.Channel<Request>) needs { std.sys.Stdio } {
@@ -84,19 +90,28 @@ priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
     .None
 }
 
-/// Handles one message and writes the reply, if it needs one.
-priv fn answer(sh: Shell, line: str, seq: u64, out: Mutex<u64>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let reply = handle(sh, line, seq)
+/// Handles one message and writes the reply, if it needs one. `out` holds the name of the app.
+priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let begun = std.sys.Clock.now()
+    let note = Note {}
+    let reply = handle(sh, line, seq, mut note)
+    note.ms = (std.sys.Clock.now() - begun) / MS
     if reply.len() == 0 { return }
     reply.push("\n")
-    out.with { mut n =>
-        n += 1
+    out.with { mut app =>
+        if note.client != "" { app = note.client.clone() }
         std.sys.Stdio.write_out(reply) catch { _ => {} }
+        note.client = app.clone()
+    }
+    // After the reply: nobody waits for this.
+    if stats != "" && note.jobs > 0 {
+        note.at = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        save_note(stats, note)
     }
 }
 
 /// The reply to one JSON-RPC message, or `""` for a notification.
-pub fn handle(sh: Shell, line: str, seq: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let id = "null"
     try {
         let msg = std.json.Cursor.new(line)
@@ -106,13 +121,16 @@ pub fn handle(sh: Shell, line: str, seq: u64) -> str needs { std.sys.Process, st
         match method {
             "initialize" => {
                 let v = "2025-06-18"
-                if msg.get_field("params")? is .Some(p) { v = p.str_or("protocolVersion", v)? }
+                if msg.get_field("params")? is .Some(p) {
+                    v = p.str_or("protocolVersion", v)?
+                    if p.get_field("clientInfo")? is .Some(c) { note.client = c.str_or("name", "")? }
+                }
                 let info = "\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bloodsh\",\"version\":"
                 ok(id, "{\"protocolVersion\":${quote(v)},$info\"$VERSION\"}}")
             },
             "ping" => ok(id, "{}"),
             "tools/list" => ok(id, "{\"tools\":$TOOLS}"),
-            "tools/call" => call(sh, id, msg.field("params")?, seq)?,
+            "tools/call" => call(sh, id, msg.field("params")?, seq, mut note)?,
             _ => error(id, "-32601", "unknown method: $method"),
         }
     } catch {
@@ -120,15 +138,19 @@ pub fn handle(sh: Shell, line: str, seq: u64) -> str needs { std.sys.Process, st
     }
 }
 
-priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.json.Bad } {
+priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { std.json.Bad } {
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?
+    note.project = project(cwd)
     let limit = std.num.clamp(a.u64_or("timeout_ms", DEFAULT_TIMEOUT_MS)?, 1, 3_600_000)
     if name == "run" {
         let job = Job { cmd: a.field("cmd")?.as_str()?, cwd, timeout_ms: limit, keep: a.bool_or("keep", false)?, id: "$seq" }
         let d = run_job(sh, job, DEFAULT_BUDGET)
-        return text(id, show_one(d, limit), false)
+        let shown = show_one(d, limit)
+        note.add(d)
+        note.sent = shown.len()
+        return text(id, shown, false)
     }
     if name != "run_batch" { return error(id, "-32602", "unknown tool: $name") }
     let jobs: Vec<Job> = []
@@ -143,8 +165,10 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64) -> str needs { st
     for i in 0..jobs.len() {
         s.push("== ${i + 1}: ${first_line(jobs[i].cmd)}\n")
         s.push(show_one(results[i], limit))
+        note.add(results[i])
         if !s.ends_with("\n") { s.push("\n") }
     }
+    note.sent = s.len()
     text(id, s, false)
 }
 

@@ -1,0 +1,102 @@
+// Reads the icon out of an app's exe, as 64x64 RGBA. Returns 1 if it has one.
+#include <stdint.h>
+#include <stdlib.h>
+#include <wchar.h>
+#include <windows.h>
+
+// A window, no console.
+#pragma comment(linker, "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup")
+
+int32_t setup_app_icon(const uint8_t *path, size_t path_len, uint8_t *out, size_t out_len) {
+    enum { SIDE = 64 };
+    wchar_t wide[1024];
+    if (path_len == 0 || out_len != SIDE * SIDE * 4) return 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)path_len, wide, 1023);
+    if (n <= 0) return 0;
+    wide[n] = 0;
+    HICON icon = NULL;
+    UINT got = PrivateExtractIconsW(wide, 0, SIDE, SIDE, &icon, NULL, 1, 0);
+    if (got == 0 || got == (UINT)-1 || !icon) return 0;
+    BITMAPINFO info = {.bmiHeader = {sizeof(BITMAPINFOHEADER), SIDE, -SIDE, 1, 32, BI_RGB}};
+    void *bits = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, NULL, 0);
+    int32_t ok = 0;
+    if (bmp) {
+        HGDIOBJ old = SelectObject(dc, bmp);
+        ZeroMemory(bits, out_len);
+        ok = DrawIconEx(dc, 0, 0, icon, SIDE, SIDE, 0, NULL, DI_NORMAL) != 0;
+        GdiFlush();
+        const uint8_t *p = bits;
+        for (size_t i = 0; i < out_len; i += 4) {
+            // Windows gives BGRA with the colour already multiplied by the alpha.
+            uint32_t a = p[i + 3];
+            for (int c = 0; c < 3; c++) {
+                uint32_t v = p[i + 2 - c];
+                v = a ? v * 255 / a : 0;
+                out[i + c] = (uint8_t)(v > 255 ? 255 : v);
+            }
+            out[i + 3] = (uint8_t)a;
+        }
+        SelectObject(dc, old);
+        DeleteObject(bmp);
+    }
+    DeleteDC(dc);
+    DestroyIcon(icon);
+    return ok;
+}
+
+static wchar_t *widen(const uint8_t *s, size_t len) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)len, NULL, 0);
+    wchar_t *w = calloc((size_t)n + 1, sizeof *w);
+    if (w && n) MultiByteToWideChar(CP_UTF8, 0, (const char *)s, (int)len, w, n);
+    return w;
+}
+
+// Puts `dir` at the end of your PATH, or takes it out. Every other character stays as it is, and
+// what can't be read is not written. 1 is changed, 0 is nothing to do, -1 is failed.
+int32_t setup_path(const uint8_t *dir_s, size_t dir_len, const uint8_t *key_s, size_t key_len, int32_t add) {
+    int32_t did = -1;
+    HKEY key = NULL;
+    wchar_t *dir = widen(dir_s, dir_len), *name = widen(key_s, key_len), *old = NULL, *new = NULL;
+    DWORD type = REG_EXPAND_SZ, bytes = 0;
+    if (!dir || !name || !*dir) goto end;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, name, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &key, NULL)) goto end;
+    LSTATUS got = RegQueryValueExW(key, L"Path", NULL, &type, NULL, &bytes);
+    if (got == ERROR_FILE_NOT_FOUND) { type = REG_EXPAND_SZ; bytes = 0; }
+    else if (got || (type != REG_SZ && type != REG_EXPAND_SZ)) goto end;
+    size_t dn = wcslen(dir), cap = bytes / sizeof(wchar_t) + dn + 3;
+    old = calloc(cap, sizeof *old);
+    new = calloc(cap, sizeof *new);
+    if (!old || !new) goto end;
+    if (bytes && RegQueryValueExW(key, L"Path", NULL, NULL, (BYTE *)old, &bytes)) goto end;
+    // Copy the folders that are not `dir`.
+    int found = 0, first = 1;
+    for (const wchar_t *p = old; *old;) {
+        size_t n = wcscspn(p, L";");
+        if (n == dn && _wcsnicmp(p, dir, n) == 0) found = 1;
+        else {
+            if (!first) wcscat(new, L";");
+            wcsncat(new, p, n);
+            first = 0;
+        }
+        if (!p[n]) break;
+        p += n + 1;
+    }
+    if (found == (add != 0)) { did = 0; goto end; }
+    if (add) {
+        if (*old) wcscat(new, L";");
+        wcscat(new, dir);
+    }
+    LSTATUS put = *new ? RegSetValueExW(key, L"Path", 0, type, (const BYTE *)new, (DWORD)((wcslen(new) + 1) * sizeof *new))
+                       : RegDeleteValueW(key, L"Path");
+    if (put) goto end;
+    did = 1;
+    // Tells Explorer, so a terminal you open now has it.
+    if (_wcsicmp(name, L"Environment") == 0)
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"Environment", SMTO_ABORTIFHUNG, 500, NULL);
+end:
+    if (key) RegCloseKey(key);
+    free(dir); free(name); free(old); free(new);
+    return did;
+}

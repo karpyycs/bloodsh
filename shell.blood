@@ -45,6 +45,10 @@ pub struct Done {
     pub timed_out: bool
     /// A kept command was still going when its time ran out; it runs on.
     pub running: bool = false
+    /// For the stats: bytes it printed, that it ran without Bash, that `text` misses a part.
+    pub raw: u64 = 0
+    pub quick: bool = false
+    pub cut: bool = false
 }
 
 /// The Git folder: `BLOODSH_GIT`, else the usual install folders.
@@ -129,7 +133,8 @@ pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process
     let fast: Option<Out> = if sh.mode == "off" { .None } else { try { .Some(quick(sh, job)?) } catch { Skip { .. } => .None } }
     if sh.mode == "only" && !(fast is .Some(_)) { return Done { text: "needs bash", code: 199, ms: 0, timed_out: false } }
     if move fast is .Some(o) {
-        if show_bytes(sh, job, o.data, budget) is .Some(text) { return Done { text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
+        let whole = true
+        if show_bytes(sh, job, o.data, budget, mut whole) is .Some(text) { return Done { raw: o.data.len(), quick: true, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
     }
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
     let script = "$log.sh"
@@ -167,22 +172,24 @@ pub fn run_job(sh: Shell, job: Job, budget: u64) -> Done needs { std.sys.Process
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
     done.text = if problem.len() > 0 { problem } else {
-        read_log(log, budget, mut whole) catch { e => "bloodsh could not read the output: $e" }
+        read_log(log, budget, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
     }
     done.text = tidy(done.text)
+    done.cut = !whole && problem.len() == 0
     // A cut output stays on disk for the agent to read; so does one a kept program still writes.
     if whole && !job.keep { std.sys.Fs.remove(log) catch { _ => {} } }
     done
 }
 
 /// Output that never touched the disk, cut to the budget with the whole of it saved, like the rest.
-priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64) -> Option<str> needs { std.sys.Fs } {
+priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64, mut whole: bool) -> Option<str> needs { std.sys.Fs } {
     if data.len() <= budget { return .Some(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(data.clone()))) }
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
-    let whole = false
+    let size: u64 = 0
+    whole = false
     try {
         std.sys.Fs.write(log, std.bytes.Bytes.into_vec(data.clone()))?
-        let text = read_log(log, budget, mut whole)?
+        let text = read_log(log, budget, mut whole, mut size)?
         if whole { std.sys.Fs.remove(log)? }
         .Some(text)
     } catch { _ => .None }
@@ -221,10 +228,10 @@ priv fn run_kept(c: std.sys.Command, ms: u64, mut running: bool) -> std.sys.Exit
 
 /// The file at `path` if it fits in `budget` bytes, else its start and end with a note between.
 /// Cutting costs the reader another look, so what is cut at all is cut well below the budget.
-priv fn read_log(path: str, budget: u64, mut whole: bool) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_log(path: str, budget: u64, mut whole: bool, mut size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close(move fd) catch { _ => {} }
-    let size = std.sys.Fs.size(fd)?
+    size = std.sys.Fs.size(fd)?
     let b = std.bytes.Bytes.new()
     if size <= budget {
         let _ = std.sys.Fs.read_at(fd, 0, size, mut b)?

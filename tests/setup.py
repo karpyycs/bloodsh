@@ -1,5 +1,5 @@
 """Installs into a made-up home folder that has every app, and takes it out again."""
-import json, os, re, subprocess, sys, tempfile, tomllib
+import json, os, re, subprocess, sys, tempfile, tomllib, winreg
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh-setup.exe')
 try: import yaml
 except ImportError: yaml = None
@@ -8,10 +8,16 @@ def check(name, ok, seen=''):
     global bad
     bad += not ok
     if not ok: print('FAIL', name, repr(seen)[:900])
+KEY = r'Software\bloodsh-test'  # stands in for the key with your PATH
+def path(*new):
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, KEY) as k:
+        if new: winreg.SetValueEx(k, 'Path', 0, new[1], new[0])
+        try: return winreg.QueryValueEx(k, 'Path')
+        except FileNotFoundError: return None
 def home():
     h = tempfile.mkdtemp(prefix='bloodsh-setup-')
     env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|BLOODSH', k)}
-    return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local'}
+    return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local', 'BLOODSH_SETUP_KEY': KEY}
 def put(p, s):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, 'wb').write(s.encode())
@@ -46,6 +52,8 @@ def servers(app, c):
 
 # Every app with settings of its own.
 h, env = home()
+MINE = r'C:\a b;%USERPROFILE%\bin;;C:\b\;' + 'C:\\' + 'x' * 5000 + r'\é;'
+path(MINE, winreg.REG_EXPAND_SZ)
 at = lambda p: os.path.join(h, p)
 for app, (f, c, rule) in J.items():
     put(at(f), json.dumps(c, ensure_ascii=False, indent=2) + '\n')
@@ -80,6 +88,7 @@ check('opencode: skill', 'name: bloodsh' in (get(at(r'.config\opencode\skills\bl
 v = subprocess.run([at(r'.bloodsh\bloodsh.exe'), '--version'], capture_output=True, text=True).stdout.split()
 check('the installed program runs', v[:1] == ['bloodsh'], v)
 check('all files', all(os.path.exists(at('.bloodsh\\' + f)) for f in (r'tools\rg.exe', r'tools\awk.exe', 'LICENSE.txt', r'tools\BLOOD-THIRD-PARTY-NOTICES.md')) and not os.path.exists(at(r'.bloodsh\agent')))
+check('on PATH once', path() == (MINE + ';' + at('.bloodsh'), winreg.REG_EXPAND_SZ), path())
 # An update while the old one runs.
 p = subprocess.Popen([at(r'.bloodsh\bloodsh.exe')], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 os.rename(at(r'.bloodsh\bloodsh.exe'), at(r'.bloodsh\run.exe')); put(at(r'.bloodsh\bloodsh.exe'), 'old'); 
@@ -95,8 +104,10 @@ for app, (f, c, rule) in T.items(): check(f'after: {app}', get(at(f)) == c, get(
 for app, (f, c, rule) in {**J, **T}.items():
     if rule and app not in OWN: check(f'after: {app} rules', get(at(rule)) == RULES, get(at(rule)))
 left = [os.path.join(d, f) for d, _, fs in os.walk(h) for f in fs if 'bloodsh' in os.path.join(d, f)[len(h):].lower() and not f.endswith('.before-bloodsh')]
+check('PATH is as it was', path() == (MINE, winreg.REG_EXPAND_SZ), path())
 check('nothing of ours is left', not left and not os.path.exists(at('.bloodsh')), left)
 
+with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE) as k: winreg.DeleteValue(k, 'Path')
 # Apps without settings yet, and settings we must not touch.
 h, env = home()
 for d in ('.cursor', '.codex', r'.config\opencode', r'AppData\Local\hermes', r'.config\muse', r'.dsh\profiles\tui', '.grok', '.copilot', '.qoder', '.pi\\agent'): os.makedirs(at(d))
@@ -107,13 +118,15 @@ code, out = run(env, '--install')
 check('says what it could not do', code == 1 and out.count(': installed') == 7, out)
 check('leaves those alone', get(at(r'.copilot\mcp-config.json')) == COMMENT and get(at(r'.qoder\settings.json')) == '{"a": 1,' and get(at(r'.grok\config.toml')).startswith('mcp_servers = {') and not os.path.exists(at(r'.copilot\copilot-instructions.md')))
 check('new settings', json.loads(get(at(r'.config\muse\settings.json')))['schema_version'] == 1 and '$schema' in json.loads(get(at(r'.config\opencode\opencode.json'))) and 'bloodsh' in tomllib.loads(get(at(r'.codex\config.toml')))['mcp_servers'] and get(at(r'AppData\Local\hermes\config.yaml')).count('mcp_servers:') == 1)
+check('a PATH where there was none', path() == (at('.bloodsh'), winreg.REG_EXPAND_SZ), path())
 code, out = run(env, '--uninstall')
-check('and out again', code == 0 and not os.path.exists(at(r'.codex\config.toml')) and not os.path.exists(at(r'.codex\AGENTS.md')) and get(at(r'.dsh\profiles\tui\cordis.patch.yml')) == '[]\n', out)
+check('and out again', code == 0 and path() is None and not os.path.exists(at(r'.codex\config.toml')) and not os.path.exists(at(r'.codex\AGENTS.md')) and get(at(r'.dsh\profiles\tui\cordis.patch.yml')) == '[]\n', out)
 
 # The window, drawn without showing it. A PC without a graphics card may not be able to.
 shot = os.path.join(h, 'shot.png'); os.makedirs(at('.cursor'), exist_ok=True)
 r = subprocess.run([EXE], env={**env, 'BLOODSH_SETUP_SHOT': shot}, timeout=60).returncode
 if os.environ.get('CI') and r: print('no window here:', r)
 else: check('the window draws', r == 0 and os.path.getsize(shot) > 5000, r)
+winreg.DeleteKey(winreg.HKEY_CURRENT_USER, KEY)
 print('FAILED' if bad else 'setup: all passed')
 sys.exit(bool(bad))
