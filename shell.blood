@@ -29,6 +29,8 @@ pub struct Shell {
     pub plain: bool
     /// The registry's PATH when `env` was made.
     pub known: str = ""
+    /// Where bloodsh was started.
+    pub home: str = ""
 }
 
 /// One command to run.
@@ -74,7 +76,7 @@ priv fn find_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 /// Finds Bash and prepares its environment. Starting `usr\bin\bash.exe` directly skips Git's
 /// launcher, so this sets what the launcher would have set.
-pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys } {
     let .Some(git) = find_git() else { return .None }
     let sys = "mingw64"
     for s in ["ucrt64", "mingw64", "clangarm64"] {
@@ -116,7 +118,7 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
     clean(tmp)
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, home: std.sys.cwd() catch { _ => "" } })
 }
 
 /// The folder a Windows path is in.
@@ -176,6 +178,8 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     let begun = std.sys.Clock.now()
     let job = asked.clone()
     job.cmd = windows_paths(asked.cmd)
+    // Without a folder it runs where bloodsh does.
+    if job.cwd == "" { job.cwd = sh.home.clone() }
     // One plain program is not for `quick`, except a `git` that only looks.
     let own = direct(sh, job)
     if own is .Some(d) {
@@ -450,7 +454,9 @@ pub fn cut_middle(first: str, last: str, size: u64, path: str) -> str {
     if a == 0 { a = first.len() }
     let z = (last.find("\n") catch { _ => 0 })
     let start = if z > 0 && z + 1 < last.len() { z + 1 } else { 0 }
-    let left = size - a - (last.len() - start)
+    // Bytes that are no text got longer when they were read, maybe past `size`.
+    let kept = a + (last.len() - start)
+    let left = if size > kept { size - kept } else { 0 }
     let s = first[0..a].clone()
     if !s.ends_with("\n") { s.push("\n") }
     s.push("[... $left bytes cut, full output: $path ...]\n")

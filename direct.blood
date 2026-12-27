@@ -1,13 +1,14 @@
-/// Starts `python`, `node`, `git commit` and the like without Bash in between, which saves its 20 ms.
+/// Starts `python`, `curl`, `git commit` and any other `.exe` without Bash in between, which saves its 20 ms.
 /// Only a line that is one plain command, maybe after `cd folder &&`, and that Bash would pass on
 /// word for word. This decides before anything starts, so a command never runs twice.
 namespace bloodsh
 
-const DIRECT: [str; 22] = ["python", "python3", "py", "node", "deno", "bun", "git", "cargo", "rustc", "rustup", "go", "dotnet", "java", "javac", "uv", "uvx", "ruff", "pytest", "mypy", "pip", "gh", "blood"]
+/// Bash has these itself, or they are Bash.
+const BUILTIN: [str; 66] = ["alias", "bg", "bind", "builtin", "caller", "case", "command", "compgen", "complete", "compopt", "coproc", "declare", "dirs", "disown", "do", "done", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "pushd", "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "then", "time", "times", "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait", "bash", "sh", "bash.exe"]
 
 pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool }
 
-pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs } {
+pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } {
     if sh.mode != "" || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
     let list = parse(job.cmd) catch { _ => return .None }
     if list.len() != 1 || list[0].pipes.len() > 2 { return .None }
@@ -24,14 +25,18 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs } {
     let p = pipes[pipes.len() - 1]
     let .Some(args) = plain_words(p) else { return .None }
     if !can_start(args[0]) { return .None }
-    for a in args[1..] { if !same_word(a) { return .None } }
-    let .Some(exe) = find_exe(sh, args[0]) else { return .None }
-    .Some(Direct { exe, args: args[1..].to_vec(), cwd, quiet: p.steps[0].quiet })
+    let given: Vec<str> = []
+    for a in args[1..] { given.push(as_given(a)?) }
+    let .Some(exe) = find_exe(sh, args[0], cwd) else { return .None }
+    .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet })
 }
 
+/// Whether this may be a program of its own. `find_exe` knows if it is one.
 pub fn can_start(name: str) -> bool {
-    for d in DIRECT { if name == d { return true } }
-    false
+    if name.len() == 0 || name.starts_with("-") || (known(name) && name != "git") { return false }
+    for w in BUILTIN { if name == w { return false } }
+    for c in std.bytes.of_str(name) { if c < ' ' || c == '=' || c == '"' || c == '\\' { return false } }
+    !name.ends_with("/bash") && !name.ends_with("/sh") && !name.ends_with("/bash.exe") && !name.ends_with("/sh.exe")
 }
 
 /// The words of a command without variables, patterns, input or `>/dev/null`.
@@ -44,8 +49,41 @@ priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
     .Some(out)
 }
 
-/// Bash rewrites words that look like its own paths (`/c/x`, `--to=/x`, `-I/x`, `a:/x`) for Windows
-/// programs, and some programs fill in `*` themselves, depending on how it was quoted.
+/// The word a Windows program gets from Bash, which rewrites what looks like a path of its own
+/// (`/c/x`, `--to=/x`, `-I/x`, `a:/x`). None when that is not certain.
+pub fn as_given(a: str) -> Option<str> needs { std.sys.Fs, Info } {
+    let b = std.bytes.of_str(a)
+    // Text with a space before its first slash is never taken for a path, so most code is not.
+    let first: u64 = 0
+    while first < b.len() && b[first] != '/' && b[first] != '\\' && !blank_at(b[first]) { first += 1 }
+    if first == b.len() || blank_at(b[first]) || b[0] == '~' || b[0] == ':' { return .Some(a.clone()) }
+    // Nor is anything with one of these in it.
+    for i in 0..b.len() { if b[i] == '`' || b[i] == '\'' || b[i] == '*' || b[i] == '?' || b[i] == '[' || b[i] == ']' { return .Some(a.clone()) } }
+    if a.contains("/~") || a.contains("::") || a.contains(":./") || a.contains(":../") || a.contains("@@") { return .Some(a.clone()) }
+    if a.starts_with("http://") || a.starts_with("https://") || same_word(a) { return .Some(a.clone()) }
+    // `C:/Program Files (x86)/x`
+    if b.len() > 3 && letter(b[0]) && b[1] == ':' && b[2] == '/' && std.bytes.find_byte(b, 3, b.len(), ':') == b.len() { return .Some(a.clone()) }
+    if a == "/dev/null" { return .Some("nul") }
+    // `tasklist //FI`
+    if b.len() > 2 && b[0] == '/' && b[1] == '/' {
+        for c in b[2..] { if !letter(c) { return .None } }
+        return .Some(a[1..].clone())
+    }
+    // `/c/Users/me/a.txt`, with no link on the way.
+    if b.len() < 4 || b[0] != '/' || !letter(b[1]) || b[2] != '/' || b[b.len() - 1] == '/' || a.contains("//") || a.contains("/.") || a.contains("./") || a.ends_with(".") || a.ends_with(" ") { return .None }
+    for c in b { if !(letter(c) || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '_' || c == '-' || c == ' ' || c == '(' || c == ')') { return .None } }
+    let path = "${std.text.ascii_upper_str(a[1..2].clone())}:${a[2..]}"
+    for i in 3..b.len() + 1 {
+        if i < b.len() && b[i] != '/' { continue }
+        let part = path[..i].clone()
+        if !(std.sys.Fs.exists(part) catch { _ => return .None }) { break }
+        if glance(part) is .None { return .None }
+    }
+    .Some(path)
+}
+
+priv fn blank_at(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
 priv fn same_word(a: str) -> bool {
     let b = std.bytes.of_str(a)
     let spaced = a.contains(" ")
@@ -53,7 +91,8 @@ priv fn same_word(a: str) -> bool {
         let c = b[i]
         if (c == '*' || c == '?' || c == '[') && !spaced { return false }
         if c != '/' { continue }
-        if i == 0 || (b[0] == '-' && i == 2) { return false }
+        // `-I/x`, also after another sign: `a=-I/x`.
+        if i == 0 || (i > 1 && b[i - 2] == '-' && (i == 2 || !(letter(b[i - 3]) || (b[i - 3] >= '0' && b[i - 3] <= '9')))) { return false }
         if i == 2 && b[1] == ':' && letter(b[0]) { continue }
         let p = b[i - 1]
         if !(letter(p) || (p >= '0' && p <= '9') || p == '.' || p == '_' || p == '-') { return false }
@@ -62,18 +101,30 @@ priv fn same_word(a: str) -> bool {
     !(a.contains("/") && std.bytes.find_byte(b, std.num.min(2, b.len()), b.len(), ':') < b.len())
 }
 
-/// The program Bash would find: the first in PATH, if it is a real `.exe` and no script.
-priv fn find_exe(sh: Shell, name: str) -> Option<str> needs { std.sys.Fs } {
+/// The program Bash would find: the first in PATH, if it is a real `.exe` and no script. Git's own are not for here.
+pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") {
+        let path = at(cwd, name) catch { _ => return .None }
+        if !std.text.ascii_lower_str(path).ends_with(".exe") || (name.starts_with("/") && !(name.len() > 3 && name.byte(2) == '/')) { return .None }
+        // A script may be called that too.
+        let head = std.bytes.Bytes.new()
+        try {
+            let fd = std.sys.Fs.open(path, .Read)?
+            defer std.sys.Fs.close(move fd) catch { _ => {} }
+            let _ = std.sys.Fs.read_at(fd, 0, 2, mut head)?
+        } catch { _ => return .None }
+        return if std.bytes.eq(head.view_of(), std.bytes.of_str("MZ")) { .Some(path.replace("/", "\\")) } else { .None }
+    }
     for e in sh.direct {
         if !e.starts_with("PATH=") { continue }
-        let path = e[5..].clone()
-        for dir in path.split(";") {
-            if dir.len() == 0 || dir == sh.unix { continue }
-            // Store programs are links of a special kind.
-            if dir.contains("WindowsApps") { return .None }
+        for dir in e[5..].clone().split(";") {
+            if dir.len() == 0 { continue }
             let there = "$dir\\$name"
-            if std.sys.Fs.exists(there) catch { _ => true } { return .None }
-            if std.sys.Fs.exists("$there.exe") catch { _ => false } { return .Some("$there.exe") }
+            if std.sys.Fs.exists(there) catch { _ => true } { return if name.ends_with(".exe") && !(dir == sh.unix) && !dir.contains("WindowsApps") { .Some(there) } else { .None } }
+            if std.sys.Fs.exists("$there.exe") catch { _ => true } {
+                // Store programs are links of a special kind.
+                return if dir == sh.unix || dir.contains("WindowsApps") { .None } else { .Some("$there.exe") }
+            }
         }
     }
     .None

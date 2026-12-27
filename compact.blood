@@ -4,13 +4,11 @@ namespace bloodsh
 
 /// `BLOODSH_PLAIN=1` turns it off: the tests compare every byte with Bash.
 pub fn compact(cmd: str, text: str) -> str {
-    let ws = words_of(cmd)
-    // What these print may be a file, and that is shown as it is.
-    for w in ["cat", "sed", "diff", "show", "tee", "patch"] { if has(ws, w) { return text.clone() } }
-    let ls = has(ws, "ls")
-    let search = has(ws, "grep") || has(ws, "rg")
-    let paths = search || ls || has(ws, "find") || has(ws, "ls-files")
-    if !paths { return text.clone() }
+    let seen = Printed {}
+    if !lists(parse(cmd) catch { _ => return text.clone() }, mut seen) { return text.clone() }
+    let ls = seen.rows
+    let search = seen.numbered
+    if !ls && !search && !seen.paths { return text.clone() }
     let lines = text.split("\n")
     let out = std.bytes.Bytes.with_capacity(text.len())
     let i: u64 = 0
@@ -50,19 +48,64 @@ pub fn compact(cmd: str, text: str) -> str {
     s
 }
 
-priv fn has(ws: Vec<str>, w: str) -> bool { for x in ws { if x == w { return true } }; false }
+/// What a line prints: rows of `ls`, `file:12:text`, names of files.
+struct Printed { rows: bool = false, numbered: bool = false, paths: bool = false }
 
-priv fn words_of(cmd: str) -> Vec<str> {
-    let v: Vec<str> = []
-    let b = std.bytes.of_str(cmd)
-    let from: u64 = 0
-    for i in 0..b.len() + 1 {
-        if i < b.len() && (letter(b[i]) || (b[i] >= '0' && b[i] <= '9') || b[i] == '-' || b[i] == '_' || b[i] == '.' || b[i] >= 128) { continue }
-        if i > from { v.push(cmd[from..i].clone()) }
-        from = i + 1
-    }
-    v
+/// These print neither a list nor what a file holds.
+const QUIET: [str; 24] = ["cd", "echo", "printf", "pwd", "true", "false", ":", "test", "[", "export", "set", "mkdir", "rm", "rmdir", "touch", "cp", "mv", "wc", "du", "date", "which", "sleep", "basename", "dirname"]
+
+/// Whether every command here prints a list or nothing that matters. What anything else prints may be
+/// a file, and that is shown as it is.
+priv fn lists(list: Vec<Chain>, mut seen: Printed) -> bool {
+    for c in list { for p in c.pipes {
+        // Behind a `|` these only pass lines on.
+        let k = p.steps.len() - 1
+        while k > 0 && has(["head", "tail", "sort", "uniq", "grep", "rg"], word_at(p.steps[k], 0)) { k -= 1 }
+        if !step_lists(p.steps[k], mut seen) { return false }
+    } }
+    true
 }
+
+priv fn step_lists(s: Step, mut seen: Printed) -> bool {
+    match s.act {
+        .Plain => {},
+        .Test { .. } => return true,
+        .Group { body, .. } | .For { body, .. } => return lists(body, mut seen),
+        .While { body, .. } => return lists(body, mut seen),
+        .If { bodies, .. } => { for b in bodies { if !lists(b.list, mut seen) { return false } }; return true },
+    }
+    if s.words.len() == 0 || s.silent || s.write.len() > 0 { return true }
+    let from: u64 = 0
+    if word_at(s, 0) == "xargs" { while from < s.words.len() && !has(["grep", "rg", "ls"], word_at(s, from)) { from += 1 }; if from == s.words.len() { return false } }
+    let name = word_at(s, from)
+    if has(QUIET, name) { return true }
+    if name == "ls" { seen.rows = true; seen.paths = true; return true }
+    if name == "find" {
+        for i in 1..s.words.len() { let w = word_at(s, i); if w.starts_with("-exec") || w.starts_with("-ok") || w.starts_with("-printf") { return false } }
+        seen.paths = true
+        return true
+    }
+    if name == "git" {
+        let i: u64 = if word_at(s, 1) == "-C" { 3 } else { 1 }
+        if word_at(s, i) == "ls-files" { seen.paths = true; return true }
+        return has(["status", "branch", "add", "rev-parse"], word_at(s, i))
+    }
+    if name != "grep" && name != "rg" { return false }
+    // Without line numbers or `-l` a line is the file's own.
+    for i in from + 1..s.words.len() {
+        let w = word_at(s, i)
+        if w == "--line-number" { seen.numbered = true }
+        if w == "--files" || w.starts_with("--files-") { seen.paths = true }
+        if !w.starts_with("-") || w.starts_with("--") { continue }
+        if w.contains("n") { seen.numbered = true }
+        if w.contains("l") || w.contains("L") { seen.paths = true }
+    }
+    true
+}
+
+priv fn word_at(s: Step, i: u64) -> str { if i < s.words.len() { fixed(s.words[i]) ?? "" } else { "" } }
+
+pub fn has(ws: [str], w: str) -> bool { for x in ws { if x == w { return true } }; false }
 
 /// `src/a.c:12:text`: where the file's name ends, its colon included. 0 for any other line.
 priv fn file_end(l: str) -> u64 {

@@ -1,12 +1,12 @@
 /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.
 namespace bloodsh
 
-const VERSION: str = "0.4.4"
+const VERSION: str = "0.4.5"
 const DEFAULT_TIMEOUT_MS: u64 = 120_000
 const DEFAULT_BUDGET: u64 = 8_400
 const REPLY_MOST: u64 = 8_900
 /// Apps that take a reply of 16 KB as it is.
-const ROOMY: [str; 4] = ["opencode", "claude", "codex", "cursor"]
+const ROOMY: [str; 5] = ["opencode", "claude", "codex", "cursor", "kimi"]
 /// Tool calls that can run at once.
 const WORKERS: u64 = 16
 
@@ -14,7 +14,7 @@ const TOOLS: str = """
 [{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
-pub fn main() -> u8 needs { std.sys.Host, std.os.Libc } {
+pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
             tell("bloodsh $VERSION\n")

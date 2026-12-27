@@ -1,5 +1,5 @@
 """Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
-import json, os, re, shutil, subprocess, sys, tempfile, time, winreg
+import ctypes, json, os, re, shutil, subprocess, sys, tempfile, time, winreg
 from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp, stats_rows
 
@@ -118,6 +118,37 @@ def hangs():
     check('time limit ends the program', not alive(48))
 
 
+def seen_before():
+    """Bugs that were there once."""
+    d = tempfile.mkdtemp(prefix='bloodsh-once-')
+    put = lambda name, text: open(os.path.join(d, name), 'w', newline='\n').write(text)
+    look = lambda name: open(os.path.join(d, name)).read()
+    b = Mcp([EXE], client='kimi-code', env={'BLOODSH_PLAIN': ''})
+    run = lambda cmd, ms=20000: b.call('run', cmd=cmd, cwd=d, timeout_ms=ms)
+    put('bytes.py', "import sys; sys.stdout.buffer.write(b'\\xff' * 9000)")
+    check('a long line of bytes that are no text', '[... ' in run('python bytes.py') and run('echo hi') == 'hi\n')
+    put('child.py', "import os, time; open('pid', 'w').write(str(os.getpid())); time.sleep(20)")
+    put('parent.py', "import subprocess, sys; subprocess.run([sys.executable, 'child.py'])")
+    run('echo x | python parent.py', 2500)
+    time.sleep(.5)
+    out = subprocess.run(['tasklist', '/FI', 'PID eq ' + look('pid')], capture_output=True, text=True).stdout
+    check('the time limit ends what a piped program started', 'python' not in out.lower(), out)
+    os.mkdir(os.path.join(d, 'find'))
+    put('find/list', 'src/lib/a.c\nsrc/lib/b.c\nsrc/lib/c.c\n')
+    check('a file is shown as it is', run('head -3 find/list') == look('find/list'), run('head -3 find/list'))
+    put('a.txt', 'foo\n'); put('b.txt', 'foo\n')
+    k = ctypes.windll.kernel32; k.CreateFileW.restype = ctypes.c_void_p
+    h = k.CreateFileW(os.path.join(d, 'b.txt'), 0x80000000, 1, None, 3, 0, None)
+    run("sed -i 's/foo/foobar/' a.txt b.txt")
+    check('sed -i changes a file once when the next is locked', look('a.txt') == 'foobar\n', look('a.txt'))
+    k.CloseHandle(ctypes.c_void_p(h))
+    put('desktop.ini', '[x]\nfoo=1\n'); subprocess.run(['attrib', '+s', '+h', os.path.join(d, 'desktop.ini')])
+    r = run('grep -rl foo .')
+    check('grep passes a system file', sorted(r.split()) == ['./a.txt', './b.txt', './child.py', './desktop.ini'][:2] + ['./desktop.ini'], r)
+    check('kimi gets a longer reply', len(b.call('run_batch', cmds=['seq 1 1500'] * 5, cwd=d)) > 9500)
+    b.close()
+
+
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
     key, d = r'Software\bloodsh-path-test', tempfile.mkdtemp(prefix='new prog ')
@@ -169,6 +200,7 @@ with ThreadPoolExecutor() as pool:
     for job in [pool.submit(basics), pool.submit(hangs)]:
         job.result()
 new_program()
+seen_before()
 load()
 stats()
 

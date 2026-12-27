@@ -364,7 +364,8 @@ priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs {
         stdin: .Pipe,
         stdout: .File { path: "$log.out" },
         stderr: .File { path: "$log.err" },
-        own_group: false,
+        // All it started ends with it when the time is up.
+        own_group: true,
         reset_sigpipe: true,
     })?
     // `head` and the like may stop reading early.

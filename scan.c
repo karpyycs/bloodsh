@@ -260,12 +260,14 @@ static int look(Scan *s, const wchar_t *path, char *buf, size_t room) {
     } else if (ok && !binary && !s->binary) {
         LARGE_INTEGER size;
         if (!GetFileSizeEx(h, &size) || size.QuadPart > BIG) ok = 0;
+        // It may have become shorter since.
+        else if (size.QuadPart < (int64_t)n) ok = 0;
         else if (n < HEAD) hit = wanted(s, buf, n);
         else if (!(text = malloc((size_t)size.QuadPart + 1))) ok = 0;
         else {
             size_t more = 0;
             memcpy(text, buf, n);
-            ok = (int64_t)n <= size.QuadPart && read_some(h, text + n, (size_t)size.QuadPart - n, &more);
+            ok = read_some(h, text + n, (size_t)size.QuadPart - n, &more);
             n += more;
             hit = ok && wanted(s, text, n);
             // Past its first part a zero byte has rules of its own.
@@ -289,6 +291,19 @@ static int look(Scan *s, const wchar_t *path, char *buf, size_t room) {
     }
     free(text);
     return ok && hit;
+}
+
+// Whether a file marked as the system's is one of Git's links, or can't be read.
+static int git_link(const wchar_t *dir, const wchar_t *name) {
+    char head[10];
+    size_t n = 0;
+    wchar_t *p = join(dir, name);
+    HANDLE h = p ? CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    free(p);
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    int ok = read_some(h, head, sizeof head, &n);
+    CloseHandle(h);
+    return !ok || (n == sizeof head && !memcmp(head, "!<symlink>", sizeof head));
 }
 
 static void CALLBACK read_files(PTP_CALLBACK_INSTANCE i, void *a) {
@@ -333,8 +348,8 @@ static void CALLBACK walk(PTP_CALLBACK_INSTANCE i, void *a) {
                 if (d->EaSize == IO_REPARSE_TAG_SYMLINK || d->EaSize == IO_REPARSE_TAG_MOUNT_POINT) continue;
                 fail(s);
             }
-            // Git has links of its own, marked like this.
-            if (!folder && (d->FileAttributes & FILE_ATTRIBUTE_SYSTEM)) fail(s);
+            // Git has links of its own, marked like this. So is desktop.ini, which is a plain file.
+            if (!folder && (d->FileAttributes & FILE_ATTRIBUTE_SYSTEM) && git_link(f->path, n)) fail(s);
             if (left_out(s, n, folder)) continue;
             if (folder) {
                 Folder *g = malloc(sizeof *g);

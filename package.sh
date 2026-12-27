@@ -28,6 +28,7 @@ python tests/e2e.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
 python tests/direct.py & pids="$pids $!"
+python tests/args.py & pids="$pids $!"
 python tests/grep_same.py & pids="$pids $!"
 python tests/grep_big.py & pids="$pids $!"
 python tests/changed.py & pids="$pids $!"

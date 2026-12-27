@@ -43,6 +43,8 @@ struct State {
     values: Vec<str>
     code: u64
     dirty: Vec<str>
+    /// Those that programs see too.
+    shared: Vec<str>
     cwd: str
     /// How many loops we are in, and 1 after `break` or 2 after `continue` until the loop sees it.
     loops: u64 = 0
@@ -67,7 +69,7 @@ pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, st
     if !(home is .Dir) { fail Skip {} }
     let ctx = Ctx { sh: sh.clone(), cwd: job.cwd.clone(), until: std.sys.Clock.now() + job.timeout_ms * 1_000_000, id: job.id.clone() }
     let out = std.bytes.Bytes.new()
-    let st = State { names: [], values: [], code: 0, dirty: [], cwd: job.cwd.clone() }
+    let st = State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: job.cwd.clone() }
     let late = false
     let rest = ""
     let wrote = false
@@ -215,6 +217,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
 /// Takes over what a part that ran beside others has set.
 priv fn keep_set(mut st: State, from: State) {
     for n in from.dirty { if value(from, n) is .Some(v) { set(mut st, n, v) } }
+    for n in from.shared { if !has(st.shared, n) { st.shared.push(n.clone()) } }
 }
 
 /// `list` on its own, for running beside others.
@@ -440,11 +443,14 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             for b in w.word.bits { if b is .Run { .. } { ran = true } }
             let v = one(ctx, w.word.bits, mut st, tag)?
             set(mut st, w.name, v)
+            if s.shared && !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
         }
         if !ran { st.code = 0 }
         return
     }
     let args = expand(ctx, s.words, mut st, tag)?
+    // These may look at what was exported, or start a program that does.
+    if st.shared.len() > 0 && has(["awk", "gawk", "git", "find", "xargs", "rg", "date", "command"], args[0]) { fail Skip {} }
     // `IFS= read` keeps the spaces around a line. Other settings for one command are Bash's.
     if s.sets.len() > 0 && (args[0] != "read" || s.sets.len() > 1 || s.sets[0].name != "IFS" || (fixed(s.sets[0].word) ?? "x").len() > 0) { fail Skip {} }
     match args[0] {
@@ -668,9 +674,13 @@ priv fn add(ctx: Ctx, b: [u8], star: bool, dead: bool, mut out: Vec<str>) needs 
 
 /// The files that fit a pattern, in Bash's order.
 priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Skip } {
-    if text.starts_with("/") || text.contains(":") || text.contains("//") { fail Skip {} }
-    let found: Vec<str> = [""]
-    let parts = text.split("/")
+    // `C:/x/*` and `/c/x/*`: the drive stays as it was written.
+    let b = std.bytes.of_str(text)
+    let drive: u64 = if b.len() > 3 && b[2] == '/' && ((b[0] == '/' && letter(b[1])) || (letter(b[0]) && b[1] == ':')) { 3 } else { 0 }
+    let rest = text[drive..].clone()
+    if rest.starts_with("/") || rest.contains(":") || rest.contains("//") { fail Skip {} }
+    let found: Vec<str> = [text[..drive].clone()]
+    let parts = rest.split("/")
     for k in 0..parts.len() {
         let last = k + 1 == parts.len()
         let more: Vec<str> = []

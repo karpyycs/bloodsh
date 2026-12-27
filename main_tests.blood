@@ -28,6 +28,7 @@ test "a cut names its lines, and shows an error from them" {
 
 test "an output without line breaks is still cut" {
     assert cut_middle("aaa", "bbb", 10, "f") == "aaa\n[... 4 bytes cut, full output: f ...]\nbbb"
+    assert cut_middle("aaaaaaaaa", "bbbbbbbbb", 10, "f") == "aaaaaaaaa\n[... 0 bytes cut, full output: f ...]\nbbbbbbbbb"
 }
 
 test "a batch label is one short line" {
@@ -77,6 +78,10 @@ test "shorter lists say the same" {
     assert compact("find .", "./src/lib/a.c\n./src/lib/b.c\n./src/lib/c.c") == "./src/lib/:\n a.c\n b.c\n c.c"
     assert compact("cat list; find .", "./src/lib/a.c\n./src/lib/b.c\n./src/lib/c.c\n") == "./src/lib/a.c\n./src/lib/b.c\n./src/lib/c.c\n"
     assert compact("grep -n x a.c", "1:x\n2:x\n") == "1:x\n2:x\n"
+    // What a file holds stays as it is, whatever the words around it.
+    let three = "src/lib/a.c\nsrc/lib/b.c\nsrc/lib/c.c\n"
+    for c in ["head -3 src/find/list.txt", "tail find/ls", "python ls.py", "git log --grep=x", "cat a | grep src", "grep -h src list", "find . -exec cat {} +", "ls | xargs cat", "for f in ls; do cat $$f; done"] { assert compact(c, three) == three }
+    for c in ["cd x && find . | sort | head -3", "git ls-files", "grep -rl x src | head", "ls -d src/lib/*"] { assert compact(c, three) == "src/lib/:\n a.c\n b.c\n c.c\n" }
     let rows = "total 9\ndrwxr-xr-x 1 Me 197121      0 Dec 24 21:00 .\ndrwxr-xr-x 1 Me 197121      0 Dec  4 21:00 my src\n-rw-r--r-- 1 Me 197121 347058 Dec 24  2024 a b.log\n-rwxr-xr-x 1 Me 197121     12 Jan  1 09:05 run.sh\n"
     assert compact("ls -la", rows) == "Dec 4 21:00 my src/\n347058 Dec 24 2024 a b.log\n12 Jan 1 09:05 run.sh*\n"
     assert compact("ls -l a", "-rw-r--r-- 1 Me 197121 347058 Dec 24  2024 a.log\n") == "-rw-r--r-- 1 Me 197121 347058 Dec 24  2024 a.log\n"

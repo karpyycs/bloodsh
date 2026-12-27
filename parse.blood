@@ -38,6 +38,8 @@ pub struct Step {
     act: Act
     words: Vec<Word>
     sets: Vec<Set>
+    /// `export name=value`: the programs after it see them.
+    shared: bool = false
     /// `2>/dev/null` and `>/dev/null`
     quiet: bool
     silent: bool
@@ -250,8 +252,16 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         if redirect(b, mut p, mut s, depth)? { continue }
         if c == '&' { break }
         if !plain_step { fail Skip {} }
+        if s.words.len() == 0 && s.sets.len() == 0 && word_here(b, p.i, "export") {
+            // Only with a value for each: the rest is Bash's.
+            let k = p.i + 6
+            while byte(b, k) == ' ' { k += 1 }
+            let n = name_at(b, k)
+            if n.len() > 0 && byte(b, k + n.len()) == '=' { p.i = k; s.shared = true }
+        }
         if s.words.len() == 0 {
             let name = name_at(b, p.i)
+            if s.shared && (name.len() == 0 || byte(b, p.i + name.len()) != '=') { fail Skip {} }
             if name.len() > 0 && byte(b, p.i + name.len()) == '=' {
                 p.i += name.len() + 1
                 let w = Word { bits: [] }
