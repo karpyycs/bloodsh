@@ -8,7 +8,7 @@ const INNER_MOST: u64 = 8
 const SOURCE_MOST: u64 = 1_048_576
 
 /// What an `eval` or `source` runs. `args` are the words a file got.
-pub struct Inner { text: str, list: Vec<Chain>, file: str = "", args: Option<Vec<str>> = .None }
+pub struct Inner { text: str, list: Vec<Chain>, file: str = "", name: str = "", args: Option<Vec<str>> = .None }
 
 /// What `args`, an `eval` or `source`, stand for. None when there is no such file.
 pub fn inner_of(ctx: Ctx, args: Vec<str>, st: State) -> Option<Inner> needs { std.sys.Fs } fails { Skip } {
@@ -29,6 +29,7 @@ pub fn inner_of(ctx: Ctx, args: Vec<str>, st: State) -> Option<Inner> needs { st
         if std.bytes.find_byte(b.view_of(), 0, b.len(), 0) < b.len() { fail Skip { why: "source of what is no text: ${words[0]}" } }
         i.text = std.bytes.Bytes.into_str(move b) catch { _ => fail Skip { why: "source of what is no text: ${words[0]}" } }
         i.file = path
+        i.name = words[0].clone()
         if words.len() > 1 { i.args = .Some(words[1..].to_vec()) }
     }
     if st.expands { for a in st.aliases { if mentions(i.text, a) { fail Skip { why: "the alias $a" } } } }
@@ -50,18 +51,20 @@ priv fn source_path(ctx: Ctx, name: str) -> str needs { std.sys.Fs } fails { Ski
 }
 
 /// Runs an `eval` or `source` that only reads, all of it at once.
-pub fn run_inner(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+pub fn run_inner(ctx: Ctx, args: Vec<str>, s: Step, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let .Some(i) = inner_of(ctx, args, st)? else { if !st.deaf { fail Skip { why: "source of a file that is not there: ${args[args.len() - 1]}" } }; st.code = 1; return }
     if i.list.len() == 0 { st.code = 0; return }
     if !all_known(i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
-    let outer = enter(i, mut st)
+    let outer = enter(i, s, mut st)
     run_list(ctx, i.list, mut st, mut input, "$tag-s", mut out)?
     leave(i, outer, mut st)
 }
 
 /// Goes into an `eval` or `source`. Returns what `leave` needs.
-pub fn enter(i: Inner, mut st: State) -> State {
+pub fn enter(i: Inner, s: Step, mut st: State) -> State {
     let outer = st.clone()
+    st.above = if i.file != "" { 0 } else { line_of(st, s) - 1 }
+    if i.file != "" { st.from = i.name.clone() }
     st.text = i.text.clone()
     st.inner += 1
     if i.file != "" { st.sourced += 1; st.loops = 0 }
@@ -71,6 +74,8 @@ pub fn enter(i: Inner, mut st: State) -> State {
 
 pub fn leave(i: Inner, outer: State, mut st: State) {
     st.text = outer.text.clone()
+    st.above = outer.above
+    st.from = outer.from.clone()
     st.inner = outer.inner
     st.sourced = outer.sourced
     st.loops = outer.loops

@@ -63,6 +63,8 @@ C += ['python say.py 1; exit 3; echo no', 'echo a > n; exit 4', 'python code.py 
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'compound.txt'), encoding='utf-8').read().split('\n%%\n') if not re.search(r'(^|; )env\b|echo \$0', c)]
 # `eval` and `source`. What prints PATH has our own tools in it.
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inner.txt'), encoding='utf-8').read().split('\n%%\n') if 'PATH' not in c and 'pwd' not in c]
+# What Bash and its tools complain about, and what else runs without Bash. Our own SHELL says something else.
+C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'native.txt'), encoding='utf-8').read().split('\n%%\n') if 'inc.sh' not in c]
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
 bad = []
 os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE])

@@ -129,6 +129,22 @@ def inner():
     for c in (f'cd {far}/src; pwd; echo $PWD; pwd -P; cd deep; pwd; cd -; cd ../..; pwd; echo $OLDPWD', f'cd {far}; pwd >| cwd2; cat cwd2; rm cwd2; python -c "import os; print(os.getcwd(), os.environ[\'PWD\'])"', f'cd "{d}/src" && pwd && cd /tmp && pwd && cd - && pwd',
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
+# Where Bash still takes over in `native.txt`.
+NOT_YET = re.compile(r"\\\n|2>&1 \| cat$|it's")
+def natively():
+    """What needed Bash once: complaints of Bash and its tools, `$SHELL`, `sleep`, `\\u`, programs in `$(...)`, arrays. None may start for them."""
+    C = [(['-c', c], {'inc.sh': 'echo x\nnosuch\n'}, None) for c in cases_of('native.txt')]; N = [i for i, c in enumerate(C) if not NOT_YET.search(c[0][1]) or 'nosuch 2>&1' in c[0][1] or 'cd nope 2>&1' in c[0][1]]
+    twins(C, N)
+    # Without Bash at all it is the same. Bash reads a `\n` in quotes of `$(...)` its own way there.
+    twins([C[i] for i in N if not re.search(r'\$\([^)]*\n', C[i][0][1])], env={'BLOODSH_NOBASH': '1'})
+    for l in ('C.UTF-8', 'en_US.UTF-8', 'C'):
+        for c in ("printf '\\u00e9\\u20ac\\U0001F600'", "printf '\\u00e9' | od -c"): same(['-c', c], env={'LANG': l})
+    # What comes before a `sleep` shows at once, and it ends with its caller.
+    for c in ('echo a; sleep 3; echo b', 'for i in 1 2; do echo a; sleep 3; done', 'f() { echo a; sleep 3; }; f'):
+        for e in ({}, {'BLOODSH_NOBASH': '1'}):
+            t = time.time(); p = subprocess.Popen([SH, '-c', c], cwd=d, env={**BASE, **e}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE); a = p.stdout.readline(); first = time.time() - t; p.kill(); p.wait(); p.stdout.close()
+            check(f'shows before the sleep: {c} {e}', a == b'a\n' and first < 2, (a, first))
+
 def scripts():
     """`bash script.sh a b`"""
     A = '#!/bin/bash\necho "$0|$#|$1|$2|${10}|$*"\nfor a in "$@"; do echo "<$a>"; done\nshift; echo "$1 $#"\n'
@@ -162,11 +178,11 @@ def strict():
     put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode())
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'echo a >| new.txt; cat new.txt; rm new.txt', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
-          "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
+          "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     NO = {'a=(1 2); echo ${a[1]}': 'bash arrays', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
-          'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'nosuch': 'nosuch: ', 'cd nope': 'nope', 'rm nope': 'nope', 'sleep 0.1 & wait': 'background', 'for ((i=0;i<3;i++)); do echo $i; done': 'for (( ... ))',
+          'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', 'for ((i=0;i<3;i++)); do echo $i; done': 'for (( ... ))',
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
     # The daemon does not descend from this test, so the watcher is told of it.
@@ -334,7 +350,7 @@ def life():
     for c in ('cat a.txt | tee z | perl -pe 1', 'echo a > z; cat z | perl -pe 1', 'trap : EXIT; echo ' + 'x' * 9000): same(['-c', c]) if len(c) < 8000 else run(SH, ['-c', c])
     time.sleep(.5); left = [f for f in os.listdir(tmp) if f.startswith(f'{pid}-')]; check('no files left', not left, left)
     # Who stops the caller stops the command, whoever runs it.
-    for i, c in enumerate(('sleep 43.{}; touch after{}', 'case x in [[:alpha:]]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; sleep 43.{0}; touch after{1}')):
+    for i, c in enumerate(('/usr/bin/sleep 43.{}; touch after{}', 'case x in [[:alpha:]]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; /usr/bin/sleep 43.{0}; touch after{1}')):
         c = c.format(f'{i}17', i); p = subprocess.Popen([SH, '-c', c], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def there(): return [q for q in processes().values() if q['ProcessId'] != p.pid and f'43.{i}17' in (q['CommandLine'] or '') and 'powershell' not in q['Name']]
         end = time.time() + 8
@@ -343,6 +359,9 @@ def life():
         end = time.time() + 5
         while there() and time.time() < end: pass
         check('is stopped with its caller: ' + c, not there(), there())
+    # The `sleep` in the daemon has no process: what comes after it must not happen.
+    P = [subprocess.Popen([SH, '-c', c], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) for c in ('sleep 2; touch woke1', 'echo a > z; sleep 2; touch woke2', 'for i in 1 2 3; do sleep 1; done; touch woke3')]
+    time.sleep(.8); [p.kill() for p in P]; [p.wait() for p in P]; time.sleep(3.5); woke = [f for f in os.listdir(d) if f.startswith('woke')]; check('a sleep ends with its caller', not woke, woke)
     # A reader that goes away stops it too.
     p = subprocess.Popen([SH, '-c', 'case x in [[:alpha:]]) while :; do echo line; done;; esac'], env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE); p.stdout.readline(); p.stdout.close()
     try: p.wait(10); ok = True
@@ -411,7 +430,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, inner, scripts, claude, strict, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, natively, scripts, claude, strict, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:

@@ -1,0 +1,172 @@
+nosuch
+%%
+
+
+nosuch
+%%
+echo a |
+ nosuch
+%%
+for i in 1; do
+nosuch
+done
+%%
+nosuch \
+ x
+nosuch
+%%
+cat <<E
+x
+E
+nosuch
+%%
+x=$(nosuch
+nosuch)
+%%
+eval "nosuch"
+%%
+
+eval "nosuch
+nosuch"
+%%
+f() { nosuch; }
+
+f
+%%
+f() {
+ cd nope
+ echo $?
+}
+
+f; f 2>/dev/null
+%%
+./nope
+%%
+src/nope a; echo $?
+%%
+cd nope
+%%
+cd a.txt || echo no
+%%
+cd a.txt/b
+%%
+cd nope/x && echo y
+%%
+cd nope 2>/dev/null; echo $?
+%%
+cd nope 2>&1 | cat
+%%
+if nosuch
+then :
+fi
+%%
+nosuch 2>/dev/null || echo ok
+%%
+set -e; nosuch; echo no
+%%
+set -e; cd nope; echo no
+%%
+set -euo pipefail; nosuch | cat; echo no
+%%
+nosuch 2>&1 | cat
+%%
+nosuch > n.txt; echo $?; cat n.txt
+%%
+nosuch 2> n.txt; cat n.txt
+%%
+nosuch &> n.txt; cat n.txt
+%%
+echo a | nosuch | cat; echo $?
+%%
+{ eval 'echo a
+
+nosuch'; } && echo x
+%%
+. ./inc.sh
+%%
+
+. ./inc.sh; nosuch
+%%
+! nosuch; echo $?
+%%
+nosuch >&2
+%%
+nosuch-x.y a b; echo "$?"
+%%
+python say.py 1; nosuch
+%%
+rm nope
+%%
+rm a.txt nope b.txt; ls
+%%
+rm src; echo $?
+%%
+rm -r nope; rm src a.txt; ls
+%%
+rm nope 2>/dev/null || echo gone
+%%
+rm nope 2>&1 | cat
+%%
+rm nope; echo b > c
+%%
+set -e; rm nope; echo no
+%%
+mkdir src; echo $?
+%%
+mkdir a.txt; mkdir q src w; ls
+%%
+mkdir nodir/x || echo no
+%%
+mkdir src 2>/dev/null; echo ok > src/k
+%%
+rm "no pe" "it's"
+%%
+rm nope/
+%%
+rm nope > o 2>&1; cat o
+%%
+rm nope 2> o; cat o
+%%
+grep -c a nope
+%%
+grep a nope; echo $?
+%%
+grep o a.txt nope
+%%
+grep -n o a.txt nope b.txt 2>/dev/null; echo $?
+%%
+grep -r a nope
+%%
+grep -q a nope || echo e
+%%
+grep -s a nope
+%%
+grep -c o a.txt nope 2>&1 | head -5
+%%
+grep -v o nope a.txt
+%%
+grep -i -l O nope a.txt
+%%
+echo $SHELL "$SHELL" ${SHELL}
+%%
+printf '\u00e9' | od -c
+%%
+printf '\u0041\U00000042\u20ac\U0001F600|\u41x\n'
+%%
+printf '\ue9 %s\n' a b | od -c
+%%
+echo a; sleep 0.1; echo b
+%%
+sleep 0.05 && echo k
+%%
+for i in 1 2; do echo $i; sleep 0.05s; done
+%%
+x=$(sleep 0.1; echo hi); echo $x
+%%
+echo a | sleep 0.1; echo $?
+%%
+sleep 0.05 0.05; echo k
+%%
+sleep 0
+%%
+f() { sleep 0.1; echo in; }; f; f

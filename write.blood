@@ -385,7 +385,7 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
     let end = p.steps[n - 1]
     let own = called(st, end)
     let deep = is_deep(ctx, end)
-    if own is .Some(f) { deep = f.odd == "" && (!all_known(f.body) || any_inner(f.body)) }
+    if own is .Some(f) { deep = f.odd == "" && (!all_known(f.body) || any_inner(f.body) || (ctx.sh.client != 0 && loops(f.body))) }
     let pos = input.pos
     g.mark = out.len()
     g.errs = st.errs.clone()
@@ -394,6 +394,12 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
     let before = st.clone()
     let why = ""
     if !deep {
+        if ctx.sh.client != 0 && holds_one([Chain { pipes: [p.clone()] }], true) {
+            // What came before a `sleep` shows while it lasts, and it keeps a thread.
+            if !g.slow && Info.slow(1) > SLOW_MOST && !g.wrote && !ctx.sh.strict { let _ = Info.slow(-1); fail Skip { why: "too many programs at once" } }
+            g.slow = true
+            show_now(ctx, mut st, mut g, mut out)?
+        }
         let done = try { run_pipe(ctx, p, mut st, mut input, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
         if done { return "" }
         input.pos = pos
@@ -671,6 +677,9 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
     st.saved = []
     st.loops = 0
     st.deep += 1
+    st.text = f.whole.clone()
+    st.above = f.above
+    st.from = f.from.clone()
     let rest = write_list(here, f.whole, f.body, mut st, mut input, mut g, "$tag-f", mut out)?
     if st.leave == 4u8 { st.leave = 0u8 }
     if rest != "" {
@@ -691,6 +700,9 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
     st.saved = outer.saved.clone()
     st.args = outer.args.clone()
     st.loops = outer.loops
+    st.text = outer.text.clone()
+    st.above = outer.above
+    st.from = outer.from.clone()
     rest
 }
 
@@ -701,7 +713,7 @@ priv fn write_inner(here: Ctx, src: str, s: Step, mut st: State, mut input: Inpu
     if i.list.len() == 0 { st.code = 0; return "" }
     let no = not_here(here, i.list, false)
     if no != "" { fail Skip { why: if i.file == "" { no } else { "$no in ${args[1]}" } } }
-    let outer = enter(i, mut st)
+    let outer = enter(i, s, mut st)
     let rest = write_list(here, i.text, i.list, mut st, mut input, mut g, "$tag-s", mut out)?
     let now = st.args.clone()
     leave(i, outer, mut st)
@@ -766,6 +778,12 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
     let k: u64 = 0
     while k < n {
         let row = if starts(p.steps[k]) { in_row(p, k) } else { 1 }
+        // One that is not there says so and ends. Whether the one before it notices is chance.
+        let lost: Option<(str, u64)> = if starts(p.steps[k]) { missing(here, st, p.steps[k])? } else { .None }
+        let unread = false
+        if lost is .None { for i in 1..row { if !unread && missing(here, st, p.steps[k + i])? is .Some(_) { row = i; unread = true } } }
+        if unread && !ctx.sh.strict { fail Skip { why: "a program that writes to one that is not there" } }
+        if lost is .Some(_) { row = 1 }
         if row > 1 && (ctx.sh.client == 0 && ctx.sh.raw) { row = 1 }
         let s = p.steps[k + row - 1].clone()
         let last = k + row == n
@@ -779,13 +797,21 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
         if apart && (s.call || !(s.act is .Plain)) { own.strict = true }
         if n > 1 { own.loops = 0 }
         let made = std.bytes.Bytes.new()
+        let halt = if unread { Stop { bytes: 1 } } else if last { Stop {} } else { stop_after(p, k + row - 1) ?? Stop {} }
         if g.hot.len() > 0 && (starts(s) || s.input.len() > 0 || s.act is .Plain) {
             let words: Vec<str> = []
             for w in s.words { words.push(fixed(w) ?? one(here, w.bits, mut own, "$tag-h")?) }
             for w in s.input { words.push(one(here, w.bits, mut own, "$tag-h")?) }
             if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
         }
-        if starts(s) || writer(s) || tees(s) {
+        if lost is .Some(l) {
+            let _ = expand(here, s.words, mut own, "$tag-x$k")?
+            flush_early(mut own, mut made)
+            if s.input.len() > 0 && !s.here { let f = one(here, s.input[0].bits, mut own, tag)?; if f != "/dev/null" { let _ = read(here, f)? } }
+            // Where the output goes counts for nothing: it has none.
+            grumble(complaint(here, own, s, l.0)?, s, mut own, mut made)?
+            own.code = l.1
+        } else if starts(s) || writer(s) || tees(s) {
             // Another program starts long after that was said, so it stays in front.
             if !tees(s) { later = "" }
             let first = p.steps[k]
@@ -825,6 +851,7 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
                 }
                 let args = expand(here, q.words, mut own, "$tag-x$i")?
                 if args.len() == 0 { fail Skip {} }
+                flush_early(mut own, mut made)
                 ran[i - k].args = args
                 ran[i - k].env = env
             }
@@ -843,7 +870,11 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
                 tee(here, args, feed.data, mut g)?
                 own.code = 0
                 if !s.silent { made.push_bytes(feed.data.view_of()) }
-            } else if writer(s) { write_tool(here, args, mut g)? } else if ctx.sh.client != 0 {
+            } else if writer(s) {
+                let said = write_tool(here, args, mut g)?
+                own.code = if said == "" { 0 } else { 1 }
+                if said != "" && !s.quiet { if s.merge { if !s.silent { made.push_str(said) } } else { own.errs.push(said) } }
+            } else if ctx.sh.client != 0 {
                 // It starts them itself. What there is so far comes first.
                 let free = g.boxes == 0
                 if last && to == "" && !g.slow {
@@ -854,11 +885,11 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
                 if s.to_err && !goes { fail Skip { why: "${args[0]} >&2 in this place" } }
                 if goes { if said != "" { speak(said, mut st, mut out); said = "" }; show_now(here, mut st, mut g, mut out)? }
                 gone = goes
-                launch_far(here, ran, feed, file, if goes && s.to_err { "!" } else if goes { "-" } else if last && to != "" { "+$to" } else { "|" }, if notes[k] != "" { "+${notes[k]}" } else if goes || (free && k == 0 && said == "") { "-" } else { "=" }, if last { Stop {} } else { stop_after(p, k + row - 1) ?? Stop {} }, mut own, mut later, mut g, "$tag-$k", mut made)?
+                launch_far(here, ran, feed, file, if goes && s.to_err { "!" } else if goes { "-" } else if last && to != "" { "+$to" } else { "|" }, if notes[k] != "" { "+${notes[k]}" } else if goes || (free && k == 0 && said == "") { "-" } else { "=" }, halt, mut own, mut later, mut g, "$tag-$k", mut made)?
                 if last && to != "" { gone = true }
-            } else if row > 1 { launch_row(here, ran, feed, own.piped || !last, if last { Stop {} } else { stop_after(p, k + row - 1) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? } else { launch(here, args, ran[0].env, feed, s, own.piped, if last { Stop {} } else { stop_after(p, k) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? }
+            } else if row > 1 { launch_row(here, ran, feed, own.piped || !last, halt, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? } else { launch(here, args, ran[0].env, feed, s, own.piped, halt, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? }
             if notes[k] != "" { own.errs.push(later); later = ""; put_now(notes[k], std.bytes.of_str(own.errs))?; own.errs = "" }
-            if tees(s) {} else if writer(s) { own.code = 0 } else if !last {
+            if tees(s) || writer(s) {} else if !last {
                 // From here on Bash can take over with what this printed.
                 if own.errs != "" { speak(own.errs, mut st, mut out); own.errs = "" }
                 g.mark = out.len()
@@ -904,6 +935,29 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
         // Written here, so a failure is one to tell about, not to run again.
         put_now(to, data.view_of())?
     }
+}
+
+/// What Bash says of a program that is not there, and `$?`. None when there is one, or it is not certain.
+priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs } fails { Skip } {
+    let name = fixed(s.words[0]) ?? return .None
+    if name == "timeout" || name == "git" || name.contains("\\") { return .None }
+    for f in st.funcs { if f.name == "command_not_found_handle" { return .None } }
+    if name.contains("/") {
+        if name.ends_with("/") || name.contains("//") { return .None }
+        let path = winpath(ctx, name) catch { _ => return .None }
+        if (std.sys.Fs.exists(path) catch { _ => return .None }) && (std.sys.Fs.stat(path)?.kind catch { _ => return .None }) is .Dir { return .Some(("$name: Is a directory", 126)) }
+        return if first_gone(path) is .Some(why) { if why == "No such file or directory" { .Some(("$name: $why", 127)) } else { .None } } else { .None }
+    }
+    let sh = ctx.sh.clone()
+    if st.path != "" { sh.direct = with_vars(sh.direct, ["PATH=${st.path}"]) }
+    let path = of_vars(sh.direct, "PATH") ?? return .None
+    for dir in path.split(";") {
+        if dir == "" { continue }
+        if !dir.contains(":") { return .None }
+        for end in ["", ".exe", ".lnk"] { if std.sys.Fs.exists("$dir\\$name$end") catch { _ => true } { return .None } }
+    }
+    if batch(sh, name, ctx.cwd, []) is .Some(_) { return .None }
+    .Some(("$name: command not found", 127))
 }
 
 /// Takes back what was said last.
@@ -1222,9 +1276,17 @@ priv fn tee(ctx: Ctx, args: Vec<str>, data: std.bytes.Bytes, mut g: Got) needs {
     }
 }
 
-/// `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done.
-priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
-    if args[0] == "sed" { sed_in_place(ctx, args, mut g)?; return }
+/// A name as GNU programs show it: in quotes, if they need no others.
+priv fn shown_name(n: str) -> str fails { Skip } {
+    for c in std.bytes.of_str(n) { if c < ' ' || c > '~' || c == '\'' { fail Skip {} } }
+    "'$n'"
+}
+
+/// `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done. Returns what it
+/// has to complain about.
+priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) -> str needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    if args[0] == "sed" { sed_in_place(ctx, args, mut g)?; return "" }
+    let said = ""
     let flags = ""
     let names: Vec<str> = []
     for a in args[1..] { if a.starts_with("-") { if a.starts_with("--") || a.len() < 2 { fail Skip {} }; flags.push(a[1..]) } else { names.push(a.clone()) } }
@@ -1262,8 +1324,16 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
             }
         },
         "mkdir" => {
+            let make: Vec<str> = []
             for i in 0..paths.len() {
                 let t = kind_at(paths[i])?
+                if !flags.contains("p") {
+                    // One that is made here first is another matter.
+                    for j in 0..i { if same_path(paths[i], paths[j]) || inside(paths[i], paths[j]) { fail Skip {} } }
+                    let why = if t != 'n' { "File exists" } else if kind_at(folder(paths[i]))? == 'd' { "" } else { first_gone(folder(paths[i])) ?? fail Skip {} }
+                    if why != "" { said.push("mkdir: cannot create directory ${shown_name(names[i])?}: $why\n"); continue }
+                }
+                make.push(paths[i].clone())
                 if t == 'f' || (t == 'd' && !flags.contains("p")) { fail Skip {} }
                 if !flags.contains("p") { in_folder(paths[i])? } else {
                     // The first folder that is there must be one.
@@ -1273,8 +1343,8 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
                 }
                 for j in 0..i { if same_path(paths[i], paths[j]) && !flags.contains("p") { fail Skip {} } }
             }
-            g.wrote = true
-            for p in paths { std.sys.Fs.make_dir_all(p) catch { _ => fail Skip {} } }
+            if make.len() > 0 { g.wrote = true }
+            for p in make { std.sys.Fs.make_dir_all(p) catch { _ => fail Skip {} } }
         },
         "touch" => {
             for i in 0..paths.len() { if kind_at(paths[i])? == 'd' || names[i].ends_with("/") { fail Skip {} }; in_folder(paths[i])? }
@@ -1288,9 +1358,12 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
             for i in 0..paths.len() {
                 let n = names[i]
                 match kind_at(paths[i])? {
-                    'n' => if !flags.contains("f") || n.ends_with("/") { fail Skip { why: "rm: $n is not there" } },
+                    'n' => {
+                        if first_gone(paths[i]) is .Some(why) { if !flags.contains("f") { said.push("rm: cannot remove ${shown_name(n)?}: $why\n") } else if n.ends_with("/") { fail Skip {} } } else { fail Skip { why: "rm: $n is not there" } }
+                    },
                     'f' => { if n.ends_with("/") { fail Skip {} }; files.push(paths[i].clone()) },
                     _ => {
+                        if !(flags.contains("r") || flags.contains("R")) { said.push("rm: cannot remove ${shown_name(n)?}: Is a directory\n"); continue }
                         // Only folders inside this one, or temporary ones.
                         if !(flags.contains("r") || flags.contains("R")) || n.contains(":") || (n.starts_with("/") && !(n.starts_with("/tmp/") && n.len() > 6)) { fail Skip { why: if flags.contains("r") || flags.contains("R") { "rm -r of a folder outside of this one: $n" } else { "rm: $n is a folder" } } }
                         for part in n.split("/") { if part == "." || part == ".." { fail Skip {} } }
@@ -1298,7 +1371,7 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
                     },
                 }
             }
-            g.wrote = true
+            if files.len() + dirs.len() > 0 { g.wrote = true }
             for f in files { std.sys.Fs.remove(f) catch { _ => fail Skip {} } }
             for d in dirs { std.sys.Fs.remove_tree(d) catch { _ => fail Skip {} } }
         },
@@ -1342,6 +1415,7 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
             }
         },
     }
+    said
 }
 
 priv fn same_path(a: str, b: str) -> bool { tidy_path(a) == tidy_path(b) }

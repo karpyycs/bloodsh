@@ -96,8 +96,42 @@ pub fn check(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip
     }
 }
 
+/// `\\u20ac` and `\\U0001F600`, from the `u` on: UTF-8 where the locale is. Without one Bash knows single bytes only,
+/// and says the others as they were written.
+priv fn letter_by_number(ctx: Ctx, f: [u8], mut i: u64, mut out: std.bytes.Bytes) fails { Skip } {
+    let most: u64 = if f[i] == 'u' { 4 } else { 8 }
+    i += 1
+    let v: u64 = 0
+    let n: u64 = 0
+    while i < f.len() && n < most {
+        let c = f[i]
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else { break }
+        v = v * 16 + d
+        n += 1
+        i += 1
+    }
+    if n == 0 || v == 0 || v > 0x10FFFF { fail Skip { why: "an odd \\u in printf" } }
+    if v < 128 { out.push_byte(v.to_u8()); return }
+    let locale = ""
+    for name in ["LANG", "LC_CTYPE", "LC_ALL"] { if of_vars(ctx.sh.env, name) is .Some(x) { if x != "" { locale = std.text.ascii_upper_str(x) } } }
+    if locale.ends_with("UTF-8") || locale.ends_with("UTF8") {
+        if v < 0x800 { out.push_byte((0xC0 + v / 64).to_u8()) } else {
+            if v < 0x10000 { out.push_byte((0xE0 + v / 4096).to_u8()) } else { out.push_byte((0xF0 + v / 262_144).to_u8()); out.push_byte((0x80 + v / 4096 % 64).to_u8()) }
+            out.push_byte((0x80 + v / 64 % 64).to_u8())
+        }
+        out.push_byte((0x80 + v % 64).to_u8())
+        return
+    }
+    if locale != "" && locale != "C" && locale != "POSIX" { fail Skip { why: "\\u in printf with this locale" } }
+    if v < 256 { out.push_byte(v.to_u8()); return }
+    let wide: u64 = if v < 0x10000 { 4 } else { 8 }
+    out.push_str(if wide == 4 { "\\u" } else { "\\U" })
+    let digits = std.bytes.of_str("0123456789ABCDEF")
+    for k in 0..wide { let t = v; for _ in 0..wide - 1 - k { t = t / 16 }; out.push_byte(digits[t % 16]) }
+}
+
 /// `printf` with `%s`, `%d`, `%%`, a width, and the usual escapes. Repeats until the words run out.
-pub fn print_format(args: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
+pub fn print_format(ctx: Ctx, args: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
     if args.len() < 2 || args[1].starts_with("-") { fail Skip {} }
     let f = std.bytes.of_str(args[1])
     let next: u64 = 2
@@ -109,6 +143,7 @@ pub fn print_format(args: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
             i += 1
             if c == '\\' {
                 if i >= f.len() { fail Skip {} }
+                if f[i] == 'u' || f[i] == 'U' { letter_by_number(ctx, f, mut i, mut out)?; continue }
                 match f[i] { 'n' => out.push_byte('\n'), 't' => out.push_byte('\t'), 'r' => out.push_byte('\r'), '\\' => out.push_byte('\\'), '"' => out.push_byte('"'), _ => fail Skip {} }
                 i += 1
                 continue

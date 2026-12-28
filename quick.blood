@@ -101,10 +101,16 @@ struct State {
     /// See `Shell.far`: for `cwd` and for `old`.
     far: bool = false
     far_old: bool = false
+    /// For what Bash says itself: how many lines stand above `text`, the file it is from, and whether it is in `$(...)`.
+    above: u64 = 0
+    from: str = ""
+    within: bool = false
+    /// What a `$(...)` said on stderr where that goes with the output: it comes before what its command prints.
+    early: str = ""
 }
 
 /// `whole` is the text that `body` has its places in.
-struct Func { name: str, body: Vec<Chain>, src: str, whole: str, odd: str }
+struct Func { name: str, body: Vec<Chain>, src: str, whole: str, odd: str, above: u64 = 0, from: str = "" }
 struct Saved { name: str, had: Option<str> }
 
 /// What a step can read. In a loop, `read` takes one line at a time and the rest stays.
@@ -116,7 +122,7 @@ struct Part { data: Vec<u8>, state: State, end: u8, why: str = "" }
 /// Whether `quick` might change something with it.
 pub fn could_change(cmd: str) -> bool {
     let list = parse(cmd) catch { _ => return false }
-    !all_known(list) || any_inner(list)
+    !all_known(list) || any_inner(list) || loops(list)
 }
 
 /// Runs `job` if every part of it is understood; otherwise fails with `Skip` and nothing has changed.
@@ -155,12 +161,13 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
             wrote = true
         } else if l { late = true } else { fail Skip { why } }
     } }
+    flush_early(mut st, mut out)
     Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, apart: st.errs.clone(), why: because, args: st.args.clone() }
 }
 
 pub fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
 
-/// Whether there is a `while` or `until` in it.
+/// Whether there is a `while`, an `until` or a `sleep` in it: then what came before has to show.
 priv fn loops(list: Vec<Chain>) -> bool { holds_one(list, true) }
 
 /// Whether there is an `eval` or `source` in it: only when it runs does it show what that does.
@@ -173,9 +180,12 @@ pub fn is_inner(s: Step) -> bool {
     name == "eval" || name == "source" || name == "."
 }
 
+priv fn sleeps(s: Step) -> bool { s.act is .Plain && s.words.len() > 0 && !s.call && (fixed(s.words[0]) ?? "") == "sleep" }
+
 priv fn holds_one(list: Vec<Chain>, a_loop: bool) -> bool {
     for c in list { for p in c.pipes { for s in p.steps {
         if !a_loop && is_inner(s) { return true }
+        if a_loop && sleeps(s) { return true }
         match s.act {
             .While { cond, body, .. } => if a_loop || holds_one(cond, a_loop) || holds_one(body, a_loop) { return true },
             .Group { body, .. } => if holds_one(body, a_loop) { return true },
@@ -345,6 +355,37 @@ priv fn keep_set(mut st: State, from: State) {
     st.errs.push(from.errs)
 }
 
+/// Bash's own complaint about `s`: `/usr/bin/bash: line 3: nosuch: command not found`.
+pub fn complaint(ctx: Ctx, st: State, s: Step, text: str) -> str fails { Skip } {
+    for c in std.bytes.of_str(text) { if c < ' ' || c > '~' { fail Skip { why: "an odd name in what Bash says" } } }
+    if !ctx.sh.strict {
+        // In `$(...)` over several lines Bash counts in its own way, and a long line comes to it as a file.
+        if st.within && st.text.contains("\n") { fail Skip { why: "the line number in $$(...)" } }
+        if ctx.sh.client == 0 && st.text.len() > LONG_CMD { fail Skip { why: "the name of a long command" } }
+    }
+    let who = if st.from != "" { st.from.clone() } else if ctx.sh.client == 0 { "/usr/bin/bash" } else if st.zero is .Some(z) { z.clone() } else { "/usr/bin/bash" }
+    "$who: line ${line_of(st, s)}: $text\n"
+}
+
+/// The line that `s` starts on, as Bash counts.
+pub fn line_of(st: State, s: Step) -> u64 {
+    let b = std.bytes.of_str(st.text)
+    st.above + std.bytes.count_byte(b[..std.num.min(s.at, b.len())], '\n') + 1
+}
+
+/// Puts a complaint of `s` where its stderr goes.
+pub fn grumble(text: str, s: Step, mut st: State, mut out: std.bytes.Bytes) fails { Skip } {
+    if s.quiet { return }
+    if st.strict { fail Skip {} }
+    if st.piped && !s.merge { st.errs.push(text) } else { out.push_str(text) }
+}
+
+pub fn flush_early(mut st: State, mut out: std.bytes.Bytes) {
+    if st.early == "" { return }
+    if st.piped { st.errs.push(st.early) } else { out.push_str(st.early) }
+    st.early = ""
+}
+
 /// `list` on its own, for running beside others.
 priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let st = base.clone()
@@ -355,6 +396,7 @@ priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { 
     try {
         for i in 0..list.len() { run_chain(ctx, list[i], mut st, mut nothing(), "$tag-$i", mut out)?; if st.leave != 0u8 { break } }
     } catch { Skip { late, why, .. } => { end = if late { 2u8 } else { 1u8 }; because = why } }
+    flush_early(mut st, mut out)
     Part { data: std.bytes.Bytes.into_vec(move out), state: st, end, why: because }
 }
 
@@ -573,7 +615,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
         .Def { name, body, src, odd } => {
             let kept: Vec<Func> = []
             for f in st.funcs { if f.name != name { kept.push(f.clone()) } }
-            kept.push(Func { name: name.clone(), body: body.clone(), src: src.clone(), whole: st.text.clone(), odd: odd.clone() })
+            kept.push(Func { name: name.clone(), body: body.clone(), src: src.clone(), whole: st.text.clone(), odd: odd.clone(), above: st.above, from: st.from.clone() })
             st.funcs = kept
             st.code = 0
         },
@@ -602,6 +644,10 @@ priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag:
     let args_before = st.args.clone()
     let saved_before = st.saved.clone()
     let loops = st.loops
+    let at_before = (st.text.clone(), st.above, st.from.clone())
+    st.text = f.whole.clone()
+    st.above = f.above
+    st.from = f.from.clone()
     st.args = args[1..].to_vec()
     st.saved = []
     st.loops = 0
@@ -616,6 +662,9 @@ priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag:
     st.saved = saved_before
     st.args = args_before
     st.loops = loops
+    st.text = at_before.0
+    st.above = at_before.1
+    st.from = at_before.2
 }
 
 priv fn drop_var(mut st: State, name: str) {
@@ -854,9 +903,11 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             if s.shared && !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
         }
         if !ran || s.shared || s.own { st.code = 0 }
+        flush_early(mut st, mut out)
         return
     }
     let args = expand(ctx, s.words, mut st, tag)?
+    flush_early(mut st, mut out)
     if args.len() == 0 { fail Skip {} }
     if args[0] != "env" && args[0] != "printenv" { st.ran = true }
     if s.call {
@@ -883,7 +934,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     match args[0] {
         "read" => { if ctx.sh.typed && input.feed is .None && !input.shut { fail Skip { why: "piped stdin for read" } }; st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
         "[" | "test" => { st.code = if check(ctx, args)? { 0 } else { 1 }; return },
-        "printf" => { let mark = out.len(); print_format(args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return },
+        "printf" => { let mark = out.len(); print_format(ctx, args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return },
         "break" | "continue" => {
             if args.len() > 1 || st.loops == 0 { fail Skip {} }
             st.leave = if args[0] == "break" { 1u8 } else { 2u8 }
@@ -903,6 +954,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             }
             let back = args.len() == 2 && args[1] == "-"
             if args.len() > 2 || (args.len() == 2 && args[1].starts_with("-") && !back) || (back && st.old == "") { fail Skip {} }
+            if args.len() == 2 && !back { if no_folder(ctx, args[1])? is .Some(why) { grumble(complaint(ctx, st, s, "cd: ${args[1]}: $why")?, s, mut st, mut out)?; st.code = 1; return } }
             let to = move_to(ctx, if back { st.old.clone() } else if args.len() == 2 { args[1].clone() } else { home(ctx)? })?
             if real {
                 let there = ctx.clone()
@@ -935,7 +987,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             return
         },
         "set" => { set_flags(args, mut st)?; st.code = 0; return },
-        "eval" | "source" | "." => { run_inner(ctx, args, mut st, mut input, tag, mut out)?; return },
+        "eval" | "source" | "." => { run_inner(ctx, args, s, mut st, mut input, tag, mut out)?; return },
         "hash" | "typeset" | "shopt" | "alias" | "unalias" => { st.code = names_tool(ctx, args, s, mut st)?; return },
         "shift" => {
             let n = if args.len() == 1 { 1 } else if args.len() == 2 { whole(args[1]) ?? fail Skip {} } else { fail Skip {} }
@@ -1004,6 +1056,27 @@ priv fn in_temp(ctx: Ctx, path: str) -> bool {
     let p = std.text.ascii_lower_str(path).replace("\\", "/")
     let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
     p == tmp || p.starts_with("$tmp/")
+}
+
+/// Why `cd to` can't go there. None when it can, or when Bash has to say.
+priv fn no_folder(ctx: Ctx, to: str) -> Option<str> needs { std.sys.Fs } fails { Skip } {
+    if to == "" || to.contains("..") || to.contains("//") { return .None }
+    let path = winpath(ctx, to)?
+    first_gone(path)
+}
+
+/// Nothing if `path` is a folder. Otherwise what a program is told that wants one there; None when that is not certain.
+pub fn first_gone(path: str) -> Option<str> needs { std.sys.Fs } {
+    if std.sys.Fs.exists(path) catch { _ => return .None } {
+        let k = std.sys.Fs.stat(path)?.kind catch { _ => return .None }
+        return if k is .File { .Some("Not a directory") } else { .None }
+    }
+    for end in [".exe", ".lnk"] { if std.sys.Fs.exists("$path$end") catch { _ => true } { return .None } }
+    let up = folder(path)
+    if up.len() < 4 || up.len() >= path.len() { return .Some("No such file or directory") }
+    if !(std.sys.Fs.exists(up) catch { _ => return .None }) { return first_gone(up) }
+    let k = std.sys.Fs.stat(up)?.kind catch { _ => return .None }
+    if k is .Dir { .Some("No such file or directory") } else if k is .File { .Some("Not a directory") } else { .None }
 }
 
 /// The folder `cd to` ends up in, without `.` and `..`.
@@ -1079,6 +1152,12 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs }
     if name == "HOME" { return .Some(home(ctx)?) }
     if name == "0" { if ctx.sh.client == 0 { fail Skip {} }; return .Some(if st.zero is .Some(z) { z.clone() } else { "/usr/bin/bash" }) }
     if has(st.gone, name) { return .None }
+    if name == "SHELL" {
+        let v = var_shown(ctx, st, name)?
+        // Never this program, whatever name it has.
+        if v is .Some(x) { if !is_ours(x) { return v } }
+        return .Some("/usr/bin/bash")
+    }
     if !may_set(name) { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
@@ -1140,14 +1219,19 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Run { list, .. } => {
             let own = st.clone()
             own.loops = 0
-            own.strict = true
-            own.piped = false
+            // What it says goes where that of the command around it goes, whatever is redirected there.
+            own.strict = false
+            own.piped = true
+            own.errs = ""
+            own.early = ""
+            own.within = true
             // A failure in there ends nothing.
             own.exits = false
             own.calm = 0
             let out = std.bytes.Bytes.new()
             run_list(ctx, list, mut own, mut nothing(), "$tag-r", mut out)?
             st.code = own.code
+            if own.errs != "" && !st.deaf { if st.strict { fail Skip {} }; if st.piped { st.errs.push(own.errs) } else { st.early.push(own.errs) } }
             if std.bytes.find_byte(out.view_of(), 0, out.len(), 0) < out.len() { fail Skip {} }
             while out.len() > 0 && out.byte(out.len() - 1) == '\n' { out.truncate(out.len() - 1) }
             std.bytes.Bytes.into_str(move out) catch { _ => fail Skip {} }

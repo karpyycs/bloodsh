@@ -29,6 +29,7 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          Without it they start one themselves, which ends after 30 idle minutes
   --stop                 ends it and all that it started, right after the commands that run
   --status               whether it runs, and which settings are on
+  --daemon               is that daemon itself, in this window
 
 Variables:
 
