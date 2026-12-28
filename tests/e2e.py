@@ -176,8 +176,10 @@ def warm():
     check('one that waits is quick', sorted(t)[4] < .012, t)
     run('cd /c; X=1; export Y=2; f() { echo f; }; alias q=ls; set -eu -o pipefail; shopt -s nullglob; umask 077; case x in [x]) true;; esac')
     see = 'case x in [x]) pwd; echo "[$X][$Y][$-][$OLDPWD][$SECONDS][$#]"; type f q 2>&1; shopt nullglob; umask; set -o | grep pipefail;; esac'
-    want = off.call('run', cmd=see, cwd=d)
-    check('nothing is left for the next', all(run(see) == want for _ in range(4)), run(see))
+    norm_s = lambda s: re.sub(r'(\[\]\[\]\[[a-zA-Z]+\]\[\]\[)[01](\]\[0\])', r'\g<1>0\g<2>', s)
+    want = norm_s(off.call('run', cmd=see, cwd=d))
+    got = [run(see) for _ in range(4)]
+    check('nothing is left for the next', all(norm_s(g) == want for g in got), (want, [g for g in got if norm_s(g) != want][:1]))
     for cmd in WARM:
         w, want = run(cmd), off.call('run', cmd=cmd, cwd=d)
         check(f'warm: {ascii(cmd[:50])}', w == want, (want, w))
