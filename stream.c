@@ -172,8 +172,8 @@ int64_t bloodsh_read(uint64_t run, uint64_t ms, uint8_t *out, size_t out_len) {
         HANDLE both[2] = {r->at.hEvent, ends(r)};
         DWORD w = WaitForMultipleObjects(2, both, FALSE, ms > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)ms), got = 0;
         if (w == WAIT_TIMEOUT) return -1;
-        // Gone: all it wrote itself was there before that.
-        if (w != WAIT_OBJECT_0 && WaitForSingleObject(r->at.hEvent, 0) != WAIT_OBJECT_0) { r->ended = 1; continue; }
+        // Gone: all it wrote itself was there before that, though an overlapped read may still be finishing.
+        if (w != WAIT_OBJECT_0 && WaitForSingleObject(r->at.hEvent, 150) != WAIT_OBJECT_0) { r->ended = 1; continue; }
         int first = r->reading == 2;
         r->reading = 0;
         if (!GetOverlappedResult(r->out, &r->at, &got, FALSE)) r->ended = 1;
