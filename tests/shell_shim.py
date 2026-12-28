@@ -130,7 +130,7 @@ def inner():
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 # Where Bash still takes over in `native.txt`.
-NOT_YET = re.compile(r"\\\n|2>&1 \| cat$|it's|trap|xe9|:0:1|alpha|\$\{a\[@\]:1|declare -A|a\[5\]|\[2\]=|BASH_SOURCE|PIPESTATUS|a\[0\]\+=|export a;|local_g|a=\(false\)|cat a.txt; timeout|\$\{a\[3\]|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
+NOT_YET = re.compile(r"c=nosuch|c=trap|<<E \\\n|a \\$|timeout 5 nosuch|trap|xe9|:0:1|alpha|\$\{a\[@\]:1|declare -A|a\[5\]|\[2\]=|BASH_SOURCE|PIPESTATUS|a\[0\]\+=|export a;|local_g|a=\(false\)|cat a.txt; timeout|\$\{a\[3\]|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
 NEAR = {'inc.sh': 'echo x\nnosuch\n', 'crlf.txt': 'a\r\nb\r\n', 'crlf.py': 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n', 'count.py': 'open("runs.txt", "a").write("x")\nprint("k")\n'}
 def natively():
     """What needed Bash once: complaints of Bash and its tools, `$SHELL`, `sleep`, `\\u`, programs in `$(...)`, arrays. None may start for them."""

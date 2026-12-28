@@ -60,6 +60,8 @@ pub struct Step {
     own: bool = false
     /// `declare -a`: like `local`, but only in a function.
     loose: bool = false
+    /// `rm`, `cp` and the like as Git's own program.
+    real: bool = false
     /// It calls a function of this line. `outright` is `command x` and `builtin x`: never a function.
     call: bool = false
     outright: bool = false
@@ -150,7 +152,8 @@ priv fn ends_word(b: [u8], i: u64) -> bool {
 }
 
 priv fn blanks(b: [u8], mut p: Pos) {
-    while p.i < b.len() && (b[p.i] == ' ' || b[p.i] == '\t') { p.i += 1 }
+    // A `\` at the end of a line joins it with the next.
+    while p.i < b.len() && (b[p.i] == ' ' || b[p.i] == '\t' || (b[p.i] == '\\' && byte(b, p.i + 1) == '\n')) { p.i += if b[p.i] == '\\' { 2 } else { 1 } }
     if byte(b, p.i) == '#' { while p.i < b.len() && b[p.i] != '\n' { p.i += 1 } }
 }
 
@@ -776,7 +779,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             quoted_bits(b, mut p, mut w, false, depth)?
         } else if c == '\\' {
             if p.i + 1 >= n || b[p.i + 1] == '\r' { fail Skip {} }
-            if b[p.i + 1] == '\n' { fail Skip {} }
+            if b[p.i + 1] == '\n' { p.i += 2; continue }
             let e = p.i + 2
             while e < n && (b[e] & 0xC0u8) == 0x80u8 { e += 1 }
             put(mut w, b[p.i + 1..e], false)?
@@ -953,7 +956,7 @@ priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) f
         if c == '`' { fail Skip { why: "`...`" } }
         if c == '\\' {
             let d = byte(b, p.i + 1)
-            if d == '\n' { fail Skip {} }
+            if d == '\n' { p.i += 2; continue }
             if d == '\\' || d == '$' || d == '`' || (d == '"' && !whole) { t.push_byte(d); p.i += 2; continue }
         }
         if c == '$' {

@@ -460,3 +460,102 @@ python code.py 3 | cat; echo "$PIPESTATUS"; python code.py 4 | cat; echo "${PIPE
 python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)" | cat
 %%
 x=$(python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)"); echo $x
+%%
+rm nope 2>&1 | cat
+%%
+mkdir q r | cat; ls
+%%
+rm "no pe" "it's"
+%%
+cat "it's"; ls "it's"
+%%
+echo a \
+  b
+%%
+echo "a \
+b"; echo 'a \
+b'
+%%
+python say.py x \
+  y 2>/dev/null | \
+  cat
+%%
+touch nodir/x; echo $?
+%%
+rmdir nope; echo $?; mkdir e; rmdir e; echo $?; mkdir -p e/f; rmdir e; echo $?
+%%
+cp nope x; echo $?; mv nope x; echo $?
+%%
+cp a.txt nodir/x; echo $?; cp src x; echo $?
+%%
+cp -r src s2; ls s2; mv s2 s3; ls s3; cp a.txt n.txt; cat n.txt
+%%
+ln -s a.txt l 2>/dev/null; chmod +x a.txt; echo $?; ln a.txt h; cat h
+%%
+c=(python say.py "a b"); "${c[@]}" 2>/dev/null; c=(echo hi "a b"); "${c[@]}"
+%%
+c=python; $c say.py 1 2>/dev/null; $c code.py 3; echo $?
+%%
+timeout 2 cat a.txt; timeout 5 echo hi; echo $?
+%%
+timeout 5 nosuch; echo $?; timeout 0.5 sleep 3; echo $?
+%%
+a=(1 2); a[0]+=5; echo "${a[@]} ${#a[0]}"
+%%
+touch x.txt; ls; date +%Y | wc -c; stat -c %s a.txt; du -s src | wc -l; tee o.txt < a.txt; md5sum a.txt; sha256sum a.txt | cut -c1-8; basename /a/b.c .c; dirname /a/b; realpath a.txt | grep -c a; readlink -f a.txt | grep -c a
+%%
+f() { local c=(python say.py "$@"); "${c[@]}" 2>/dev/null; }; f "a b" c; for c in echo printf; do $c x; done
+%%
+g() { echo "g $1"; }; c=g; $c 1; c="echo -n a"; $c b; "$c" 2>/dev/null; echo $?
+%%
+c=nosuch; $c x; echo $?; c=; $c echo hi; echo $?
+%%
+python count.py; c=trap; $c : EXIT; cat runs.txt
+%%
+c=python; x=$($c say.py 4 2>/dev/null); echo "${x:-none}" | wc -l; $c code.py 0 | cat; $c code.py 5 || echo "no $?"
+%%
+git --version \
+  | cut -c1-3 \
+  && echo yes \
+  || echo no
+%%
+cat <<E \
+  | sort
+b \
+c
+a
+E
+%%
+for f in a.txt \
+         b.txt; do
+  echo "$f" \
+    x
+done; if [ -f a.txt ] \
+  && [ -f b.txt ]; then echo both; fi
+%%
+x=a\
+b; echo "$x" ec\
+ho; echo 'a\
+b' "c\\
+d" # e \
+echo f
+%%
+a=(1 \
+  2 \
+); echo "${#a[@]}"
+%%
+echo a \
+%%
+cp a.txt b.txt nodir; echo $?; cp a.txt a.txt; echo $?; mv a.txt a.txt; echo $?
+%%
+cp -p a.txt c.txt && cmp a.txt c.txt && echo same; cp -v a.txt d.txt; mv -v d.txt e.txt; rm -v e.txt
+%%
+mkdir -v q; rmdir -v q; touch -d 2020-01-02 t; date -r t +%Y; ls -l t | wc -l
+%%
+mkdir -p q/r; cp a.txt q; rm -r q | cat; ls -d q; cp -r src q 2>&1 | wc -l; ls q
+%%
+rm -rf nope src/m.py; ls src; rm src; echo $?; rm -d src; echo $?
+%%
+while read l; do cp nope "$l"; echo "$l"; done < a.txt
+%%
+timeout 3 grep -c o a.txt b.txt; timeout 3 cp a.txt z.txt; cat z.txt; printf 'b\na\n' | timeout 3 sort

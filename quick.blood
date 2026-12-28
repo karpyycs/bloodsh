@@ -154,6 +154,25 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
     // One that may go on for ever has to show what it prints while it does.
     let reads = all_known(list) && !any_inner(list) && !(sh.client != 0 && loops(list))
     if sh.client != 0 && !reads { ctx.until += LONG_NS }
+    if reads && sh.client != 0 {
+        // Where one of ours can't do it, Git's own may: that is for the other way.
+        let real = false
+        for c in list { for p in c.pipes { for s in p.steps { if has_real(ctx, s) { real = true } } } }
+        if real {
+            let again = Input { data: input.data.clone(), pos: input.pos, feed: input.feed.clone(), shared: input.shared, shut: input.shut }
+            let before = st.clone()
+            let fine = try { run_list(ctx, list, mut st, mut input, "", mut out)?; true } catch { Skip { late: l, .. } => { if l { late = true }; l } }
+            if fine {
+                flush_early(mut st, mut out)
+                return Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, apart: st.errs.clone(), why: because, args: st.args.clone() }
+            }
+            input = again
+            st = before
+            out.clear()
+            reads = false
+            ctx.until += LONG_NS
+        }
+    }
     try { if reads { run_list(ctx, list, mut st, mut input, "", mut out)? } else { rest = run_writes(ctx, job.cmd, list, mut st, mut input, mut wrote, mut because, mut out)? } } catch { Skip { late: l, lost, why } => {
         if lost || (wrote && !l) {
             // It has begun, so all that is left is to say so.

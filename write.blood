@@ -10,7 +10,9 @@ const WRITERS: [str; 6] = ["rmdir", "mkdir", "touch", "rm", "cp", "mv"]
 const RM_MOST: u64 = 2_000
 const FEED_MOST: u64 = 1_000_000
 
-priv fn writer(s: Step) -> bool {
+priv fn writer(s: Step) -> bool { !s.real && writes(s) }
+
+priv fn writes(s: Step) -> bool {
     if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.call { return false }
     let name = fixed(s.words[0]) ?? ""
     for w in WRITERS { if w == name { return true } }
@@ -27,6 +29,7 @@ pub fn in_place(s: Step) -> bool {
 
 /// One of the programs `direct.blood` may start, and not a `git` that only reads.
 priv fn starts(s: Step) -> bool {
+    if s.real { return true }
     if !(s.act is .Plain) || s.words.len() == 0 || s.call || tees(s) { return false }
     let name = fixed(s.words[0]) ?? ""
     if name == "git" {
@@ -38,9 +41,12 @@ priv fn starts(s: Step) -> bool {
     can_start(name)
 }
 
+/// `timeout` starts a program, never what Bash or we have under that name.
+priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs", "env"], name)) }
+
 /// `timeout 5 node x`, `timeout 2m x`: the seconds. Other forms are the real one's.
 priv fn time_of(s: Step) -> Option<u64> {
-    if s.words.len() < 3 || !(can_start(fixed(s.words[2]) ?? "") || (fixed(s.words[2]) ?? "") == "sleep") { return .None }
+    if s.words.len() < 3 || !may_time(fixed(s.words[2]) ?? "") { return .None }
     let t = fixed(s.words[1])?
     let n = whole(if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() })?
     if t.ends_with("m") && n < 60 { n *= 60 }
@@ -196,7 +202,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
             if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return "$name that may read the file it writes" } } }
             if writer(s) {
-                if p.steps.len() > 1 || s.to_err { return "$name in a pipeline" }
+                if s.to_err || (p.steps.len() > 1 && name == "sed") { return "$name in a pipeline" }
             } else if tees(s) {
                 if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return "tee in this place" }
             } else if starts(s) {
@@ -215,7 +221,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
                     for w in conds[0].words { some.push(blank(w)) }
                     bare.act = .Test { conds: [Cond { link: .First, words: some }] }
                 } }
-                if !all_known([Chain { pipes: [Pipe { link: .First, steps: [bare.clone()], flip: false }] }]) { return unknown_in(bare) }
+                if !all_known([Chain { pipes: [Pipe { link: .First, steps: [bare.clone()], flip: false }] }]) { let why = unknown_in(bare); if why != "" { return why } }
             }
         }
     } }
@@ -407,12 +413,33 @@ priv fn bash_does(ctx: Ctx, script: str, cwd: str, mut st: State, tag: str, mut 
 
 const NESTED: str = "a program or a write inside $$(...)"
 
+/// Those we have ourselves that only read, are no part of Bash and never start anything: Git has them as programs.
+const REAL: [str; 35] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
+
+/// Whether Git's own program can take over a step that ours can't do. Only for a shell: over MCP Bash has a way of its own.
+priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
+    if ctx.sh.client == 0 || s.real || !(s.act is .Plain) || s.call || s.words.len() == 0 { return false }
+    let name = fixed(s.words[0]) ?? return false
+    if !has(REAL.to_vec(), name) && name != "cat" && name != "grep" { return false }
+    // `sort --compress-program=sh`
+    for w in s.words[1..] { if (fixed(w) ?? "").starts_with("--c") && name == "sort" { return false } }
+    let exe = find_exe(ctx.sh, name, ctx.cwd) ?? return false
+    of_git(ctx.sh, exe)
+}
+
+/// Whether the command is in a variable, as in `$cmd x` and `"$${cmd[@]}"`: what it is shows when it runs.
+priv fn from_var(s: Step) -> bool {
+    if !(s.act is .Plain) || s.words.len() == 0 || s.call || fixed(s.words[0]) is .Some(_) { return false }
+    for b in s.words[0].bits { match b { .Text { .. } => {}, .Var { .. } => {}, .Item { .. } => {}, .List { .. } => {}, _ => return false } }
+    true
+}
+
 /// What in a step is not known.
 priv fn unknown_in(s: Step) -> str {
     for w in s.words { if !known_bits(w.bits) { return NESTED } }
     for x in s.sets { for w in words_in(x) { if !known_bits(w.bits) { return NESTED } } }
     if s.words.len() == 0 { return "this kind of command" }
-    let .Some(name) = fixed(s.words[0]) else { return "a command from a variable" }
+    let .Some(name) = fixed(s.words[0]) else { return if from_var(s) { "" } else { "a command from a variable" } }
     if name == "bash" || name == "sh" { return "$name started by the command" }
     for w in ["trap", "exec", "time", "wait", "select", "coproc"] { if name == w { return name } }
     if is_builtin(name) { "unsupported builtin: $name" } else { "the command $name" }
@@ -612,6 +639,30 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
         // When Bash goes on it needs them.
         if r == "" { st.codes = codes; for i in made..to { drop_var(mut st, "__bloodsh_${i + 1}") } }
         return r
+    }
+    let named = false
+    for s in p.steps { if from_var(s) { named = true } }
+    if named {
+        let q = p.clone()
+        let here = ctx.clone()
+        here.cwd = st.cwd.clone()
+        here.sh.far = st.far
+        let why = ""
+        for i in 0..q.steps.len() { if from_var(q.steps[i]) {
+            let words = expand(here, [q.steps[i].words[0].clone()], mut st, tag) catch { _ => [] }
+            if words.len() == 0 || words[0] == "" { why = "a command from a variable"; break }
+            let all: Vec<Word> = []
+            for w in words { all.push(Word { bits: [Bit.Text { s: w.clone(), live: false }] }) }
+            for w in q.steps[i].words[1..] { all.push(w.clone()) }
+            q.steps[i].words = all
+            q.steps[i].call = is_own(st, q.steps[i])
+        } }
+        if why == "" { why = not_here(ctx, [Chain { pipes: [q.clone()] }], false) }
+        if why == "" { return write_pipe(ctx, src, list, q, mut st, mut input, mut g, tag, mut out)? }
+        g.mark = out.len()
+        g.errs = st.errs.clone()
+        g.next = 0
+        return hand_over(ctx, src, list, p, mut st, st.clone(), input, mut g, why, mut out)?
     }
     let n = p.steps.len()
     let end = p.steps[n - 1]
@@ -992,9 +1043,9 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
     here.cwd = st.cwd.clone()
     here.sh.far = st.far
     let p = whole.clone()
-    for k in 0..p.steps.len() { if starts(p.steps[k]) { p.steps[k].words = as_gzip(ctx.sh, p.steps[k].words) } }
+    for k in 0..p.steps.len() { if starts(p.steps[k]) { p.steps[k].words = as_gzip(ctx.sh, p.steps[k].words) }; if p.steps.len() > 1 && writer(p.steps[k]) { p.steps[k].real = true } }
     let n = p.steps.len()
-    let end = p.steps[n - 1]
+    let end = p.steps[n - 1].clone()
     if st.whole_pipe && !reads_all(p) { fail Skip { why: "pipefail with a reader that may stop early" } }
     let worst: u64 = 0
     // Bash makes the file, or empties it, before anything runs.
@@ -1113,6 +1164,23 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             }
             let args = ran[row - 1].args.clone()
             let add = if git_row { "&" } else { "+" }
+            if writer(s) {
+                // Ours looks at everything before it does anything. What it doesn't do is for the real one.
+                let had = g.wrote
+                g.wrote = false
+                let said = ""
+                let done = try { said = write_tool(here, args, mut g)?; true } catch { Skip { late, lost, why } => { if g.wrote || late || lost { g.wrote = true; fail Skip { late, lost, why } }; false } }
+                g.wrote = g.wrote || had
+                if done {
+                    own.code = if said == "" { 0 } else { 1 }
+                    if said != "" && !s.quiet { if s.merge { if !s.silent { made.push_str(said) } } else { own.errs.push(said) } }
+                } else {
+                    if !git_row { fail Skip {} }
+                    s.real = true
+                    ran[0].step.real = true
+                    feed.shut = true
+                }
+            }
             if tees(s) {
                 if k > 0 && (later == "" || said == "") {
                     // Bash can go on from here.
@@ -1127,11 +1195,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 tee(here, args, feed.data, mut g)?
                 own.code = 0
                 if !s.silent { made.push_bytes(feed.data.view_of()) }
-            } else if writer(s) {
-                let said = write_tool(here, args, mut g)?
-                own.code = if said == "" { 0 } else { 1 }
-                if said != "" && !s.quiet { if s.merge { if !s.silent { made.push_str(said) } } else { own.errs.push(said) } }
-            } else if ctx.sh.client != 0 {
+            } else if writer(s) {} else if ctx.sh.client != 0 {
                 // It starts them itself. What there is so far comes first.
                 let free = g.boxes == 0
                 if last && to == "" && !g.slow {
@@ -1156,6 +1220,17 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 // In case Bash takes over.
                 if later != "" { speak(later, mut st, mut out); g.mark = out.len() }
                 g.errs = st.errs.clone()
+            }
+        } else if has_real(here, s) {
+            // Nothing has changed when ours can't do it: then Git's own program does.
+            let pos = input.pos
+            let next = Input { data: data.clone(), feed: .Pipe }
+            let had = g.wrote
+            let done = try { if k == 0 { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? } else { run_act(here, s, mut own, mut next, false, "$tag-$k", mut made)? }; true } catch { Skip { late, lost, why } => { if late || lost || g.wrote != had { fail Skip { late, lost, why } }; false } }
+            if !done {
+                input.pos = pos
+                p.steps[k].real = true
+                continue
             }
         } else if k == 0 { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? } else {
             let next = Input { data: move data, feed: .Pipe }
@@ -1577,8 +1652,13 @@ priv fn tee(ctx: Ctx, args: Vec<str>, data: std.bytes.Bytes, mut g: Got) needs {
 
 /// A name as GNU programs show it: in quotes, if they need no others.
 priv fn shown_name(n: str) -> str fails { Skip } {
-    for c in std.bytes.of_str(n) { if c < ' ' || c > '~' || c == '\'' { fail Skip {} } }
-    "'$n'"
+    // As GNU's tools do: `"it's"`, unless something in it means more between `"`.
+    let quote = n.contains("'")
+    for c in std.bytes.of_str(n) {
+        if c < ' ' || c > '~' { fail Skip {} }
+        if quote && !(letter(c) || (c >= '0' && c <= '9')) && std.bytes.find_byte(std.bytes.of_str(" '%+,-./:=@_"), 0, 12, c) == 12 { fail Skip {} }
+    }
+    if quote { "\"$n\"" } else { "'$n'" }
 }
 
 /// `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done. Returns what it
