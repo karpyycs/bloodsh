@@ -61,10 +61,11 @@ def check(cwd, cs):
     with ThreadPoolExecutor(4) as ex:
         for f in [ex.submit(group, cwd, cs[i:i + 3], f'g{i}-') for i in range(0, len(cs), 3)]: f.result()
 def group(cwd, part, tag):
-    cmds = []
+    cmds, d_out = [], out.replace('\\', '/')
     for c in part:
-        cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds)}'),
-                 f'{{ {c} ; }} > {out}/o1 2>&1; echo rc $? >> {out}/o1'.replace(out, out.replace('\\', '/')).replace('o1', f'{tag}{len(cmds) + 1}')]
+        f0, f1 = f'{d_out}/{tag}{len(cmds)}', f'{d_out}/{tag}{len(cmds) + 1}'
+        cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {f0} 2>&1; echo rc $? >> {f0}',
+                 f'{{ {c} ; }} > {f1} 2>&1; echo rc $? >> {f1}']
     m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
     for k, c in enumerate(part):
         a, b = (open(f'{out}/{tag}{2 * k + j}', encoding='utf-8', errors='replace').read() for j in (0, 1))
