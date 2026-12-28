@@ -68,7 +68,7 @@ pub fn serve_shells(tmp: str, queue: std.sync.Channel<Call>) needs { std.sys.Pro
     let all = Mutex.new(Shared {})
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..WORKERS { workers.push_linear(fork { work_calls(queue, all) }) }
+        for _ in 0..WORKERS { workers.push_linear(fork { work_calls(queue, all, false) }) }
         // Someone waits for the first answer already, so this comes later.
         workers.push_linear(fork { clean(tmp) })
         hear_calls(queue)
@@ -80,8 +80,9 @@ pub fn serve_shells(tmp: str, queue: std.sync.Channel<Call>) needs { std.sys.Pro
     let _ = Mutex.into_inner(move all)
 }
 
-pub fn work_calls(queue: std.sync.Channel<Call>, all: Mutex<Shared>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
-    while (try queue.recv()).ok() is .Some(c) { if c.over { count_call(c, all) } else { answer_call(c, all) } }
+/// With `server_nobash` this is a server of `--strict-nobash`: it never starts Bash itself, whatever the caller may.
+pub fn work_calls(queue: std.sync.Channel<Call>, all: Mutex<Shared>, server_nobash: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
+    while (try queue.recv()).ok() is .Some(c) { if c.over { count_call(c, all) } else { answer_call(c, all, server_nobash) } }
 }
 
 pub fn hear_calls(queue: std.sync.Channel<Call>) needs { Door } {
@@ -239,7 +240,7 @@ priv fn refuse(c: Call, why: str, code: u64) needs { Door } {
     Door.answer(c.client, SAY_CODE, code, none, none, none, [], none, none, none)
 }
 
-priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
+priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
     let none = std.bytes.of_str("")
     let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
     let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
@@ -309,7 +310,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             // What a pipe had so far, for Bash to go on with.
             let clean = if r.todo is .Rest { "$log-rest.txt|$log-rest1.txt|$log-rest2.txt|$log-rest3.txt" } else { "" }
             // One that waits was not started with that name.
-            if sh.named == "" && zero is .None && raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
+            if !server_nobash && sh.named == "" && zero is .None && raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
                 clean = "$clean|$log.out|$log.err"
                 waits = warm_job(if whole { "$before${r.cmd}" } else { r.cmd.clone() }, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
             }
@@ -331,7 +332,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             }
         },
     }
-    if often && !strict { keep_warm(sh) }
+    if often && !strict && !server_nobash { keep_warm(sh) }
 }
 
 /// Where a caller's numbers go. As `stats_path`, with the caller's variables.

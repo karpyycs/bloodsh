@@ -187,20 +187,20 @@ def strict():
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
     # The daemon does not descend from this test, so the watcher is told of it.
-    stop_host(); run(SH, [FLAG, '-c', 'echo'])
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
         with ThreadPoolExecutor(4) as ex:
             for (a, i, want), r in zip(same_as, ex.map(lambda x: run(SH, [FLAG, *x[0]], data=x[1]), same_as)): check(f'strict: {a!r}'[:200], r == want, (want, r))
-            for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, [FLAG, '-c', c]), NO)):
+            for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
-        for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, [FLAG, '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
+        for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
         for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2] and r[2].endswith(END), r)
-        r = run(SH, [FLAG, '-c', 'read x; cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r[2][:300])
-        r = run(SH, [FLAG, '-c', 'cat'], data=b'x' * 5000000); check("strict: Git's own cat reads all of it", r == (0, b'x' * 5000000, b''), (r[0], len(r[1]), r[2][:300]))
-        r = run(SH, [FLAG, '-c', 'echo a; echo b > side.txt; declare -A m=([a]=1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
-        r = run(SH, [FLAG, '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
-        r = run(SH, [FLAG, '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
-        r = run(SH, [FLAG, '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
+        r = run(SH, ['--strict-nobash', '-c', 'read x; cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r[2][:300])
+        r = run(SH, ['--strict-nobash', '-c', 'cat'], data=b'x' * 5000000); check("strict: Git's own cat reads all of it", r == (0, b'x' * 5000000, b''), (r[0], len(r[1]), r[2][:300]))
+        r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; declare -A m=([a]=1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
+        r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
+        r = run(SH, ['--strict-nobash', '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
+        r = run(SH, ['--strict-nobash', '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
         # Every way to ask for it.
         A = ['-c', 'declare -A m=([a]=2); echo ${m[a]}']; no = lambda r: r[0] == 199 and b'associative arrays' in r[2]
         for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)
@@ -424,6 +424,20 @@ def with_mcp():
         for x in (m, other):
             if x.p.poll() is None: x.close()
     pid = host(name); check('and ends too', not pid or gone(pid))
+    # One of `--strict-nobash` answers them too, and never starts Bash itself.
+    e = {**e, 'BLOODSH_PIPE': NAME + '-mcp2'}; name = e['BLOODSH_PIPE']; no = {**e, 'BLOODSH_NOBASH': '0'}
+    m = Mcp([EXE, '--strict-nobash'], env=e)
+    try:
+        m.call('run', cmd='grep -rn foo .', cwd=d)
+        with Watch(m.p.pid) as w:
+            for c in ('grep -rn foo .', 'a=(1 2); echo "${a[1]}"', 'python say.py; echo $?', 'echo "$BASH_VERSION ${BASH_VERSINFO[0]}"'): r = run(SH, ['--strict-nobash', '-c', c], env=e); b = run(BASH, ['-c', c], env=e); check(f'a strict server and a strict shell: {c}', r == b, (r, b))
+            r = run(SH, ['--strict-nobash', '-c', 'trap : EXIT; echo no'], env=e); check('and what only Bash can do', r[0] == 199 and b'trap' in r[2], r)
+            # Another caller may have Bash: it starts that itself, not the server.
+            for _ in range(3): r = run(SH, ['-c', 'trap : EXIT; echo yes'], env=no); check('a strict server and a shell with Bash', r == (0, b'yes\n', b''), r)
+            r = run(SH, ['-c', 'ls | head -2; python say.py'], env=no); check('which is as quick', r == run(BASH, ['-c', 'ls | head -2; python say.py']), r); time.sleep(.5)
+        check('it is one process', host(name) == m.p.pid, (host(name), m.p.pid)); check('and that starts no Bash', w.n > 20 and not w.seen, (w.n, w.seen))
+    finally:
+        m.close()
 
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
 try:
@@ -436,6 +450,6 @@ try:
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:
-    for n in ('', '-none', '-idle', '-mcp', '-own'): stop_host(NAME + n)
+    for n in ('', '-none', '-idle', '-mcp', '-mcp2', '-own'): stop_host(NAME + n)
 print(f'{checks[0] - len(bad)}/{checks[0]} checks of the shell passed, {time.time() - began:.0f} s')
 sys.exit(bool(bad))

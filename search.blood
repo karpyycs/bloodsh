@@ -293,7 +293,7 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         if g.list || g.hush { how += 32 }
         if kind is .Start { how += 64 }
         // Quick mode has no word about binary files, but `-l` names them.
-        if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) { how += 128 }
+        if g.no_binary || (ctx.sh.mode == "quick" && !exact(ctx) && !g.list && !g.hush) { how += 128 }
         let strict = exact(ctx) && !g.no_binary && !g.hush
         if strict { how += 256 }
         if g.most > 0 && g.most < 1_000_000 { how += g.most * 4_294_967_296 } else if g.most > 0 { return .None }
@@ -340,14 +340,14 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             out = o
         }
     }
-    if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) || (out.code == 0 && !g.list && !exact(ctx)) || out.code > 1 { return .Some(out) }
+    if g.no_binary || (ctx.sh.mode == "quick" && !exact(ctx) && !g.list && !g.hush) || (out.code == 0 && !g.list && !exact(ctx)) || out.code > 1 { return .Some(out) }
     // `-l` names binary files too, and when only they match grep has its own words for that.
     if binary_too(ctx, tops, filters, texts, fold) { return .None }
     .Some(out)
 }
 
 /// For a shell every word of grep counts, also the one about a binary file beside others that match.
-priv fn exact(ctx: Ctx) -> bool { ctx.sh.raw && ctx.sh.mode != "quick" }
+priv fn exact(ctx: Ctx) -> bool { ctx.sh.raw && (ctx.sh.mode != "quick" || ctx.sh.strict) }
 
 /// Whether binary files hold the text as well.
 priv fn binary_too(ctx: Ctx, tops: Vec<(str, str)>, filters: str, texts: str, fold: u64) -> bool needs { Info } {

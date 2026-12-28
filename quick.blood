@@ -1171,7 +1171,8 @@ priv fn list_of_items(items: Vec<str>) -> str { let s = "\0"; for x in items { s
 pub fn items_in(v: str) -> Vec<str> { let all = v.split("\0"); all[1..all.len() - 1].to_vec() }
 
 /// The items of an array, or of what is one if asked like that. None if there is no such variable.
-priv fn items_now(ctx: Ctx, st: State, name: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { Skip } {
+priv fn items_now(ctx: Ctx, st: State, name: str) -> Option<Vec<str>> needs { std.sys.Fs, Info } fails { Skip } {
+    if name == "BASH_VERSINFO" { let v = bash_version(ctx.sh) ?? fail Skip { why: "the variable $name" }; return .Some(v.1.split(" ")) }
     if !may_set(name) { fail Skip { why: "the variable $name" } }
     if raw_value(st, name) is .Some(v) {
         if is_list(v) { return .Some(items_in(v)) }
@@ -1243,7 +1244,11 @@ priv fn set_raw(mut st: State, name: str, move v: str) {
 }
 
 /// A variable, or `None` if Bash would not know it either. One from outside is Bash's to say.
-priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs } fails { Skip } {
+priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, Info } fails { Skip } {
+    if name == "BASH_VERSION" || name == "BASH_VERSINFO" {
+        let v = bash_version(ctx.sh) ?? fail Skip { why: "the variable $name" }
+        return .Some(if name == "BASH_VERSION" { v.0.clone() } else { v.1.split(" ")[0].clone() })
+    }
     if value(st, name) is .Some(v) { return .Some(v) }
     if raw_value(st, name) is .Some(_) { return .None }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { return .None }

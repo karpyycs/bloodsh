@@ -322,12 +322,17 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
 }
 
 /// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list`, and `--shell-quick`, `--shell-compact` and `--shell-nobash` with `on|off`: the other two tabs without a window.
+/// `--shell-path` is **Copy path**, and `--shell-clear-manual` takes that back.
 fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if (what == "--shell-quick" || what == "--shell-compact" || what == "--shell-nobash") && (only == "on" || only == "off") {
         { set_on(what[8..].clone(), only == "on")? } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
         return 0
     }
-    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, or --shell-quick, --shell-compact or --shell-nobash with on or off."); return 2 }
+    if (what == "--shell-path" || what == "--shell-clear-manual") && only == "" {
+        { if what == "--shell-path" { std.sys.Stdio.write_out("${manual_path(pack)?}\n") catch { _ => {} } } else { clear_manual()? } } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+        return 0
+    }
+    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, --shell-path for the path to give any other app, --shell-clear-manual once that app has another shell, or --shell-quick, --shell-compact or --shell-nobash with on or off."); return 2 }
     let code: u8 = 0
     let fresh = current(pack)
     for x in shells() {

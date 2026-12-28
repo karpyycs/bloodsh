@@ -583,3 +583,9 @@ mkdir -p gd; grep -c -s foo gd; echo $?
 mkdir -p gd; grep -E -c '[a-z]+ foo' gd a.txt; echo $?
 %%
 mkdir -p gd; grep -c foo gd 2>&1 | cat; echo $?
+%%
+echo "$BASH_VERSION|${BASH_VERSION%%(*}|${BASH_VERSINFO[0]}|${#BASH_VERSINFO[@]}|$BASH_VERSINFO"; for v in "${BASH_VERSINFO[@]}"; do echo "$v"; done
+%%
+[ -n "$BASH_VERSION" ] && echo bash; [[ ${BASH_VERSINFO[0]} -ge 4 ]] && echo new; x="f(1)"; echo "${x%(*}" "${x#*(}"
+%%
+grep -rn foo . | wc -l; printf 'foo\0x\n' > z.bin; grep -rn foo z.bin a.txt; grep -r foo .

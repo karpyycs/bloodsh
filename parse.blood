@@ -1018,7 +1018,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         // What ran before is in it, and that may not have been Bash.
         if name == "PIPESTATUS" { fail Skip { why: "PIPESTATUS" } }
         if byte(b, p.i) == '[' {
-            if !may_set(name) { fail Skip { why: "the variable $name" } }
+            if !may_set(name) && name != "BASH_VERSINFO" { fail Skip { why: "the variable $name" } }
             let c = byte(b, p.i + 1)
             if (c == '@' || c == '*') && byte(b, p.i + 2) == ']' {
                 let end = byte(b, p.i + 3)
@@ -1106,7 +1106,8 @@ priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip }
     p.i += op.len()
     let end = std.bytes.find_byte(b, p.i, b.len(), '}')
     if end >= b.len() { fail Skip {} }
-    for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '(' | '\n' | '\r' => fail Skip { why: "$${$name$op...} with more than plain text" }, _ => {} } }
+    for i in p.i..end { if b[i] == '(' && i > p.i && std.bytes.find_byte(std.bytes.of_str("@!+*?"), 0, 5, b[i - 1]) < 5 { fail Skip { why: "extglob patterns" } } }
+    for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '\n' | '\r' => fail Skip { why: "$${$name$op...} with more than plain text" }, _ => {} } }
     let text = std.bytes.to_str(b[p.i..end]) catch { _ => fail Skip {} }
     let to = ""
     if op.starts_with("/") {

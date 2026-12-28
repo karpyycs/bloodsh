@@ -121,6 +121,40 @@ pub fn own_vars() -> Vec<str> needs { std.sys.Env } {
     vars
 }
 
+/// `BASH_VERSION`, and with a space between them the items of `BASH_VERSINFO`, as they are written in the file. Bash isn't
+/// started for it, and as long as the file is the same it is read once.
+pub fn bash_version(sh: Shell) -> Option<(str, str)> needs { std.sys.Fs, Info } {
+    let key = { let s = std.sys.Fs.stat(sh.bash)?; "bash ${s.modified.ns} ${s.len}" } catch { _ => return .None }
+    let buf = std.buf.filled<u8>(256, 0)
+    let n = Info.known(std.bytes.of_str(key), [], mut std.buf.slice_mut<u8>(mut buf, 0, 256))
+    let text = std.sys.decode_utf8_lossy(std.buf.slice<u8>(buf, 0, n).to_vec())
+    if n == 0 {
+        let all = std.sys.Fs.read(sh.bash) catch { _ => return .None }
+        // `@(#)Bash version 5.3.20(1) release GNU`
+        let v = text_after(all.view_of(), "@(#)Bash version ") ?? return .None
+        let w = v.split(" ")
+        let p = w[0].replace("(", ".").replace(")", "").split(".")
+        if w.len() < 3 || p.len() != 4 { return .None }
+        let kind = ""
+        for a in ["x86_64-pc-", "aarch64-pc-", "i686-pc-"] { if kind == "" { if text_after(all.view_of(), a) is .Some(rest) { kind = "$a$rest" } } }
+        if kind == "" || kind.contains(" ") { return .None }
+        text = "${w[0]}-${w[1]}|${p[0]} ${p[1]} ${p[2]} ${p[3]} ${w[1]} $kind"
+        let _ = Info.known(std.bytes.of_str(key), std.bytes.of_str(text), mut std.buf.slice_mut<u8>(mut buf, 0, 256))
+    }
+    let two = text.split("|")
+    if two.len() == 2 { .Some((two[0].clone(), two[1].clone())) } else { .None }
+}
+
+/// What follows `mark` in a program, up to the zero.
+priv fn text_after(b: [u8], mark: str) -> Option<str> {
+    let i = std.bytes.find(b, 0, b.len(), std.bytes.of_str(mark))
+    if i >= b.len() { return .None }
+    let from = i + mark.len()
+    let to = std.bytes.find_byte(b, from, b.len(), 0)
+    if to - from > 100 { return .None }
+    .Some(std.sys.decode_utf8_lossy(b[from..to].to_vec()))
+}
+
 /// Bash with these variables. `raw` is for `raw.blood`: then nothing of ours is in it but the tools behind
 /// all others in PATH, and it has all that Git's launcher sets.
 pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, std.sys.Process } {
