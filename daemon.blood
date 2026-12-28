@@ -158,7 +158,7 @@ priv fn var_folder(ctx: Ctx, p: str) -> str {
 }
 
 /// Whether the caller's PWD says the folder in another way than Bash does by itself: `C:/code`, `C:\code`, or
-/// through a link. Bash keeps that, and all that it does with it is for Bash to say.
+/// through a link. Bash keeps that. A Windows program that was started from Git Bash has such a PWD.
 priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs, Info } {
     let p = var_of(vars, "PWD")
     let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
@@ -195,9 +195,16 @@ priv fn as_from_bash(sh: Shell, vars: str, cwd: str, d: Direct) -> Vec<str> need
     }
     if !term { out.push("TERM=xterm-256color") }
     let here = as_shown(d.cwd)
+    if sh.named != "" {
+        here = sh.named.clone()
+        if here.starts_with("/") {
+            here = as_shown(var_folder(Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }, here))
+            if here.ends_with("/") { here = here[..here.len() - 1].clone() }
+        }
+    }
     out.push("PWD=$here")
     let was = as_shown(cwd)
-    if was != here { out.push("OLDPWD=$was") } else {
+    if sh.named == "" && was != here { out.push("OLDPWD=$was") } else {
         let old = old_folder(sh, vars, cwd)
         if old.starts_with("/") {
             old = as_shown(var_folder(Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }, old))
@@ -236,7 +243,11 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
     let log = "${sh.tmp}\\${sh.pid}-$id"
     let job = Job { cmd, cwd: cwd.clone(), timeout_ms: RAW_MS, keep: false, id }
     let r = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: cwd.clone() }
-    if own_name(sh, text, cwd) { let_bash(c); return }
+    if own_name(sh, text, cwd) {
+        sh.named = var_of(text, "PWD")
+        // After a `cd` the name is another, and what ran by then must not run again.
+        if sh.named.contains("/.") || sh.named.ends_with("/") || sh.named.ends_with("\\") || (job.cmd.contains("cd") && could_change(job.cmd)) { let_bash(c); return }
+    }
     if sh.login {
         // Only Bash knows what your profile sets.
         sh.known = "${sh.known} login"
@@ -244,6 +255,8 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
         // From here on it may have changed something, and nobody could tell what.
         if could_change(job.cmd) { Door.began(c.client) }
         r = run_raw(sh, job)
+        let moved = if r.own is .Some(d) { d.cwd != cwd } else { r.cwd != cwd }
+        if sh.named != "" && moved && !(r.todo is .Nothing) && !could_change(job.cmd) { let_bash(c); return }
     }
     if asked(c, ASK_COMPACT) && r.todo is .Nothing { if (try r.out.to_str()).ok() is .Some(t) { r.out = std.bytes.Bytes.new(); r.out.push_str(compact(job.cmd, t)) } }
     let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 } }
@@ -268,7 +281,8 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             let waits = std.bytes.Bytes.new()
             // What a pipe had so far, for Bash to go on with.
             let clean = if r.todo is .Rest { "$log-rest.txt" } else { "" }
-            if raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
+            // One that waits was not started with that name.
+            if sh.named == "" && raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
                 clean = "$clean|$log.out|$log.err"
                 waits = warm_job(if whole { "$before${r.cmd}" } else { r.cmd.clone() }, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
             }
@@ -282,6 +296,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
                     line = unix_args(["-c", "eval \"$$(<'${script.replace("\\", "/")}')\""])
                 }
                 if sh.login { line = "-l $line" }
+                if sh.named != "" { sh.env.push("PWD=${sh.named}") }
                 let vars = std.sys.win_build_env_block(sh.env)
                 Door.answer(c.client, SAY_RUN, 0, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" $line"), std.bytes.of_str(r.cwd.replace("/", "\\")), vars, key, waits.view_of(), std.bytes.of_str(clean))
             }

@@ -12,7 +12,7 @@ enum {
     ASK_MERGED = 2,   // its stdout and stderr are the same
     ASK_LOGIN = 4,    // -l
     ASK_QUICK = 8,    // BLOODSH_QUICK=quick
-    ASK_COMPACT = 16, // BLOODSH_COMPACT=1
+    ASK_COMPACT = 16, // see `compacts` in sh.c
     ASK_NO_STATS = 32,
     ASK_OFF = 64,     // BLOODSH_QUICK=off and =only, for the tests
     ASK_ONLY = 128,

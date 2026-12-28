@@ -72,7 +72,7 @@ In milliseconds, in this repo:
 Good to know:
 
 - Anything else you could give `bash.exe`, like a script, `-i` or `-e -c`, goes straight to real Git Bash. So does everything if bloodsh can't be reached.
-- Output is never shortened or changed. If you do want the shorter lists from MCP mode, set `BLOODSH_COMPACT=1`.
+- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or put an empty file named `compact` beside `bloodsh-sh.exe`. Leave it off for scripts that read the output. `BLOODSH_COMPACT=0` always wins.
 - `BLOODSH_QUICK=1` skips the extra checks, like `--quick`.
 - The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that).
 - `bloodsh -c "command"` does the same, just a little slower to start.

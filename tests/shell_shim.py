@@ -131,7 +131,9 @@ def variables():
     P = 'python ' + f + '/vars.py'
     names = [None, '/tmp/' + os.path.relpath(d, os.environ['TEMP']).replace('\\', '/'), f, d, f.lower(), d.lower(), f + '/', d + '\\', f'/{f[0].lower()}{f[2:]}/.', link, link.replace('\\', '/'), '/c/nope', 'C:\\Windows', 'src', '.', '', '/']
     with ThreadPoolExecutor(6) as ex:
-        list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [x]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P)]))
+        list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [x]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P, 'cd src && ls && ' + P + ' SHLVL', f'echo a > ../name{names.index(p)}; pwd; echo a; realpath src', 'echo a; cd src; case x in [x]) pwd;; esac')]))
+        # And it costs no Bash as long as the name does not show: a Windows program that Git Bash started has `C:/...`.
+        list(ex.map(lambda a: check(f'PWD={a[0]} needs no Bash: {a[1]}', (r := run(SH, ['-c', a[1]], env={'PWD': a[0], 'BLOODSH_QUICK': 'only'}))[0] == 0 and r[1], r), [(p, c) for p in (f, d, link) for c in ('ls', 'cd src && ls', 'grep -rn foo src')]))
         # A program gets all that Bash would give it, whoever starts it.
         # (SHLVL is one more in a Bash that waited: it stays when its last program starts. So that is left out where one may do it.)
         N = P + ' SHLVL'
@@ -143,8 +145,27 @@ def variables():
         for c in ('$SHELL -c "echo ok"', 'case x in [x]) $SHELL -c "echo ok";; esac', 'python -c "import os; print(os.environ[\'SHELL\'])"; echo ok', 'python -c "import os; print(os.environ[\'SHELL\'])" | cat; echo ok'):
             r = run(SH, ['-c', c], env={'SHELL': s}); check(f'SHELL={s}: {c}', r[0] == 0 and r[1].endswith(b'ok\n') and b'bloodsh' not in r[1] and r[2] == b'', r)
         r = run(SH, '-e -c "echo $SHELL"', env={'SHELL': s}); check('SHELL for Bash alone', b'bloodsh' not in r[1] and b'bash' in r[1], r)
+    put('script2.sh', b'echo "$0 $1 $#"; exit 6\n')
     r = run(SH, ['-c', 'ls -la'], env={'BLOODSH_COMPACT': '1'}); full = run(SH, ['-c', 'ls -la'])
     check('BLOODSH_COMPACT', r[0] == 0 and 0 < len(r[1]) < len(full[1]) and full == run(BASH, ['-c', 'ls -la']), (r, full))
+    # `--compact` and a file beside the program say the same, and BLOODSH_COMPACT=0 beats them.
+    short = r[1]; own = os.path.join(top, 'own'); os.mkdir(own)
+    for x in (SH, EXE): shutil.copy(x, own)
+    for x in (SH, EXE):
+        for a in ('--compact -c', '--compact --compact -c'): r = run(x, a + ' "ls -la"'); check(f'{a} {x}', r == (0, short, b''), r)
+        r = run(x, '--compact -c "ls -la"', env={'BLOODSH_COMPACT': '0'}); check('BLOODSH_COMPACT=0 beats --compact', r == full, r)
+        for a in ('-lc "echo hi; exit 3"', '-l -c "echo hi"', '-e -c "echo a; false; echo no"', '-c "echo $0 $1" x y', '-c "trap : EXIT; ls -la"', 'script2.sh a', '-c "echo --compact"', '-c'):
+            want, r = run(BASH, a), run(x, '--compact ' + a); check('Bash never sees it: ' + a, r == want, (want, r))
+    same('--compactx -c "echo hi"'); same('-l --compact -c "echo hi"')
+    e = {'BLOODSH_PIPE': NAME + '-own'}; mine = os.path.join(own, 'bloodsh-sh.exe')
+    check('no file, no change', run(mine, ['-c', 'ls -la'], env=e) == full)
+    open(os.path.join(own, 'compact'), 'w').close()
+    r = run(mine, ['-c', 'ls -la'], env=e); check('the file', r == (0, short, b''), r)
+    r = run(mine, ['-c', 'ls -la'], env={**e, 'BLOODSH_COMPACT': '0'}); check('BLOODSH_COMPACT=0 beats the file', r == full, r)
+    r = run(mine, ['-c', 'ls -la; echo e >&2; false'], env=e); check('code and stderr stay', r == (1, short, b'e\n'), r)
+    big = run(mine, ['-c', 'cat a.txt; grep foo a.txt'], env=e); check('what a file holds stays', big == run(BASH, ['-c', 'cat a.txt; grep foo a.txt']), big)
+    os.remove(os.path.join(own, 'compact')); check('and off again', run(mine, ['-c', 'ls -la'], env=e) == full)
+    stop_host(e['BLOODSH_PIPE'])
     stats = os.path.join(top, 'stats.txt')
     for c in ('echo hi', 'python say.py', 'case x in [x]) exit 3;; esac', 'trap : EXIT; exit 4'): run(SH, ['-c', c], env={'BLOODSH_STATS': stats})
     run(SH, ['-c', 'echo off'])
@@ -279,6 +300,6 @@ try:
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:
-    for n in ('', '-none', '-idle', '-mcp'): stop_host(NAME + n)
+    for n in ('', '-none', '-idle', '-mcp', '-own'): stop_host(NAME + n)
 print(f'{checks[0] - len(bad)}/{checks[0]} checks of the shell passed, {time.time() - began:.0f} s')
 sys.exit(bool(bad))
