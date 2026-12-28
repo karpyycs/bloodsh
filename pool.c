@@ -154,7 +154,7 @@ int32_t bloodsh_warm(const uint8_t *key, size_t key_len, const uint8_t *exe, siz
     if (!s) {
         s = exe_len ? calloc(1, sizeof *s) : NULL;
         if (s) {
-            *s = (Set){1, _wcsdup(k), wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), malloc(vars_len * sizeof *vars + 4)};
+            *s = (Set){1, _wcsdup(k), wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), malloc(vars_len * sizeof *vars + 4), {{0}}, 0, 0, 0};
             if (s->vars) memcpy(s->vars, vars, vars_len * sizeof *vars), memset(s->vars + vars_len, 0, 4);
             if (!s->key || !s->exe || !s->line || !s->dir || !s->vars) leave(s), s = NULL;
         }
@@ -217,7 +217,7 @@ int run_warm(const uint8_t *key, size_t key_len, const uint8_t *job, size_t job_
     char said[256], more[256];
     size_t len = 0;
     int result = -1, done = 0, reading = 0, open = at.hEvent != NULL;
-    ULONGLONG until = GetTickCount64() + ms, soon = GetTickCount64() + 5000;
+    ULONGLONG until = w ? ~0ull : GetTickCount64() + ms, soon = GetTickCount64() + 5000;
     if (open && WriteFile(r.in, job, (DWORD)job_len, &sent, NULL) && sent == job_len && ResumeThread(r.thread) != (DWORD)-1) for (;;) {
         if (open && !reading) {
             ResetEvent(at.hEvent);

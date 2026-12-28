@@ -81,6 +81,9 @@ struct Input { data: std.bytes.Bytes, pos: u64 = 0, feed: Feed, shared: bool = f
 
 struct Part { data: Vec<u8>, state: State, end: u8 }
 
+/// Whether `quick` might change something with it.
+pub fn could_change(cmd: str) -> bool { !all_known(parse(cmd) catch { _ => return false }) }
+
 /// Runs `job` if every part of it is understood; otherwise fails with `Skip` and nothing has changed.
 pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if job.keep || job.cwd.len() == 0 { fail Skip {} }

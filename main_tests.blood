@@ -151,3 +151,15 @@ test "a shell knows its own name, and what outlives a command" {
     assert of_vars(["Path=x;y", "A=1"], "PATH") == .Some("x;y")
     assert of_vars(["AB=1"], "A") is .None
 }
+
+test "which variables of a caller count" {
+    let a = vars_that_count(["PATH=x", "PWD=/a", "_=/usr/bin/env", "BLOODSH_QUICK=1", "BLOOD_THREADS=16", "=C:=C:\\a", "A=1"])
+    assert a == vars_that_count(["A=1", "PATH=x", "OLDPWD=/b"])
+    assert a != vars_that_count(["A=2", "PATH=x"])
+    assert vars_that_count(["A=1", "BLOODSH_GIT=D:\\Git"]) != vars_that_count(["A=1"])
+}
+
+test "what may change something is said before it runs" {
+    for c in ["ls -la", "cat a | head -2", "echo hi"] { assert !could_change(c) }
+    for c in ["mkdir a && ls", "echo hi > a", "rm a"] { assert could_change(c) }
+}
