@@ -7,6 +7,7 @@ pub shareable extern service Info {
     fn path(mut out: [u8]) -> u64 = "bloodsh_path"
     fn scan(dir: [u8], shown: [u8], rules: [u8], want: [u8], how: u64, mut out: [u8]) -> i64 = "bloodsh_scan"
     fn rmdir(path: [u8]) -> i32 = "bloodsh_rmdir"
+    fn same_dir(a: [u8], b: [u8]) -> i32 = "bloodsh_same_dir"
     fn known(key: [u8], text: [u8], mut out: [u8]) -> u64 = "bloodsh_known"
     fn open(exe: [u8], line: [u8], dir: [u8], vars: [u16], input: [u8], errs: [u8], how: u64) -> u64 = "bloodsh_open"
     fn next(run: u64, ms: u64, mut out: [u8]) -> i64 = "bloodsh_read"

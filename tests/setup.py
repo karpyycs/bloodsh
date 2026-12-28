@@ -133,11 +133,80 @@ check('a PATH where there was none', path() == (at('.bloodsh'), winreg.REG_EXPAN
 code, out = run(env, '--uninstall')
 check('and out again', code == 0 and path() is None and not os.path.exists(at(r'.codex\config.toml')) and not os.path.exists(at(r'.codex\AGENTS.md')) and get(at(r'.dsh\profiles\tui\cordis.patch.yml')) == '[]\n', out)
 
+# bloodsh as the shell of an app: the Shell tab.
+h, env = home()
+OC, PI, KEPT = at(r'.config\opencode\opencode.json'), at(r'.pi\agent\settings.json'), at(r'.bloodsh\shell-backup.json')
+SH = at(r'.bloodsh\bloodsh-sh.exe')
+oc = {'shell': 'C:\\Program Files\\Git\\bin\\bash.exe', 'theme': 'é', 'mcp': {'servers': {'other': {'command': 'x'}}}, 'n': 1.50}
+pi = {'theme': 'dark', 'packages': []}
+code, out = run(env, '--shell-list'); check('shell: no app, no line', (code, out) == (0, ''), out)
+put(OC, json.dumps(oc, ensure_ascii=False, indent=2) + '\n'); put(PI, json.dumps(pi, indent=2) + '\n')
+load = lambda p: json.loads(get(p))
+code, out = run(env, '--shell-list'); check('shell: both are ready', (code, out) == (0, 'opencode: ready\nPi: ready\n'), out)
+code, out = run(env, '--shell-compact', 'on'); check('shell: nothing to make compact yet', code == 1 and not os.path.exists(at('.bloodsh')), out)
+code, out = run(env, '--shell-install')
+check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
+check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
+check('shell: Pi has it, and the rest is as it was', load(PI) == {**pi, 'shellPath': SH}, get(PI))
+check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe')))
+check('shell: no app got an MCP server', run(env, '--list')[1] == 'opencode: ready\nPi: ready\n' and not os.path.exists(at(r'.config\opencode\AGENTS.md')))
+U = lambda p: p.replace('\\', '/')
+kept = {U(OC): {'key': 'shell', 'was': oc['shell']}, U(PI): {'key': 'shellPath', 'absent': True}}
+check('shell: the old ones are kept', load(KEPT) == kept, get(KEPT))
+code, out = run(env, '--shell-install'); check('shell: once more keeps the first', code == 0 and load(KEPT) == kept, get(KEPT))
+code, out = run(env, '--shell-compact', 'on'); check('shell: compact on', code == 0 and os.path.exists(at(r'.bloodsh\compact')), out)
+code, out = run(env, '--shell-compact', 'off'); check('shell: compact off', code == 0 and not os.path.exists(at(r'.bloodsh\compact')), out)
+check('shell: wrong words', run(env, '--shell-compact')[0] == 2 and run(env, '--shell-what')[0] == 2)
+# MCP comes and goes without touching the shell, and the other way round.
+code, out = run(env, '--install'); both = load(OC)
+check('shell: MCP beside it', code == 0 and both['shell'] == SH and 'bloodsh' in both['mcp']['servers'], both)
+code, out = run(env, '--shell-remove', 'OPENCODE'); now = load(OC)
+check('shell: gone, MCP stays', out == 'opencode: removed\n' and now['shell'] == oc['shell'] and 'bloodsh' in now['mcp']['servers'], now)
+check('shell: the other one is still kept', load(KEPT) == {U(PI): kept[U(PI)]}, get(KEPT))
+run(env, '--shell-install', 'opencode'); code, out = run(env, '--uninstall')
+check('shell: MCP gone, the shell stays', code == 0 and json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}) and load(PI)['shellPath'] == SH and os.path.exists(SH) and os.path.exists(KEPT), get(OC))
+check('shell: still on PATH', path() == (at('.bloodsh'), winreg.REG_EXPAND_SZ), path())
+put(SH, 'old'); check('shell: sees an old one', run(env, '--shell-list')[1] == 'opencode: old\nPi: old\n')
+code, out = run(env, '--shell-install', 'pi'); check('shell: one app updates it for both', run(env, '--shell-list')[1] == 'opencode: installed\nPi: installed\n', out)
+code, out = run(env, '--shell-remove')
+check('shell: all as it was', code == 0 and json.dumps(load(OC)) == json.dumps(oc) and json.dumps(load(PI)) == json.dumps(pi), (get(OC), get(PI)))
+check('shell: nothing of ours is left', not os.path.exists(at('.bloodsh')) and path() is None, path())
+check('shell: twice does nothing', run(env, '--shell-remove')[1] == 'opencode: not installed\nPi: not installed\n')
+# An app without settings, a shell that is not text, and one you changed yourself in between.
+for was in (None, ['bash', '-l'], None):
+    put(OC, json.dumps({**({'shell': was} if was else {}), 'a': 1})) if was or os.path.exists(OC) else None
+    before = load(OC); run(env, '--shell-install', 'opencode'); check('shell: set', load(OC)['shell'] == SH, get(OC))
+    run(env, '--shell-remove', 'opencode'); check(f'shell: back to {was}', load(OC) == before, get(OC))
+os.remove(PI); run(env, '--shell-install', 'pi'); check('shell: new settings', load(PI) == {'shellPath': SH}, get(PI))
+run(env, '--shell-remove', 'pi'); check('shell: and gone again', not os.path.exists(PI), get(PI))
+run(env, '--shell-install', 'opencode'); put(OC, '{"shell": "mine"}'); code, out = run(env, '--shell-remove')
+check('shell: your own choice stays', load(OC) == {'shell': 'mine'} and 'opencode: not installed' in out, get(OC))
+run(env, '--shell-install', 'opencode'); check('shell: and is what comes back', load(KEPT)[U(OC)]['was'] == 'mine', get(KEPT)); 
+run(env, '--shell-remove'); check('shell: it is back', load(OC) == {'shell': 'mine'}, get(OC))
+# Written by hand: with other slashes and case, and nothing kept.
+put(OC, json.dumps({'shell': U(SH).upper()})); run(env, '--install', 'pi'); check('shell: knows one set by hand', run(env, '--shell-list', 'opencode')[1] == 'opencode: installed\n')
+run(env, '--uninstall'); check('shell: which keeps the programs', os.path.exists(SH))
+# What it must not change.
+put(KEPT, '{"a'); code, out = run(env, '--shell-remove', 'opencode'); check('shell: a broken backup changes nothing', code == 1 and 'shell-backup.json' in out and U(SH).upper() in get(OC), out)
+os.remove(KEPT); put(OC, '{\n  // mine\n  "shell": ' + json.dumps(SH) + '\n}\n'); text = get(OC)
+code, out = run(env, '--shell-install', 'opencode'); check('shell: comments', code == 1 and 'mistake or a comment' in out and get(OC) == text, out)
+run(env, '--install', 'pi'); run(env, '--uninstall', 'pi'); check('shell: named in settings it cannot read, so it stays', os.path.exists(SH))
+os.replace(OC, OC + 'c'); put(OC, '{}'); code, out = run(env, '--shell-install', 'opencode')
+check('shell: jsonc', code == 1 and 'opencode.jsonc. Rename it to .json (without comments) first.' in out and get(OC) == '{}', out)
+os.remove(OC + 'c')
+# Pi's folder can be somewhere else, and may move back while bloodsh is its shell.
+moved = {**env, 'PI_CODING_AGENT_DIR': at(r'elsewhere\pi')}; put(at(r'elsewhere\pi\settings.json'), '{"shellPath":"x"}')
+run(moved, '--shell-install', 'pi'); check('shell: Pi elsewhere', load(at(r'elsewhere\pi\settings.json')) == {'shellPath': SH} and not os.path.exists(PI))
+run(env, '--install', 'pi'); run(env, '--uninstall', 'pi'); check('shell: the moved one keeps the programs', os.path.exists(SH))
+run(moved, '--shell-remove', 'pi'); check('shell: back there too', load(at(r'elsewhere\pi\settings.json')) == {'shellPath': 'x'} and not os.path.exists(at('.bloodsh')))
+
 # The window, drawn without showing it. A PC without a graphics card may not be able to.
-shot = os.path.join(h, 'shot.png'); os.makedirs(at('.cursor'), exist_ok=True)
-r = subprocess.run([EXE], env={**env, 'BLOODSH_SETUP_SHOT': shot}, timeout=60).returncode
-if os.environ.get('CI') and r: print('no window here:', r)
-else: check('the window draws', r == 0 and os.path.getsize(shot) > 5000, r)
+os.makedirs(at('.cursor'), exist_ok=True)
+for tab in ('mcp', 'shell'):
+    shot = os.path.join(h, tab + '.png')
+    r = subprocess.run([EXE], env={**env, 'BLOODSH_SETUP_SHOT': shot, 'BLOODSH_SETUP_TAB': tab}, timeout=60).returncode
+    if os.environ.get('CI') and r: print('no window here:', r)
+    else: check(f'the {tab} tab draws', r == 0 and os.path.getsize(shot) > 5000, r)
 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, KEY)
 print('FAILED' if bad else 'setup: all passed')
 sys.exit(bool(bad))

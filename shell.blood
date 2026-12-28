@@ -38,6 +38,9 @@ pub struct Shell {
     pub typed: bool = false
     /// Bash as a login shell. `direct` then has what your profile sets.
     pub login: bool = false
+    /// The caller's PWD if that is another name for the folder than Bash gives it. Only Bash knows what it makes
+    /// of that, so nothing here says the folder's name.
+    pub named: str = ""
 }
 
 /// One command to run.

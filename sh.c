@@ -146,6 +146,15 @@ static int our_folder(wchar_t *dir, DWORD room) {
     return n > 0;
 }
 
+// Whether lists are to be shorter. BLOODSH_COMPACT says so, or `--compact`, or a file `compact` beside this program:
+// some apps take a path as their shell and nothing else. BLOODSH_COMPACT=0 beats them all.
+static int compacts(int flag) {
+    wchar_t v[8], file[620];
+    DWORD n = GetEnvironmentVariableW(L"BLOODSH_COMPACT", v, 8);
+    if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
+    return flag || (our_folder(file, 600) && there(wcscat(file, L"compact")));
+}
+
 // `$SHELL` in a script means Bash. And our `rg` is there as it is for the commands that bloodsh runs.
 static void set_vars(void) {
     static wchar_t v[32767], dir[600];
@@ -269,7 +278,7 @@ static uint32_t utf8(const wchar_t *s, uint8_t *to, size_t room) {
     return n > 0 ? (uint32_t)n - 1 : 0;
 }
 
-static uint8_t *question(const wchar_t *cmd, int login, DWORD *size) {
+static uint8_t *question(const wchar_t *cmd, int login, int flag, DWORD *size) {
     static wchar_t dir[2000];
     DWORD d = GetCurrentDirectoryW(2000, dir);
     wchar_t *vars = GetEnvironmentStringsW();
@@ -288,7 +297,7 @@ static uint8_t *question(const wchar_t *cmd, int login, DWORD *size) {
         if (is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true")) a->how |= ASK_QUICK;
         if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
         if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
-        if (is_set(L"BLOODSH_COMPACT", L"1")) a->how |= ASK_COMPACT;
+        if (compacts(flag)) a->how |= ASK_COMPACT;
         if (is_set(L"BLOODSH_STATS", L"off")) a->how |= ASK_NO_STATS;
         uint8_t *p = b + sizeof *a;
         a->dir = utf8(dir, p, 6000), p += a->dir;
@@ -315,10 +324,10 @@ static DWORD as_bash(DWORD c) {
 }
 
 // Has the daemon run it. -1 if it did not, and Bash can.
-static int ask(const wchar_t *cmd, int login) {
+static int ask(const wchar_t *cmd, int login, int flag) {
     static uint8_t buf[65536];
     DWORD size = 0;
-    uint8_t *b = question(cmd, login, &size);
+    uint8_t *b = question(cmd, login, flag, &size);
     int began = 0;
     // One that is just closing down hangs up before it says anything: the next one is new.
     for (int go = 0; b && go < 3; go++) {
@@ -372,12 +381,14 @@ static int ask(const wchar_t *cmd, int login) {
 // Runs what this program was called with, and returns its exit code.
 int32_t bloodsh_sh(void) {
     const wchar_t *tail = tail_of(GetCommandLineW());
-    int login;
+    int login, flag = 0;
+    // Ours alone: Bash never sees it.
+    while (!wcsncmp(tail, L"--compact", 9) && (!tail[9] || blank(tail[9]))) flag = 1, tail = skip(tail + 9);
     wchar_t *cmd = command_of(tail, &login);
     in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
     // For someone who looks at it, programs use colours and ask questions.
     int plain = out && err && out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && !is_console(out) && !is_console(err);
-    int code = cmd && plain ? ask(cmd, login) : -1;
+    int code = cmd && plain ? ask(cmd, login, flag) : -1;
     return code >= 0 ? code : with_bash(tail);
 }
 

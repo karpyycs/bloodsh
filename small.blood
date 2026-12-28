@@ -140,6 +140,7 @@ pub fn print_format(args: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
 
 /// The working folder as Bash writes it: `/c/code`.
 pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
+    if ctx.sh.named != "" { fail Skip {} }
     let p = ctx.cwd.replace("\\", "/")
     let b = std.bytes.of_str(p)
     if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || p.contains("/.") || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip {} }

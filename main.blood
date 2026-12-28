@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
-        if a == "-c" || a == "-lc" || a == "-cl" || a == "-l" { provide { Client } { return Client.run().to_u8() } }
+        if a == "-c" || a == "-lc" || a == "-cl" || a == "-l" || (a == "--compact" && std.sys.Env.arg(1) is .Some(_)) { provide { Client } { return Client.run().to_u8() } }
         if a == "--daemon" { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_daemon() } }
         if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
