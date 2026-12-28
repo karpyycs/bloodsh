@@ -83,8 +83,8 @@ pub fn work_calls(queue: std.sync.Channel<Call>, all: Mutex<Shared>) needs { std
 pub fn hear_calls(queue: std.sync.Channel<Call>) needs { Door } {
     let seq: u64 = 0
     loop {
-        let f = std.buf.filled<u64>(8, 0)
-        let client = Door.next(mut std.buf.slice_mut<u64>(mut f, 0, 8))
+        let f = std.buf.filled<u64>(10, 0)
+        let client = Door.next(mut std.buf.slice_mut<u64>(mut f, 0, 10))
         if client == 0 { return }
         seq += 1
         let _ = queue.send(Call { client, over: f[0] != 0, how: f[1], dir: f[2], cmd: f[3], vars: f[4], code: f[5], bytes: f[6], ms: f[7], seq })
@@ -169,7 +169,7 @@ priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs, Inf
 }
 
 /// `C:/code`, as a Windows program gets a folder from Bash.
-priv fn as_shown(path: str) -> str {
+pub fn as_shown(path: str) -> str {
     let p = path.replace("\\", "/")
     if p.len() < 2 || p.byte(1) != ':' { return p }
     "${std.text.ascii_upper_str(p[..1].clone())}${p[1..]}"
@@ -238,6 +238,8 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.login = asked(c, ASK_LOGIN)
+    sh.client = c.client
+    sh.old = old_folder(sh, text, cwd)
     sh.mode = if asked(c, ASK_OFF) { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_QUICK) { "quick" } else { "" }
     let id = "s${c.seq}"
     let log = "${sh.tmp}\\${sh.pid}-$id"
@@ -280,7 +282,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             if !whole { r.cmd = "$before${r.cmd}" }
             let waits = std.bytes.Bytes.new()
             // What a pipe had so far, for Bash to go on with.
-            let clean = if r.todo is .Rest { "$log-rest.txt" } else { "" }
+            let clean = if r.todo is .Rest { "$log-rest.txt|$log-rest1.txt|$log-rest2.txt|$log-rest3.txt" } else { "" }
             // One that waits was not started with that name.
             if sh.named == "" && raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
                 clean = "$clean|$log.out|$log.err"

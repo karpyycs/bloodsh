@@ -41,6 +41,12 @@ pub struct Shell {
     /// The caller's PWD if that is another name for the folder than Bash gives it. Only Bash knows what it makes
     /// of that, so nothing here says the folder's name.
     pub named: str = ""
+    /// Who asked, for `raw.blood`: it can start programs with its own input and output. 0 is nobody.
+    pub client: u64 = 0
+    /// The caller's OLDPWD, if that is a folder.
+    pub old: str = ""
+    /// Never Bash: `--strict-nobash`.
+    pub strict: bool = false
 }
 
 /// One command to run.
@@ -324,7 +330,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     if long { std.sys.Fs.remove(script) catch { _ => {} } }
     if half {
         std.sys.Fs.remove("$log.ahead") catch { _ => {} }
-        std.sys.Fs.remove("${sh.tmp}\\${sh.pid}-${job.id}-rest.txt") catch { _ => {} }
+        for k in 0..RESTS { std.sys.Fs.remove("${sh.tmp}\\${sh.pid}-${job.id}-rest${if k == 0 { "" } else { "$k" }}.txt") catch { _ => {} } }
     }
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false

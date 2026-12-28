@@ -39,10 +39,10 @@ int file_stat(const wchar_t *path, Stat *s) {
     return 1;
 }
 
-typedef struct Known { struct Known *next; Stat s; char kind, zero, head[2]; char *text; int bits; } Known;
+typedef struct Known { struct Known *next; Stat s; char kind, zero, head[2]; char *text; int bits; volatile LONG turn; volatile LONG64 lacks[4]; } Known;
 // kind: 'h' only the head, 't' its text, 'b' binary. A binary file that was read to its end has a sieve
 // for `text`: a bit for every three bytes in a row, by which most searches can pass it over. A longer text
-// has a sieve of its own right behind it. `zero` marks one with a zero byte past its first part.
+// has a sieve of its own right behind it. `lacks` are the last searches that found nothing in a binary file. `zero` marks one with a zero byte past its first part.
 static Known *slots[SLOTS];
 static uint64_t bytes, count;
 static SRWLOCK lock = SRWLOCK_INIT;
@@ -115,6 +115,7 @@ typedef struct {
     Text want[16], rule[16];
     int wants, rules, fold, binary, odd, lines, number, bare, list, start, plain;
     uint64_t most;
+    LONG64 id; // of what is searched for
     volatile LONG stop, failed, strange, left, files;
     ULONGLONG until;
     HANDLE done;
@@ -354,6 +355,7 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
     const wchar_t *name = path + d->path_len + 1;
     Stat st;
     int asked = file_stat(path, &st);
+    Known *passed = NULL;
     if (asked) {
         if (!st.size) return;
         Known *k = known(&st);
@@ -369,9 +371,10 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
             int hit = !k->text;
             for (int i = 0; !hit && i < s->wants; i++) hit = may_hold(k->text, k->bits, s->want[i]);
             if (!hit) return;
+            for (int i = 0; i < 4; i++) if (k->lacks[i] == s->id) return;
             if (!s->binary) { if (s->lines) maybe(s, d, name); return; }
             // Not ruled out: read it, with nothing new to learn.
-            if (k->text) asked = 0;
+            if (k->text) asked = 0, passed = k;
         }
     }
     HANDLE h = open_file(path);
@@ -397,6 +400,8 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
             if (!(ok = read_some(h, buf + tail, room - tail, &n)) || !n) break;
             have = tail + n, total += n;
         }
+        Stat now;
+        if (passed && ok && !hit && !s->stop && (int64_t)total == st.size && file_stat(path, &now) && known(&now) == passed) passed->lacks[InterlockedIncrement(&passed->turn) & 3] = s->id;
         if (!ok || hit || s->stop || !text || (int64_t)total != st.size) asked = 0;
         if (ok && hit) found(s, d, name, NULL, 0), s->stop = 1;
     } else if (ok && binary) {
@@ -580,12 +585,15 @@ static int split(const uint8_t *t, size_t n, Text *to) {
 // `how`: 1 ignores case, 2 looks at binary files only and stops at the first. 4 writes the lines that match
 // as grep does, and then 8 numbers them, 16 leaves out names, 32 writes only names, 64 wants the text at the
 // start of the line and 128 doesn't care about binary files. Without that it is -1 when only a binary file
-// matches, or any with 32. From bit 32 on: the most lines from each file.
+// matches, or any with 32 or 256. From bit 32 on: the most lines from each file.
 int64_t bloodsh_scan(const uint8_t *dir, size_t dir_len, const uint8_t *shown, size_t shown_len, const uint8_t *rules, size_t rules_len,
                      const uint8_t *want, size_t want_len, uint64_t how, uint8_t *out, size_t out_len) {
     Scan s = {.fold = how & 1, .binary = (how & 2) != 0, .lines = (how & 4) != 0, .number = (how & 8) != 0, .bare = (how & 16) != 0, .list = (how & 32) != 0,
               .start = (how & 64) != 0, .most = how >> 32, .until = GetTickCount64() + 3000, .room = out_len, .out_lock = SRWLOCK_INIT};
     s.plain = !s.fold && !s.start;
+    s.id = (LONG64)14695981039346656037ull;
+    for (size_t i = 0; i < want_len; i++) s.id = (s.id ^ want[i]) * 1099511628211;
+    s.id = (s.id ^ (s.fold + 1)) | 1;
     s.wants = split(want, want_len, s.want), s.rules = split(rules, rules_len, s.rule);
     int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)dir, (int)dir_len, NULL, 0);
     if (s.wants <= 0 || s.rules < 0 || n <= 0) return -1;
@@ -602,9 +610,9 @@ int64_t bloodsh_scan(const uint8_t *dir, size_t dir_len, const uint8_t *shown, s
     s.left = 1;
     walk(NULL, f);
     WaitForSingleObject(s.done, INFINITE);
-    // Binary files say nothing next to lines of text.
+    // Binary files say nothing next to lines of text, unless every word counts.
     Maybe *m = s.maybe;
-    int look_on = m && !(how & 128) && (!s.hits || s.list) && !s.stop && !s.strange;
+    int look_on = m && !(how & 128) && (!s.hits || s.list || (how & 256)) && !s.stop && !s.strange;
     if (look_on) { ResetEvent(s.done); s.binary = 1, s.lines = 0, s.odd = 0, s.left = 1; }
     size_t texts = s.count;
     for (Maybe *next; m; m = next) {

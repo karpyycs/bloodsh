@@ -4,9 +4,10 @@
 #include <wchar.h>
 #include <windows.h>
 // The client sends an `Ask`, and behind it the folder and the command in UTF-8 and its variables as Windows keeps them.
-#define ASK_MAGIC 0x31485342u
+#define ASK_MAGIC 0x32485342u
 #define ASK_MOST (8u << 20)
-typedef struct { uint32_t magic, how, dir, cmd, vars; } Ask;
+// A script comes as its text, with its name and its words behind that, each with a zero in front.
+typedef struct { uint32_t magic, how, dir, cmd, vars, words, input; } Ask;
 enum {
     ASK_TYPED = 1,    // it has input that a command may read
     ASK_MERGED = 2,   // its stdout and stderr are the same
@@ -16,6 +17,9 @@ enum {
     ASK_NO_STATS = 32,
     ASK_OFF = 64,     // BLOODSH_QUICK=off and =only, for the tests
     ASK_ONLY = 128,
+    ASK_NOBASH = 256, // --strict-nobash
+    ASK_SCRIPT = 512, // `words` are there
+    ASK_FED = 1024,   // `input` is all that it has to read
 };
 // What comes back: a byte for the kind, four for the size, and that many more.
 enum {
@@ -24,10 +28,12 @@ enum {
     SAY_BASH = 4,  // nothing ran: run it with Bash yourself
     SAY_RUN = 5,   // run this yourself, see `Run`, and send back four bytes with its exit code
     SAY_BEGAN = 6, // from here on it must not run again
+    SAY_START = 7, // start these programs, see `bloodsh_row` in stream.c, send back four bytes with the exit code, and wait for more
 };
 // Behind it, each with a zero at its end: the program, its command line, the folder; then its variables.
 typedef struct { uint32_t how, exe, line, dir, vars; } Run;
-enum { RUN_QUIET = 1, RUN_MERGED = 2 }; // 2>/dev/null, 2>&1
+enum { RUN_QUIET = 1, RUN_MERGED = 2, RUN_SILENT = 4 }; // 2>/dev/null, 2>&1, >/dev/null
+#define NOT_STARTED 0xBAD0BAD0u
 
 // The name of the pipe: `BLOODSH_PIPE` (`off` is none), or one for this user. A program that runs as administrator has its own.
 int pipe_name(wchar_t *name, size_t room);

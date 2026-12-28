@@ -169,14 +169,24 @@ static void done_with(Client *c) {
     InterlockedDecrement(&active);
 }
 
+// Has `gone` end when the caller does, or says something.
+static int await(Client *c) {
+    ResetEvent(c->gone.hEvent);
+    c->told = STILL_ACTIVE;
+    if (ReadFile(c->pipe, &c->told, 4, NULL, &c->gone) || GetLastError() == ERROR_IO_PENDING) return 1;
+    c->told = 0;
+    SetEvent(c->gone.hEvent);
+    return 0;
+}
+
 static void CALLBACK meet(PTP_CALLBACK_INSTANCE i, void *a) {
     Client *c = a;
     CallbackMayRunLong(i);
     c->begun = GetTickCount64();
     c->wrote = CreateEventW(NULL, TRUE, FALSE, NULL);
     Ask *k = &c->ask;
-    int ok = c->wrote && hear_all(c, k, sizeof *k) && k->magic == ASK_MAGIC && k->dir < ASK_MOST && k->cmd < ASK_MOST && k->vars < ASK_MOST && !(k->vars & 1);
-    size_t all = ok ? (size_t)k->dir + k->cmd + k->vars : 0;
+    int ok = c->wrote && hear_all(c, k, sizeof *k) && k->magic == ASK_MAGIC && k->dir < ASK_MOST && k->cmd < ASK_MOST && k->vars < ASK_MOST && k->words < ASK_MOST && k->input < ASK_MOST && !(k->vars & 1);
+    size_t all = ok ? (size_t)k->dir + k->cmd + k->vars + k->words + k->input : 0;
     ok = ok && all <= ASK_MOST && (c->text = malloc(all + 2)) && hear_all(c, c->text, (DWORD)all);
     if (ok) {
         // As text for Blood. What is no text there has no place in a command either.
@@ -191,11 +201,7 @@ static void CALLBACK meet(PTP_CALLBACK_INSTANCE i, void *a) {
             free(v);
         }
     }
-    if (ok) {
-        ok = (c->gone.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)) != NULL;
-        c->told = STILL_ACTIVE;
-        if (ok && !ReadFile(c->pipe, &c->told, 4, NULL, &c->gone) && GetLastError() != ERROR_IO_PENDING) c->told = 0, ok = 0;
-    }
+    ok = ok && (c->gone.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)) && await(c);
     if (ok) queue(c); else done_with(c);
 }
 
@@ -263,7 +269,8 @@ int32_t bloodsh_host(uint64_t ms) {
 }
 
 // The next request that is there, or is over. 0 when it is time to go. `facts`: whether it is over, `how` it was
-// asked, how long its folder, command and variables are, its exit code, the bytes it printed and the time it took.
+// asked, how long its folder, command and variables are, its exit code, the bytes it printed, the time it took, and how
+// long its words and its input are.
 uint64_t bloodsh_next(uint64_t *facts, size_t n) {
     for (;;) {
         ULONGLONG t = GetTickCount64(), end = busy + idle;
@@ -276,17 +283,21 @@ uint64_t bloodsh_next(uint64_t *facts, size_t n) {
     Client *c = first;
     if (c && !(first = c->next)) last = NULL;
     ReleaseSRWLockExclusive(&lock);
-    if (!c || n < 8) return 0;
-    uint64_t all[8] = {(uint64_t)c->over, c->ask.how, c->ask.dir, c->ask.cmd, c->vars_len, c->code, c->bytes, c->ms};
+    if (!c || n < 10) return 0;
+    uint64_t all[10] = {(uint64_t)c->over, c->ask.how, c->ask.dir, c->ask.cmd, c->vars_len, c->code, c->bytes, c->ms, c->ask.words, c->ask.input};
     memcpy(facts, all, sizeof all);
     return (uint64_t)(uintptr_t)c;
 }
 
-// Its folder (0), command (1) or variables (2).
+// Its folder (0), command (1), variables (2), words (3) or input (4).
 void bloodsh_part(uint64_t client, uint64_t which, uint8_t *out, size_t n) {
     Client *c = (Client *)(uintptr_t)client;
     if (which == 2) memcpy(out, c->vars, n < c->vars_len ? n : c->vars_len);
-    else memcpy(out, c->text + (which ? c->ask.dir : 0), n < (which ? c->ask.cmd : c->ask.dir) ? n : (which ? c->ask.cmd : c->ask.dir));
+    else {
+        const Ask *k = &c->ask;
+        size_t at[5] = {0, k->dir, 0, (size_t)k->dir + k->cmd + k->vars, (size_t)k->dir + k->cmd + k->vars + k->words}, len[5] = {k->dir, k->cmd, 0, k->words, k->input};
+        if (which < 5) memcpy(out, c->text + at[which], n < len[which] ? n : len[which]);
+    }
 }
 
 // Output for it, kept until `bloodsh_answer`.
@@ -306,6 +317,40 @@ void bloodsh_say(uint64_t client, uint64_t kind, const uint8_t *b, size_t n) {
 
 // Tells it at once that the command must not run again: it is about to change something.
 void bloodsh_began(uint64_t client) { say((Client *)(uintptr_t)client, SAY_BEGAN, NULL, 0); }
+
+// Output for it, right now: what it asked for takes long. 0 when nobody is there any more.
+int32_t bloodsh_tell(uint64_t client, uint64_t kind, const uint8_t *b, size_t n) {
+    Client *c = (Client *)(uintptr_t)client;
+    c->bytes += n;
+    return !n || say(c, (uint8_t)kind, b, n);
+}
+
+int32_t bloodsh_here(uint64_t client) { return !is_gone((Client *)(uintptr_t)client, 0); }
+
+// How many requests take long right now, after `more` came or went.
+static volatile LONG slow;
+int64_t bloodsh_slow(int64_t more) { return InterlockedAdd(&slow, (LONG)more); }
+
+int far_start(uint64_t client, const uint8_t *text, size_t n) { return say((Client *)(uintptr_t)client, SAY_START, text, n); }
+HANDLE far_event(uint64_t client) { return ((Client *)(uintptr_t)client)->gone.hEvent; }
+
+// A pipe that a program of the client writes to: only this user can.
+int far_pipe(HANDLE *r, wchar_t to[80]) {
+    static volatile LONG number;
+    swprintf(to, 80, L">\\\\.\\pipe\\bloodsh-far-%lu-%ld-%llu", GetCurrentProcessId(), InterlockedIncrement(&number), GetTickCount64());
+    *r = CreateNamedPipeW(to + 1, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &only_me);
+    if (*r == INVALID_HANDLE_VALUE) *r = NULL;
+    return *r != NULL;
+}
+
+// Waits until the programs of the client have ended. 0 if it has itself.
+int far_code(uint64_t client, DWORD *code) {
+    Client *c = (Client *)(uintptr_t)client;
+    DWORD n = 0;
+    if (!GetOverlappedResult(c->pipe, &c->gone, &n, TRUE) || n != 4) { SetEvent(c->gone.hEvent); return 0; }
+    *code = c->told;
+    return await(c);
+}
 
 static uint8_t *copy(const uint8_t *b, size_t n) {
     uint8_t *c = malloc(n + 1);

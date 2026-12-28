@@ -156,26 +156,26 @@ def children(pid, name='bash.exe'):
 
 
 # Each needs Bash, and must come out the same from one that waited and from one started for it.
-WARM = ['case x in [x]) exit 7;; esac', 'if', 'echo a\nif x', 'x=(1 2', 'case x in [x]) (exit 300);; esac', 'case x in [x]) foo_no; echo $? $LINENO;; esac', 'set -u; case x in [x]) echo $nope;; esac; echo z',
-        'case x in [x]) exec echo hi;; esac', 'case x in [x]) cat; read y; echo "$? [$y]";; esac', 'case x in [x]) echo é ü 日本;; esac', 'case x in [x]) kill $$;; esac', 'case x in [x]) echo a >&2; echo b; echo c >&2;; esac',
-        'echo a } ; case x in [x]) echo b;; esac', 'case x in [x]) cat <<E;; esac\nhi $((1+1))\nE', 'set -x; case x in [x]) echo hi;; esac', 'trap "echo bye" EXIT; echo hi', 'case x in [x]) cd /nope; echo $?;; esac',
-        'f() { return 3; }; f; case $? in [3]) (sleep .1; echo late) & wait; echo $?;; esac', 'case x in [x]) printf "%s\\n" "a  b" | cat;; esac', '# only this', 'case x in [x]) echo hi;; esac \\', 'printf() { echo no; }; case x in [x]) echo hi;; esac']
+WARM = ['case x in [[:alpha:]]) exit 7;; esac', 'if', 'echo a\nif x', 'x=(1 2', 'case x in [[:alpha:]]) (exit 300);; esac', 'case x in [[:alpha:]]) foo_no; echo $? $LINENO;; esac', 'set -u; case x in [[:alpha:]]) echo $nope;; esac; echo z',
+        'case x in [[:alpha:]]) exec echo hi;; esac', 'case x in [[:alpha:]]) cat; read y; echo "$? [$y]";; esac', 'case x in [[:alpha:]]) echo é ü 日本;; esac', 'case x in [[:alpha:]]) kill $$;; esac', 'case x in [[:alpha:]]) echo a >&2; echo b; echo c >&2;; esac',
+        'echo a } ; case x in [[:alpha:]]) echo b;; esac', 'case x in [[:alpha:]]) cat <<E;; esac\nhi $((1+1))\nE', 'set -x; case x in [[:alpha:]]) echo hi;; esac', 'trap "echo bye" EXIT; echo hi', 'case x in [[:alpha:]]) cd /nope; echo $?;; esac',
+        'f() { return 3; }; f; case $? in [3]) (sleep .1; echo late) & wait; echo $?;; esac', 'case x in [[:alpha:]]) printf "%s\\n" "a  b" | cat;; esac', '# only this', 'case x in [[:alpha:]]) echo hi;; esac \\', 'printf() { echo no; }; case x in [[:alpha:]]) echo hi;; esac']
 
 
 def warm():
     """Bash that waits ahead of time must be no different from one started for the command."""
     d = temp_dir('bloodsh-warm-'); a = Mcp([EXE]); off = Mcp([EXE], env={'BLOODSH_QUICK': 'off'})
     run = lambda cmd, **k: (time.sleep(.15), a.call('run', cmd=cmd, cwd=d, **k))[1]
-    only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'}); own = [c for c in WARM if '[x]' in c and only.call('run', cmd=c, cwd=d) != 'needs bash\n[exit 199]']; only.close()
+    only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'}); own = [c for c in WARM if '[[:alpha:]]' in c and only.call('run', cmd=c, cwd=d) != 'needs bash\n[exit 199]']; only.close()
     check('what is tried here needs Bash', not own, own)
     run('echo'); time.sleep(.5)
     check('a few wait', 1 <= len(children(a.p.pid)) <= 4, children(a.p.pid))
     t = []
     for _ in range(10):
-        time.sleep(.1); s = time.perf_counter(); a.call('run', cmd='case x in [x]) echo ok;; esac', cwd=d); t.append(time.perf_counter() - s)
+        time.sleep(.1); s = time.perf_counter(); a.call('run', cmd='case x in [[:alpha:]]) echo ok;; esac', cwd=d); t.append(time.perf_counter() - s)
     check('one that waits is quick', sorted(t)[4] < .012, t)
-    run('cd /c; X=1; export Y=2; f() { echo f; }; alias q=ls; set -eu -o pipefail; shopt -s nullglob; umask 077; case x in [x]) true;; esac')
-    see = 'case x in [x]) pwd; echo "[$X][$Y][$-][$OLDPWD][$SECONDS][$#]"; type f q 2>&1; shopt nullglob; umask; set -o | grep pipefail;; esac'
+    run('cd /c; X=1; export Y=2; f() { echo f; }; alias q=ls; set -eu -o pipefail; shopt -s nullglob; umask 077; case x in [[:alpha:]]) true;; esac')
+    see = 'case x in [[:alpha:]]) pwd; echo "[$X][$Y][$-][$OLDPWD][$SECONDS][$#]"; type f q 2>&1; shopt nullglob; umask; set -o | grep pipefail;; esac'
     norm_s = lambda s: re.sub(r'(\[\]\[\]\[[a-zA-Z]+\]\[\]\[)[01](\]\[0\])', r'\g<1>0\g<2>', s)
     want = norm_s(off.call('run', cmd=see, cwd=d))
     got = [run(see) for _ in range(4)]
@@ -183,25 +183,25 @@ def warm():
     for cmd in WARM:
         w, want = run(cmd), off.call('run', cmd=cmd, cwd=d)
         check(f'warm: {ascii(cmd[:50])}', w == want, (want, w))
-    r = run('case x in [x]) echo start; sleep 46 & sleep 45;; esac', timeout_ms=700)
+    r = run('case x in [[:alpha:]]) echo start; sleep 46 & sleep 45;; esac', timeout_ms=700)
     check('its time limit', r.startswith('start\n[stopped after 700 ms]') and not alive(45) and not alive(46), r)
-    r = run('case x in [x]) sleep 44 & echo hi;; esac')
+    r = run('case x in [[:alpha:]]) sleep 44 & echo hi;; esac')
     check('what it left in the background ends', r == 'hi\n' and not alive(44), r)
-    r = run('case x in [x]) echo hi; echo there > f.txt;; esac')
+    r = run('case x in [[:alpha:]]) echo hi; echo there > f.txt;; esac')
     # An earlier bloodsh had the same number, and left its files.
     tmp = os.path.join(tempfile.gettempdir(), 'bloodsh'); old = [os.path.join(tmp, f'{a.p.pid}-{i}.txt') for i in range(200)]; old = [p for p in old if not os.path.exists(p)]
     for p in old: open(p, 'w').write('from before\n' * 9)
-    rs = [run(c) for c in ('case x in [x]) echo hi;; esac', 'case x in [x]) exit 7;; esac', 'perl -e "print 5" | cat', 'python -c "print(6)"')]
+    rs = [run(c) for c in ('case x in [[:alpha:]]) echo hi;; esac', 'case x in [[:alpha:]]) exit 7;; esac', 'perl -e "print 5" | cat', 'python -c "print(6)"')]
     check('nothing of an old file is left', rs == ['hi\n', '[exit 7]', '5', '6\n'] or rs == ['hi\n', '[exit 7]', '5', '6\r\n'], rs)
     for p in old:
         if os.path.exists(p): os.remove(p)
     # Windows renames no folder that a program is still in.
     os.rename(d, d + '-moved'); atexit.register(remove, d + '-moved')
     check('it lets go of the folder', r == 'hi\n' and os.path.exists(os.path.join(d + '-moved', 'f.txt')), r)
-    r = a.call('run', cmd='case x in [x]) pwd;; esac', cwd=d)
+    r = a.call('run', cmd='case x in [[:alpha:]]) pwd;; esac', cwd=d)
     check('a folder that is gone', 'could not start' in r, r)
     for p in children(a.p.pid): subprocess.run(['taskkill', '/F', '/PID', str(p)], capture_output=True)
-    rs = [a.call('run', cmd=f'case x in [x]) echo {i};; esac') for i in range(6)]
+    rs = [a.call('run', cmd=f'case x in [[:alpha:]]) echo {i};; esac') for i in range(6)]
     check('killed ones are replaced', rs == [f'{i}\n' for i in range(6)], rs)
     time.sleep(.5); mine = children(a.p.pid); a.close(); off.close(); time.sleep(.3)
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq bash.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout
@@ -242,7 +242,7 @@ def new_program():
         check('not there yet', 'not found' in r, r)
         winreg.SetValueEx(k, 'Path', 0, winreg.REG_EXPAND_SZ, 'C:\\nothing;' + d.replace(os.environ['TEMP'], '%TEMP%'))
         r = a.call('run', cmd='brandnew cmd.exe; which brandnew')
-        w = a.call('run', cmd='case x in [x]) brandnew cmd.exe;; esac')
+        w = a.call('run', cmd='case x in [[:alpha:]]) brandnew cmd.exe;; esac')
         check('and by a Bash that waits', 'cmd.exe' in w, w)
         check('a program installed meanwhile is found', 'cmd.exe' in r and 'new prog' in r and 'not found' not in r, r)
         a.close()

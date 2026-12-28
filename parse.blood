@@ -32,8 +32,8 @@ pub enum Act {
     /// `[[ a == b && -f c ]]`
     Test { conds: Vec<Cond> },
     Case { word: Word, arms: Vec<Arm> },
-    /// `name() { ...; }`, and how it was written.
-    Def { name: str, body: Vec<Chain>, src: str },
+    /// `name() { ...; }`, and how it was written. `odd` says what in it is not understood: it can be made, not called.
+    Def { name: str, body: Vec<Chain>, src: str, odd: str },
 }
 
 pub struct Arm { pats: Vec<Word>, body: Vec<Chain> }
@@ -49,8 +49,9 @@ pub struct Step {
     shared: bool = false
     /// `local name=value`
     own: bool = false
-    /// It calls a function of this line.
+    /// It calls a function of this line. `outright` is `command x` and `builtin x`: never a function.
     call: bool = false
+    outright: bool = false
     /// `2>/dev/null` and `>/dev/null`
     quiet: bool
     silent: bool
@@ -67,6 +68,8 @@ pub struct Step {
     to_err: bool = false
     /// Where it starts in the line, and where the text of its `<<` is.
     at: u64 = 0
+    /// Where a loop or `if` ends, before what redirects it.
+    end: u64 = 0
     body_from: u64 = 0
     body_to: u64 = 0
     /// `< file`, or with `here` the text itself. None or one.
@@ -77,21 +80,26 @@ pub struct Step {
 pub enum Link { First, And, Or }
 
 /// `flip` is a `!` in front.
-pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0 }
+pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0, to: u64 = 0 }
 
-/// Pipelines joined by `&&` and `||`.
-pub struct Chain { pipes: Vec<Pipe> }
+/// Pipelines joined by `&&` and `||`. `to` is where the next one starts, or what ends the list; 0 when the text of a
+/// `<<` in it stands further down.
+pub struct Chain { pipes: Vec<Pipe>, to: u64 = 0 }
 
 /// Where the reader is, and where to continue after the text of a `<<`. `fns` are the functions the line
-/// makes, and `saw` that a word had a `{` in it.
-struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false }
+/// makes, `saw` that a word had a `{` in it, and `pattern` that a word may have a `[a-z]` in it.
+struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false, pattern: bool = false }
 
-pub fn parse(cmd: str) -> Vec<Chain> fails { Skip } {
+pub fn parse(cmd: str) -> Vec<Chain> fails { Skip } { parse_with(cmd, [])? }
+
+/// The same where the functions `known` are there already.
+pub fn parse_with(cmd: str, known: Vec<str>) -> Vec<Chain> fails { Skip } {
     let b = std.bytes.of_str(cmd)
-    let p = Pos { i: 0 }
+    let p = Pos { i: 0, fns: known.clone() }
     let list = list_of(b, mut p, 0)?
-    if p.i < b.len() || p.to > 0 { fail Skip {} }
-    if p.fns.len() > 0 {
+    if p.i < b.len() { fail Skip { why: "syntax error near `${here_is(b, p.i)}`" } }
+    if p.to > 0 { fail Skip { why: "the text of a << in an odd place" } }
+    if p.fns.len() > known.len() {
         // Once more, now that the names are known.
         let q = Pos { i: 0, fns: p.fns.clone() }
         list = list_of(b, mut q, 0)?
@@ -112,6 +120,15 @@ pub fn fixed(w: Word) -> Option<str> {
         }
     }
     .Some(s)
+}
+
+/// The word at this spot, to name it.
+priv fn here_is(b: [u8], i: u64) -> str {
+    if i >= b.len() { return "the end" }
+    let e = i + 1
+    while e < b.len() && e < i + 30 && !ends_word(b, e) { e += 1 }
+    if b[i] == '\n' { return "the line end" }
+    std.sys.decode_utf8_lossy(b[i..e].to_vec())
 }
 
 priv fn byte(b: [u8], i: u64) -> u8 { if i < b.len() { b[i] } else { 0u8 } }
@@ -155,15 +172,16 @@ priv fn word_here(b: [u8], i: u64, w: str) -> bool {
 
 priv fn must(b: [u8], mut p: Pos, w: str) fails { Skip } {
     lines(b, mut p)
-    if !word_here(b, p.i, w) { fail Skip {} }
+    if !word_here(b, p.i, w) { fail Skip { why: if p.i >= b.len() { "syntax error: no `$w`" } else { "syntax near `${here_is(b, p.i)}`" } } }
     p.i += w.len()
 }
 
 priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
-    if depth > 20 { fail Skip {} }
+    if depth > 20 { fail Skip { why: "commands inside each other this deep" } }
     let out: Vec<Chain> = []
     loop {
         lines(b, mut p)
+        if out.len() > 0 { out[out.len() - 1].to = if p.to > 0 { 0 } else { p.i } }
         if p.i >= b.len() || b[p.i] == ')' || (b[p.i] == ';' && byte(b, p.i + 1) == ';') || stop(b, p.i).len() > 0 { break }
         let pipes: Vec<Pipe> = []
         let link: Link = .First
@@ -180,8 +198,9 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
                 p.i += 1
                 lines(b, mut p)
             }
-            pipes.push(Pipe { link, steps, flip, at })
+            pipes.push(Pipe { link, steps, flip, at, to: p.i })
             let c = byte(b, p.i)
+            if c == '&' && byte(b, p.i + 1) != c { fail Skip { why: "a command in the background (&)" } }
             if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
             link = if c == '&' { .And } else { .Or }
             p.i += 2
@@ -194,7 +213,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
             if byte(b, p.i + 1) == ';' { break }
             p.i += 1
             if byte(b, p.i) == '&' { fail Skip {} }
-        } else if p.i < b.len() && c != '\n' && c != ')' { fail Skip {} }
+        } else if p.i < b.len() && c != '\n' && c != ')' { fail Skip { why: if c == '|' && byte(b, p.i + 1) == '&' { "|&" } else { "syntax near `${here_is(b, p.i)}`" } } }
     }
     out
 }
@@ -202,7 +221,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
 /// A list that may not be empty.
 priv fn some_list(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
     let l = list_of(b, mut p, depth + 1)?
-    if l.len() == 0 { fail Skip {} }
+    if l.len() == 0 { fail Skip { why: if p.i >= b.len() { "syntax error: unexpected end" } else { "syntax error near `${here_is(b, p.i)}`" } } }
     l
 }
 
@@ -211,10 +230,10 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false, write: [], at: p.i }
     let plain_step = false
     if byte(b, p.i) == '(' {
-        if byte(b, p.i + 1) == '(' { fail Skip {} }
+        if byte(b, p.i + 1) == '(' { fail Skip { why: "(( ... ))" } }
         p.i += 1
         let body = some_list(b, mut p, depth)?
-        if byte(b, p.i) != ')' { fail Skip {} }
+        if byte(b, p.i) != ')' { fail Skip { why: "syntax error: no `)`" } }
         p.i += 1
         s.act = .Group { body, apart: true }
     } else if word_here(b, p.i, "{") {
@@ -258,7 +277,10 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             let pats: Vec<Word> = []
             loop {
                 blanks(b, mut p)
-                pats.push(word_of(b, mut p, depth)?)
+                p.pattern = true
+                let w = word_of(b, mut p, depth)?
+                p.pattern = false
+                pats.push(w)
                 blanks(b, mut p)
                 let c = byte(b, p.i)
                 if c != '|' && c != ')' { fail Skip {} }
@@ -271,15 +293,24 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         }
         s.act = .Case { word, arms }
     } else if def_at(b, p.i) is .Some(d) {
-        if p.to > 0 || !may_set(d.0) { fail Skip {} }
+        if p.to > 0 || !may_set(d.0) { fail Skip { why: "a function named ${d.0}" } }
         let from = p.i
         p.i = d.1
         lines(b, mut p)
-        if byte(b, p.i) != '(' && !word_here(b, p.i, "{") { fail Skip {} }
-        let body = step_of(b, mut p, depth + 1)?
-        if p.to > 0 { fail Skip {} }
-        p.fns.push(d.0.clone())
-        s.act = .Def { name: d.0, body: [Chain { pipes: [Pipe { link: .First, steps: [body], flip: false }] }], src: std.bytes.to_str(b[from..p.i]) catch { _ => fail Skip {} } }
+        if byte(b, p.i) != '(' && !word_here(b, p.i, "{") { fail Skip { why: "a function without { }" } }
+        let start = p.i
+        let odd = ""
+        let made: Option<Step> = try { .Some(step_of(b, mut p, depth + 1)?) } catch { Skip { why, .. } => { odd = if why == "" { "something in it" } else { why }; .None } }
+        if odd != "" {
+            // Its end is where the braces close: enough to know it by name.
+            let .Some(end) = body_end(b, start) else { fail Skip { why: odd } }
+            p.i = end
+            p.pattern = false
+        }
+        if p.to > 0 { fail Skip { why: "the text of a << in an odd place" } }
+        if !has(p.fns, d.0) { p.fns.push(d.0.clone()) }
+        let body: Vec<Chain> = if made is .Some(m) { [Chain { pipes: [Pipe { link: .First, steps: [m], flip: false, at: start, to: p.i }], to: p.i }] } else { [] }
+        s.act = .Def { name: d.0, body, src: std.bytes.to_str(b[from..p.i]) catch { _ => fail Skip {} }, odd }
         return s
     } else if word_here(b, p.i, "[[") {
         p.i += 2
@@ -287,8 +318,9 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     } else if word_here(b, p.i, "for") {
         p.i += 3
         blanks(b, mut p)
+        if byte(b, p.i) == '(' { fail Skip { why: "for (( ... ))" } }
         let name = name_at(b, p.i)
-        if !may_set(name) { fail Skip {} }
+        if !may_set(name) { fail Skip { why: "`$name` as the name of a loop" } }
         p.i += name.len()
         must(b, mut p, "in")?
         let words: Vec<Word> = []
@@ -305,42 +337,43 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         must(b, mut p, "done")?
         s.act = .For { name, words, body }
     } else { plain_step = true }
+    s.end = p.i
     loop {
         blanks(b, mut p)
         let c = byte(b, p.i)
         if p.i >= b.len() || c == '\n' || c == ';' || c == '|' || c == ')' { break }
         if redirect(b, mut p, mut s, depth)? { continue }
         if c == '&' { break }
-        if !plain_step { fail Skip {} }
+        if !plain_step { fail Skip { why: "syntax near `${here_is(b, p.i)}`" } }
         if s.words.len() == 0 && s.sets.len() == 0 && word_here(b, p.i, "export") {
-            // Only with a value for each: the rest is Bash's.
+            // Only with names: the rest is Bash's.
             let k = p.i + 6
             while byte(b, k) == ' ' { k += 1 }
-            let n = name_at(b, k)
-            if n.len() > 0 && byte(b, k + n.len()) == '=' { p.i = k; s.shared = true }
+            if name_at(b, k).len() > 0 { p.i = k; s.shared = true }
         }
         if s.words.len() == 0 && s.sets.len() == 0 && word_here(b, p.i, "local") {
             p.i += 5
             s.own = true
             blanks(b, mut p)
-            if ends_word(b, p.i) { fail Skip {} }
+            if ends_word(b, p.i) { fail Skip { why: "local without a name" } }
         }
-        if s.own {
+        if s.own || s.shared {
             let name = name_at(b, p.i)
-            if !may_set(name) { fail Skip {} }
+            if !(may_set(name) || (s.shared && may_share(name))) { fail Skip { why: if name == "" { "${if s.own { "local" } else { "export" }} ${here_is(b, p.i)}" } else { "a change of $name" } } }
             if ends_word(b, p.i + name.len()) { p.i += name.len(); s.sets.push(Set { name, word: Word { bits: [] }, bare: true }); continue }
-            if byte(b, p.i + name.len()) != '=' { fail Skip {} }
+            if byte(b, p.i + name.len()) != '=' { fail Skip { why: "bash arrays" } }
         }
         if s.words.len() == 0 {
             let name = name_at(b, p.i)
-            if s.shared && (name.len() == 0 || byte(b, p.i + name.len()) != '=') { fail Skip {} }
+            if name.len() > 0 && (byte(b, p.i + name.len()) == '[' || (byte(b, p.i + name.len()) == '+' && byte(b, p.i + name.len() + 1) == '=')) { fail Skip { why: if byte(b, p.i + name.len()) == '[' { "bash arrays" } else { "$name+=" } } }
             if name.len() > 0 && byte(b, p.i + name.len()) == '=' {
                 p.i += name.len() + 1
+                if byte(b, p.i) == '(' { fail Skip { why: "bash arrays" } }
                 let w = Word { bits: [] }
                 p.saw = false
                 if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
                 if p.saw && (s.shared || s.own) { fail Skip {} }
-                if name != "IFS" && !may_set(name) { fail Skip {} }
+                if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) { fail Skip { why: "a change of $name" } }
                 for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
                 s.sets.push(Set { name, word: w })
                 continue
@@ -352,15 +385,93 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         if byte(b, p.i) == '<' || byte(b, p.i) == '>' {
             let digits = true
             for d in b[from..p.i] { if d < '0' || d > '9' { digits = false } }
-            if digits { fail Skip {} }
+            if digits { fail Skip { why: "fd redirect ${here_is(b, from)}${here_is(b, p.i)}" } }
         }
     }
     if plain_step && s.words.len() == 0 {
-        if s.sets.len() == 0 || s.input.len() > 0 || s.quiet || s.silent || s.to_err || s.errs.len() > 0 { fail Skip {} }
+        if s.sets.len() == 0 || s.input.len() > 0 || s.quiet || s.silent || s.to_err || s.errs.len() > 0 { fail Skip { why: "a redirect without a command" } }
         for x in s.sets { if x.name == "IFS" { fail Skip {} } }
     }
-    if s.words.len() > 0 { if fixed(s.words[0]) is .Some(name) { s.call = has(p.fns, name) } }
+    if s.words.len() > 1 && s.sets.len() == 0 {
+        // `builtin x` and `command x` are x, whatever functions there are.
+        let first = fixed(s.words[0]) ?? ""
+        let next = fixed(s.words[1]) ?? "-"
+        if (first == "builtin" && built_in(next)) || (first == "command" && !next.starts_with("-") && !has(p.fns, "command")) { s.words = s.words[1..].to_vec(); s.outright = true }
+    }
+    if s.words.len() > 0 && !s.outright { if fixed(s.words[0]) is .Some(name) { s.call = has(p.fns, name) } }
     s
+}
+
+/// Bash's own that `builtin` may name here.
+priv fn built_in(name: str) -> bool { has(["shopt", "alias", "unalias", "unset", "eval", "source", ".", "printf", "echo", "pwd", "cd", "hash", "typeset", "declare", "set", "shift", "test", "[", "true", "false", ":", "exit", "return", "read", "type", "command"], name) }
+
+/// Where the body that opens at `i` closes. None if that is not certain.
+priv fn body_end(b: [u8], from: u64) -> Option<u64> {
+    let i = from
+    let open: u64 = 0
+    // Whether a command may start here: only there `{` and `}` are more than letters.
+    let fresh = true
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' { i += 2; fresh = false; continue }
+        if c == '\'' {
+            // `$'it\'s'` ends elsewhere.
+            if i > 0 && b[i - 1] == '$' { return .None }
+            i = std.bytes.find_byte(b, i + 1, b.len(), '\'') + 1
+            fresh = false
+            continue
+        }
+        if c == '"' {
+            i += 1
+            while i < b.len() && b[i] != '"' {
+                if b[i] == '`' { return .None }
+                // Quotes in `$(...)` and `${...}` are their own.
+                if b[i] == '$' && (byte(b, i + 1) == '(' || byte(b, i + 1) == '{') {
+                    let close: u8 = if b[i + 1] == '(' { ')' } else { '}' }
+                    let deep: u64 = 0
+                    i += 1
+                    while i < b.len() {
+                        if b[i] == '\'' || b[i] == '\\' || b[i] == '`' { return .None }
+                        if b[i] == '(' || b[i] == '{' { deep += 1 }
+                        if b[i] == ')' || b[i] == '}' { deep -= 1; if deep == 0 { if b[i] != close { return .None }; break } }
+                        i += 1
+                    }
+                }
+                i += if byte(b, i) == '\\' { 2 } else { 1 }
+            }
+            i += 1
+            fresh = false
+            continue
+        }
+        if c == '`' || (c == '<' && byte(b, i + 1) == '<' && byte(b, i + 2) != '<') { return .None }
+        if c == '#' && (i == 0 || b[i - 1] <= ' ' || b[i - 1] == ';') { i = std.bytes.find_byte(b, i, b.len(), '\n'); continue }
+        if c == '$' && byte(b, i + 1) == '{' {
+            // Up to its own end, with what is quoted in it.
+            let deep: u64 = 0
+            i += 1
+            while i < b.len() {
+                if b[i] == '\'' || b[i] == '\\' || b[i] == '`' || b[i] == '(' { return .None }
+                if b[i] == '{' { deep += 1 }
+                if b[i] == '}' { deep -= 1; if deep == 0 { break } }
+                i += 1
+            }
+            i += 1
+            fresh = false
+            continue
+        }
+        if fresh && word_here(b, i, "{") { open += 1; i += 1; continue }
+        if fresh && word_here(b, i, "}") { open -= 1; i += 1; if open == 0 { return .Some(i) }; continue }
+        if c == '\n' || c == ';' || c == '&' || c == '|' || c == '(' || c == ')' { fresh = true; i += 1; continue }
+        if c == ' ' || c == '\t' { i += 1; continue }
+        let e = i
+        while e < b.len() && letter(b[e]) { e += 1 }
+        // After these a command starts too.
+        let opens = false
+        for w in ["then", "do", "else", "elif", "if", "while", "until", "!"] { if word_here(b, i, w) { opens = fresh } }
+        fresh = opens
+        i = std.num.max(e, i + 1)
+    }
+    .None
 }
 
 /// `name()` or `function name`: the name, and where that ends.
@@ -394,13 +505,16 @@ priv fn conds_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Cond> fails { Skip } {
             let c = byte(b, p.i)
             if word_here(b, p.i, "]]") || c == '&' || c == '|' { break }
             if ends_word(b, p.i) { fail Skip {} }
-            words.push(word_of(b, mut p, depth)?)
+            p.pattern = true
+            let w = word_of(b, mut p, depth)?
+            p.pattern = false
+            words.push(w)
         }
-        if words.len() == 0 || words.len() > 4 { fail Skip {} }
+        if words.len() == 0 || words.len() > 4 { fail Skip { why: "[[ ]] with ${words.len()} words" } }
         conds.push(Cond { link, words })
         let c = byte(b, p.i)
         if c == ']' { p.i += 2; return conds }
-        if byte(b, p.i + 1) != c || (joined != 0u8 && joined != c) { fail Skip {} }
+        if byte(b, p.i + 1) != c || (joined != 0u8 && joined != c) { fail Skip { why: "&& and || together in [[ ]]" } }
         joined = c
         link = if c == '&' { .And } else { .Or }
         p.i += 2
@@ -417,7 +531,8 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         if byte(b, i + 1) == '<' && byte(b, i + 2) != '<' { p.i += 2; here(b, mut p, mut s, depth)?; return true }
         let text = byte(b, i + 1) == '<'
         p.i += if text { 3 } else { 1 }
-        if byte(b, p.i) == '(' || byte(b, p.i) == '&' || byte(b, p.i) == '>' { fail Skip {} }
+        if byte(b, p.i) == '(' { fail Skip { why: "process substitution <(...)" } }
+        if byte(b, p.i) == '&' || byte(b, p.i) == '>' { fail Skip { why: "fd redirect <${here_is(b, p.i)}" } }
         blanks(b, mut p)
         if ends_word(b, p.i) { fail Skip {} }
         p.saw = false
@@ -430,7 +545,8 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
     }
     let which: u8 = if c == '>' { '1' } else if (c == '1' || c == '2' || c == '&') && byte(b, i + 1) == '>' { c } else { return false }
     p.i += if c == '>' { 1 } else { 2 }
-    if s.to_err { fail Skip {} }
+    if s.to_err { fail Skip { why: "a redirect after >&2" } }
+    if byte(b, p.i) == '(' { fail Skip { why: "process substitution >(...)" } }
     if which == '1' && byte(b, p.i) == '&' && byte(b, p.i + 1) == '2' {
         if s.write.len() > 0 || s.errs.len() > 0 || s.silent || s.quiet || s.merge { fail Skip {} }
         p.i += 2
@@ -442,12 +558,14 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         if s.write.len() > 0 { s.both = true } else if s.silent { s.quiet = true } else { s.merge = true }
     } else {
         let more = byte(b, p.i) == '>'
-        if more { p.i += 1 }
+        // `>|` is `>` for who has not set noclobber, and nobody can here.
+        if more || (byte(b, p.i) == '|' && which != '&') { p.i += 1 }
+        if byte(b, p.i) == '&' { fail Skip { why: "fd redirect >${here_is(b, p.i)}" } }
         blanks(b, mut p)
         let to = std.bytes.of_str("/dev/null")
         if p.i + to.len() > b.len() || !std.bytes.eq(b[p.i..p.i + to.len()], to) {
             // A real file, once for each of the two.
-            if s.merge || s.both || ends_word(b, p.i) || (which != '2' && (s.write.len() > 0 || s.silent)) || (which != '1' && (s.errs.len() > 0 || s.quiet)) { fail Skip {} }
+            if s.merge || s.both || ends_word(b, p.i) || (which != '2' && (s.write.len() > 0 || s.silent)) || (which != '1' && (s.errs.len() > 0 || s.quiet)) { fail Skip { why: "several redirects of one output" } }
             p.saw = false
             let w = word_of(b, mut p, depth)?
             if p.saw { fail Skip {} }
@@ -465,7 +583,7 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
 
 /// `<<END`: the lines up to `END` are the input.
 priv fn here(b: [u8], mut p: Pos, mut s: Step, depth: u64) fails { Skip } {
-    if p.to > 0 { fail Skip {} }
+    if p.to > 0 { fail Skip { why: "two << on a line" } }
     // `<<-` drops the tabs in front of each line.
     let tabs = byte(b, p.i) == '-'
     if tabs { p.i += 1 }
@@ -475,11 +593,11 @@ priv fn here(b: [u8], mut p: Pos, mut s: Step, depth: u64) fails { Skip } {
     let quoted = false
     for c in b[from..p.i] { if c == '\'' || c == '"' || c == '\\' { quoted = true } }
     let line = std.bytes.find_byte(b, p.i, b.len(), '\n')
-    if mark.len() == 0 || line >= b.len() { fail Skip {} }
+    if mark.len() == 0 || line >= b.len() { fail Skip { why: "<< without its text" } }
     let at = line + 1
     let kept = std.bytes.Bytes.new()
     loop {
-        if at >= b.len() { fail Skip {} }
+        if at >= b.len() { fail Skip { why: "<< without its end" } }
         while tabs && byte(b, at) == '\t' { at += 1 }
         let end = std.bytes.find_byte(b, at, b.len(), '\n')
         if std.bytes.eq(b[at..end], std.bytes.of_str(mark)) {
@@ -517,6 +635,9 @@ pub fn name_at(b: [u8], i: u64) -> str {
     std.bytes.to_str(b[i..e]) catch { _ => "" }
 }
 
+/// Special ones that `export` may set: only the programs after it notice.
+pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" }
+
 /// Names that mean nothing special to Bash or the programs it starts.
 pub fn may_set(name: str) -> bool {
     if name.len() == 0 { return false }
@@ -544,7 +665,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
         let c = b[p.i]
         if c == '\'' {
             let end = std.bytes.find_byte(b, p.i + 1, n, '\'')
-            if end >= n { fail Skip {} }
+            if end >= n { fail Skip { why: "syntax error: no closing '" } }
             put(mut w, b[p.i + 1..end], false)?
             p.i = end + 1
         } else if c == '"' {
@@ -569,9 +690,11 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             let from = p.i
             while p.i < n && plain(b[p.i]) { p.i += 1 }
             put(mut w, b[from..p.i], true)?
-        } else { fail Skip {} }
+        } else if c == '[' && p.pattern { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 } else {
+            fail Skip { why: match c { '`' => "`...`", '(' => if p.i > 0 && std.bytes.find_byte(std.bytes.of_str("@!+*?"), 0, 5, b[p.i - 1]) < 5 { "extglob patterns" } else { "syntax near `(`" }, '[' => "file names with [...]", '\r' => "Windows line ends in the command", _ => "syntax near `${here_is(b, p.i)}`" } }
+        }
     }
-    if w.bits.len() == 0 { fail Skip {} }
+    if w.bits.len() == 0 { fail Skip { why: if p.i >= n { "syntax error: unexpected end" } else { "syntax near `${here_is(b, p.i)}`" } } }
     w
 }
 
@@ -722,10 +845,10 @@ priv fn row(b: [u8]) -> Option<Vec<Vec<u8>>> fails { Skip } {
 priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) fails { Skip } {
     let t = std.bytes.Bytes.new()
     loop {
-        if p.i >= b.len() { if whole { break }; fail Skip {} }
+        if p.i >= b.len() { if whole { break }; fail Skip { why: "syntax error: no closing \"" } }
         let c = b[p.i]
         if c == '"' && !whole { p.i += 1; break }
-        if c == '`' { fail Skip {} }
+        if c == '`' { fail Skip { why: "`...`" } }
         if c == '\\' {
             let d = byte(b, p.i + 1)
             if d == '\n' { fail Skip {} }
@@ -733,13 +856,13 @@ priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) f
         }
         if c == '$' {
             let d = byte(b, p.i + 1)
-            if letter(d) || d == '_' || d == '{' || d == '(' || d == '?' || (d >= '1' && d <= '9') || d == '#' || d == '@' || d == '*' {
+            if letter(d) || d == '_' || d == '{' || d == '(' || d == '?' || (d >= '0' && d <= '9') || d == '#' || d == '@' || d == '*' {
                 put(mut w, t.view_of(), false)?
                 t.clear()
                 dollar(b, mut p, mut w, false, depth)?
                 continue
             }
-            if d == '0' || d == '-' || d == '$' || d == '!' || d == '[' { fail Skip {} }
+            if d == '-' || d == '$' || d == '!' || d == '[' { fail Skip { why: "$$${here_is(b, p.i + 1)}" } }
         }
         t.push_byte(c)
         p.i += 1
@@ -757,7 +880,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
     } else if c == '?' {
         p.i += 2
         w.bits.push(.Var { name: "?", live })
-    } else if (c >= '1' && c <= '9') || c == '#' {
+    } else if (c >= '0' && c <= '9') || c == '#' {
         w.bits.push(.Var { name: std.bytes.to_str(b[p.i + 1..p.i + 2]) catch { _ => fail Skip {} }, live })
         p.i += 2
     } else if c == '@' || (c == '*' && live) {
@@ -770,10 +893,20 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         let size = byte(b, p.i + 2) == '#' && byte(b, p.i + 3) != '}'
         let at = p.i + if size { 3 } else { 2 }
         let name = name_at(b, at)
-        // `${1}` and `${#}`
-        if name.len() == 0 && ((byte(b, at) >= '1' && byte(b, at) <= '9') || (byte(b, at) == '#' && !size)) { name = std.bytes.to_str(b[at..at + 1]) catch { _ => fail Skip {} } }
+        // `${1+"$@"}` is an old way to write `"$@"`.
+        let all = std.bytes.of_str("1+\"$$@\"}")
+        if !size && at + all.len() <= b.len() && std.bytes.eq(b[at..at + all.len()], all) { p.i = at + all.len(); w.bits.push(.All { live: false }); return }
+        // `${1}`, `${10}` and `${#}`
+        if name.len() == 0 && byte(b, at) == '#' && !size { name = "#" }
+        if name.len() == 0 && byte(b, at) >= '0' && byte(b, at) <= '9' {
+            let e = at
+            while byte(b, e) >= '0' && byte(b, e) <= '9' { e += 1 }
+            name = std.bytes.to_str(b[at..e]) catch { _ => fail Skip {} }
+            if name.len() > 4 || (name.len() > 1 && name.starts_with("0")) { fail Skip {} }
+        }
         p.i += name.len() + if size { 3 } else { 2 }
-        if name.len() == 0 { fail Skip {} }
+        if name.len() == 0 { fail Skip { why: "$${${here_is(b, at)}" } }
+        if byte(b, p.i) == '[' { fail Skip { why: "bash arrays" } }
         if byte(b, p.i) != '}' {
             if size { fail Skip {} }
             w.bits.push(cut_of(b, mut p, name, live)?)
@@ -796,8 +929,11 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.i = i + 2
     } else if c == '(' {
         p.i += 2
+        let pattern = p.pattern
+        p.pattern = false
         let list = list_of(b, mut p, depth + 1)?
-        if list.len() == 0 || byte(b, p.i) != ')' { fail Skip {} }
+        p.pattern = pattern
+        if list.len() == 0 || byte(b, p.i) != ')' { fail Skip { why: "$$(...) with an odd end" } }
         p.i += 1
         w.bits.push(.Run { list, live })
     } else if c == '\'' && live {
@@ -823,15 +959,17 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
 /// The rest of `${name...}` from its operator on. Plain text only, with `*` and `?` in a pattern.
 priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip } {
     let op = ""
-    for o in [":-", ":+", "%%", "##", "//", "%", "#", "/"] {
+    for o in [":-", ":+", "%%", "##", "//", "%", "#", "/", "-", "+"] {
         let t = std.bytes.of_str(o)
         if op.len() == 0 && p.i + 2 < b.len() && std.bytes.eq(b[p.i..p.i + t.len()], t) { op = o.clone() }
     }
-    if op.len() == 0 { fail Skip {} }
+    // `${v-}`
+    if op.len() == 0 && (byte(b, p.i) == '-' || byte(b, p.i) == '+') && byte(b, p.i + 1) == '}' { op = std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => "" } }
+    if op.len() == 0 { fail Skip { why: "$${$name${here_is(b, p.i)}" } }
     p.i += op.len()
     let end = std.bytes.find_byte(b, p.i, b.len(), '}')
     if end >= b.len() { fail Skip {} }
-    for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '(' | '\n' | '\r' => fail Skip {}, _ => {} } }
+    for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '(' | '\n' | '\r' => fail Skip { why: "$${$name$op...} with more than plain text" }, _ => {} } }
     let text = std.bytes.to_str(b[p.i..end]) catch { _ => fail Skip {} }
     let to = ""
     if op.starts_with("/") {
@@ -916,7 +1054,7 @@ priv fn atom(b: [u8], mut p: Pos, st: State) -> i64 fails { Skip } {
         return v
     }
     let d = byte(b, p.i + 1)
-    let place = c == '$' && ((d >= '1' && d <= '9') || d == '#')
+    let place = c == '$' && ((d >= '0' && d <= '9') || d == '#')
     if c == '$' && !letter(d) && !place { fail Skip {} }
     if c == '$' { p.i += 1 }
     let name = if place { std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => fail Skip {} } } else { name_at(b, p.i) }

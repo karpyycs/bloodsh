@@ -1,11 +1,26 @@
-// A program whose output is read while it runs, for `python x.py | head -2`: once `head` has enough the pipe is
-// closed, and the program finds out when it next writes, as it does in Bash.
+// Programs whose output is read while they run, for `python x.py | head -2`: once `head` has enough the pipe is
+// closed, and the program finds out when it next writes, as it does in Bash. Several can stand in a row, each reading
+// what the one before prints. They start here, or in the shell client that asked (daemon.c): then they can have its
+// own input and output.
 #include <stdlib.h>
 #include <string.h>
 #include "file.h"
 
-typedef struct { HANDLE proc, job, out; OVERLAPPED at; int reading, ended; size_t len, pos; char buf[65536]; } Run;
+#define ROW 8
+typedef struct { int how; wchar_t *exe, *line, *dir, *vars; size_t vars_len; } Member;
+typedef struct {
+    uint64_t client;
+    wchar_t *in, *to, *errs; // see `new_file`
+    Member row[ROW];
+    int count, started;
+    HANDLE proc[ROW], job[ROW], out;
+    OVERLAPPED at;
+    int reading, ended; // `reading` is 2 until the client has opened the pipe
+    size_t len, pos;
+    char buf[65536];
+} Run;
 typedef struct { HANDLE to; size_t len; char text[]; } Feed;
+enum { QUIET = 1, MERGED = 2, SILENT = 4 };
 
 static DWORD WINAPI feed(void *a) {
     Feed *f = a;
@@ -17,55 +32,130 @@ static DWORD WINAPI feed(void *a) {
     return 0;
 }
 
-static HANDLE new_file(const uint8_t *path, size_t n) {
+// `=path` is a new file, `+path` goes on at the end of one, `<path` is read. Anything else is nowhere.
+HANDLE new_file(const wchar_t *p) {
     SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
-    wchar_t *w = wide(path, n);
-    HANDLE h = w ? CreateFileW(n ? w : L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &yes, n ? CREATE_ALWAYS : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL) : INVALID_HANDLE_VALUE;
-    free(w);
-    return h;
+    DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
 }
 
-// Starts it. `input` is what it reads, if `how` has 1. What it says on stderr goes to the file `errs`, nowhere
-// when that is empty, or with its output if `how` has 2. Returns 0 if it did not start.
-uint64_t bloodsh_open(const uint8_t *exe, size_t exe_len, const uint8_t *line, size_t line_len, const uint8_t *dir, size_t dir_len, const uint16_t *vars, size_t vars_len,
-                      const uint8_t *input, size_t input_len, const uint8_t *errs, size_t errs_len, uint64_t how) {
+static void drop(Run *r) {
+    for (int i = 0; i < r->count; i++) free(r->row[i].exe), free(r->row[i].line), free(r->row[i].dir), free(r->row[i].vars);
+    for (int i = 0; i < ROW; i++) { if (r->proc[i]) CloseHandle(r->proc[i]); if (r->job[i]) CloseHandle(r->job[i]); }
+    if (r->out) CloseHandle(r->out);
+    if (r->at.hEvent) CloseHandle(r->at.hEvent);
+    free(r->in), free(r->to), free(r->errs), free(r);
+}
+
+// Programs to start in a row. `client` is who starts them, 0 is us. The first reads `in`, the last writes to `to` and
+// all say `errs`: a file as in `new_file`, `|` for us, and `-` for what the client has itself.
+uint64_t bloodsh_row(uint64_t client, const uint8_t *in, size_t in_len, const uint8_t *to, size_t to_len, const uint8_t *errs, size_t errs_len) {
     Run *r = calloc(1, sizeof *r);
-    Feed *f = how & 1 ? malloc(sizeof *f + input_len) : NULL;
-    wchar_t *e = wide(exe, exe_len), *l = wide(line, line_len), *d = wide(dir, dir_len);
-    HANDLE in = INVALID_HANDLE_VALUE, out = NULL, err = INVALID_HANDLE_VALUE;
-    PROCESS_INFORMATION p = {0};
-    int ok = r && e && l && d && (!(how & 1) || f) && vars_len && make_pipe(&r->out, &out, 65536) && (r->at.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL));
-    if (f) f->to = NULL;
-    if (ok && f) {
-        memcpy(f->text, input, f->len = input_len);
-        ok = CreatePipe(&in, &f->to, NULL, 65536) && SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-    } else if (ok) ok = (in = new_file(NULL, 0)) != INVALID_HANDLE_VALUE;
-    if (ok && !(how & 2)) ok = (err = new_file(errs, errs_len)) != INVALID_HANDLE_VALUE;
-    if (ok) ok = start_in_job(e, l, d, (const wchar_t *)vars, in, out, how & 2 ? out : err, &r->job, &p);
-    if (in != INVALID_HANDLE_VALUE) CloseHandle(in);
-    if (out) CloseHandle(out);
-    if (err != INVALID_HANDLE_VALUE) CloseHandle(err);
-    if (ok) {
-        r->proc = p.hProcess;
-        CloseHandle(p.hThread);
-        HANDLE t = f ? CreateThread(NULL, 65536, feed, f, 0, NULL) : NULL;
-        if (t) CloseHandle(t), f = NULL;
-    } else if (r) {
-        if (r->out) CloseHandle(r->out);
-        if (r->at.hEvent) CloseHandle(r->at.hEvent);
-        free(r), r = NULL;
-    }
-    // Without a thread to write it there is no input: it sees the end of that.
-    if (f && f->to) CloseHandle(f->to);
-    free(f), free(e), free(l), free(d);
+    if (!r) return 0;
+    r->client = client, r->in = wide(in, in_len), r->to = wide(to, to_len), r->errs = wide(errs, errs_len);
+    if (!r->in || !r->to || !r->errs) { drop(r); return 0; }
     return (uint64_t)(uintptr_t)r;
 }
+
+// One more of them. `how`: 1 is `2>/dev/null`, 2 is `2>&1` and 4 is `>/dev/null`.
+void bloodsh_add(uint64_t run, const uint8_t *exe, size_t exe_len, const uint8_t *line, size_t line_len, const uint8_t *dir, size_t dir_len, const uint16_t *vars, size_t vars_len, uint64_t how) {
+    Run *r = (Run *)(uintptr_t)run;
+    if (r->count == ROW) { r->started = -1; return; }
+    Member *m = &r->row[r->count++];
+    *m = (Member){(int)how, wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), calloc(vars_len + 2, 2), vars_len};
+    if (!m->exe || !m->line || !m->dir || !m->vars) r->started = -1;
+    else memcpy(m->vars, vars, vars_len * 2);
+}
+
+static size_t join(uint8_t *to, size_t n, const wchar_t *s, size_t len) {
+    if (to) memcpy(to + n, s, len * 2);
+    return n + len * 2;
+}
+
+// Everything as one text, each piece with a zero behind it.
+static uint8_t *as_text(Run *r, const wchar_t *out, size_t *size) {
+    uint8_t *b = NULL;
+    for (;;) {
+        size_t n = join(b, 0, r->in, wcslen(r->in) + 1);
+        n = join(b, n, out, wcslen(out) + 1), n = join(b, n, r->errs, wcslen(r->errs) + 1);
+        for (int i = 0; i < r->count; i++) {
+            Member *m = &r->row[i];
+            wchar_t how[2] = {(wchar_t)('0' + m->how), 0};
+            n = join(b, n, how, 2), n = join(b, n, m->exe, wcslen(m->exe) + 1), n = join(b, n, m->line, wcslen(m->line) + 1), n = join(b, n, m->dir, wcslen(m->dir) + 1);
+            // Two zeros end the variables.
+            size_t v = 0;
+            while (m->vars[v]) v += wcslen(m->vars + v) + 1;
+            n = join(b, n, m->vars, v + 1);
+        }
+        n = join(b, n, L"", 1);
+        if (b) { *size = n; return b; }
+        if (!(b = malloc(n))) return NULL;
+    }
+}
+
+static int start_far(Run *r) {
+    wchar_t pipe[80];
+    size_t n = 0;
+    int ours = !wcscmp(r->to, L"|"), ok;
+    if (ours && !far_pipe(&r->out, pipe)) return 0;
+    uint8_t *b = as_text(r, ours ? pipe : r->to, &n);
+    ok = b && far_start(r->client, b, n);
+    free(b);
+    if (ok && ours) {
+        if (ConnectNamedPipe(r->out, &r->at) || GetLastError() == ERROR_IO_PENDING) r->reading = 2;
+        else ok = GetLastError() == ERROR_PIPE_CONNECTED;
+    }
+    return ok;
+}
+
+// Starts them. `input` is what the first reads when `in` was `|`. 0 if that did not work, and then nothing runs.
+int32_t bloodsh_go(uint64_t run, const uint8_t *input, size_t input_len) {
+    Run *r = (Run *)(uintptr_t)run;
+    if (r->started || !r->count || !(r->at.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL))) return 0;
+    if (r->client) return r->started = start_far(r);
+    int fed = !wcscmp(r->in, L"|"), ours = !wcscmp(r->to, L"|"), ok = 1;
+    Feed *f = fed ? malloc(sizeof *f + input_len) : NULL;
+    HANDLE in = NULL, out = NULL, err = NULL, none = new_file(L"");
+    if (f) f->to = NULL;
+    if (fed && f) memcpy(f->text, input, f->len = input_len), ok = CreatePipe(&in, &f->to, NULL, 65536) && SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    else ok = !fed && (in = new_file(r->in)) != INVALID_HANDLE_VALUE;
+    ok = ok && none != INVALID_HANDLE_VALUE && (err = new_file(r->errs)) != INVALID_HANDLE_VALUE;
+    for (int i = 0; ok && i < r->count; i++) {
+        Member *m = &r->row[i];
+        HANDLE next = NULL;
+        PROCESS_INFORMATION p = {0};
+        out = NULL;
+        if (i + 1 < r->count) ok = CreatePipe(&next, &out, NULL, 65536) && SetHandleInformation(out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        else ok = ours ? make_pipe(&r->out, &out, 65536) : (out = new_file(r->to)) != INVALID_HANDLE_VALUE;
+        HANDLE says = m->how & SILENT ? none : out;
+        ok = ok && start_in_job(m->exe, m->line, m->dir, m->vars, in, says, m->how & QUIET ? none : m->how & MERGED ? says : err, &r->job[i], &p);
+        if (ok) r->proc[i] = p.hProcess, CloseHandle(p.hThread);
+        if (in && in != INVALID_HANDLE_VALUE) CloseHandle(in);
+        if (out && out != INVALID_HANDLE_VALUE) CloseHandle(out);
+        if ((in = next)) SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    }
+    if (in && in != INVALID_HANDLE_VALUE) CloseHandle(in);
+    if (err && err != INVALID_HANDLE_VALUE) CloseHandle(err);
+    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
+    HANDLE t = ok && f ? CreateThread(NULL, 65536, feed, f, 0, NULL) : NULL;
+    if (t) CloseHandle(t), f = NULL;
+    // Without a thread to write it there is no input: it sees the end of that.
+    if (f && f->to) CloseHandle(f->to);
+    free(f);
+    r->started = ok;
+    return ok;
+}
+
+static HANDLE ends(Run *r) { return r->client ? far_event(r->client) : r->proc[r->count - 1]; }
 
 // Up to `out_len` bytes of its output. 0 at the end, -1 if there are none within `ms`. When the program has
 // ended, what it left behind can't hold this open. Without room in `out` it only waits for the program's end.
 int64_t bloodsh_read(uint64_t run, uint64_t ms, uint8_t *out, size_t out_len) {
     Run *r = (Run *)(uintptr_t)run;
-    if (!out_len) return WaitForSingleObject(r->proc, (DWORD)ms) == WAIT_OBJECT_0 ? 0 : -1;
+    if (!out_len) return WaitForSingleObject(ends(r), (DWORD)ms) == WAIT_OBJECT_0 ? 0 : -1;
     for (;;) {
         if (r->pos < r->len) {
             size_t n = r->len - r->pos < out_len ? r->len - r->pos : out_len;
@@ -79,30 +169,39 @@ int64_t bloodsh_read(uint64_t run, uint64_t ms, uint8_t *out, size_t out_len) {
             if (ReadFile(r->out, r->buf, sizeof r->buf, NULL, &r->at) || GetLastError() == ERROR_IO_PENDING) r->reading = 1;
             else { r->ended = 1; continue; }
         }
-        HANDLE both[2] = {r->at.hEvent, r->proc};
+        HANDLE both[2] = {r->at.hEvent, ends(r)};
         DWORD w = WaitForMultipleObjects(2, both, FALSE, ms > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)ms), got = 0;
         if (w == WAIT_TIMEOUT) return -1;
         // Gone: all it wrote itself was there before that.
         if (w != WAIT_OBJECT_0 && WaitForSingleObject(r->at.hEvent, 0) != WAIT_OBJECT_0) { r->ended = 1; continue; }
+        int first = r->reading == 2;
         r->reading = 0;
         if (!GetOverlappedResult(r->out, &r->at, &got, FALSE)) r->ended = 1;
+        if (first) continue;
         r->pos = 0, r->len = got;
     }
 }
 
-// Closes the pipe and waits for the program to end. Its exit code goes to `code`; returns 1 if it had to be
-// stopped after `ms`. What it started and left running ends too.
+// Closes the pipe and waits for them to end; ~0 is for ever. The exit code of the last goes to `code`. Returns 1 if they
+// had to be stopped after `ms`, and -1 if nobody knows how it ended. What they started here and left running ends too.
 int32_t bloodsh_close(uint64_t run, uint64_t ms, uint64_t *code, size_t code_len) {
     Run *r = (Run *)(uintptr_t)run;
     DWORD c = 1, got;
+    int late = 0;
     if (r->reading) { CancelIoEx(r->out, &r->at); GetOverlappedResult(r->out, &r->at, &got, TRUE); }
-    CloseHandle(r->out);
-    int late = WaitForSingleObject(r->proc, ms > 0x7FFFFFFF ? 0x7FFFFFFF : (DWORD)ms) != WAIT_OBJECT_0;
-    if (!late) GetExitCodeProcess(r->proc, &c);
+    if (r->out) CloseHandle(r->out), r->out = NULL;
+    if (r->started > 0 && r->client) late = far_code(r->client, &c) ? 0 : -1;
+    else if (r->started > 0) {
+        ULONGLONG end = GetTickCount64() + ms;
+        for (int i = r->count - 1; i >= 0 && !late; i--) {
+            ULONGLONG t = GetTickCount64();
+            late = WaitForSingleObject(r->proc[i], ms > 0x7FFFFFFF ? INFINITE : end > t ? (DWORD)(end - t) : 0) != WAIT_OBJECT_0;
+        }
+        if (!late || WaitForSingleObject(r->proc[r->count - 1], 0) == WAIT_OBJECT_0) GetExitCodeProcess(r->proc[r->count - 1], &c);
+    }
     if (code_len) code[0] = c;
-    TerminateJobObject(r->job, 1);
-    WaitForSingleObject(r->proc, 2000);
-    CloseHandle(r->proc), CloseHandle(r->job), CloseHandle(r->at.hEvent);
-    free(r);
+    for (int i = 0; i < ROW; i++) if (r->job[i]) TerminateJobObject(r->job[i], 1);
+    for (int i = 0; i < ROW; i++) if (r->proc[i]) WaitForSingleObject(r->proc[i], 2000);
+    drop(r);
     return late;
 }

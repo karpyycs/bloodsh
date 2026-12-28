@@ -140,38 +140,99 @@ priv fn may_stop(p: Pipe, k: u64) -> bool {
 
 priv fn never(s: Stop) -> bool { s.lines == 0 && s.bytes == 0 && s.hits == 0 }
 
-/// Whether a line is one for here.
-priv fn may_write(list: Vec<Chain>) -> bool {
-    for c in list { for p in c.pipes {
+/// A loop, `if` or the like that `run_act` can't run as a whole: something in it writes or starts a program.
+priv fn is_deep(ctx: Ctx, s: Step) -> bool {
+    if s.act is .Plain || s.act is .Test { .. } || s.act is .Def { .. } { return false }
+    let bare = s.clone()
+    bare.write = []
+    bare.errs = []
+    let one: Vec<Chain> = [Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }]
+    !all_known(one) || (ctx.sh.client != 0 && loops(one))
+}
+
+/// Why a line is not one for here. Empty when it is.
+priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
+    for c in list {
+        if inside && c.to == 0 { return "the text of a << in an odd place" }
+        for p in c.pipes {
         for k in 0..p.steps.len() {
             let s = p.steps[k]
             let last = k + 1 == p.steps.len()
-            if s.write.len() > 0 && !last { return false }
+            if s.write.len() > 0 && !last { return "a redirect in the middle of a pipeline" }
+            for w in s.errs { if !known_bits(w.bits) { return NESTED } }
+            for w in s.input { if !known_bits(w.bits) { return NESTED } }
+            if is_deep(ctx, s) {
+                if !last { return "a loop that writes or starts programs in front of a |" }
+                if s.to_err && s.write.len() > 0 { return "several redirects of one output" }
+                for w in s.write { if !known_bits(w.bits) { return NESTED } }
+                let all: Vec<Vec<Chain>> = []
+                match s.act {
+                    .Group { body, .. } => all.push(body.clone()),
+                    .For { words, body, .. } => { for w in words { if !known_bits(w.bits) { return NESTED } }; all.push(body.clone()) },
+                    .While { cond, body, .. } => { all.push(cond.clone()); all.push(body.clone()) },
+                    .If { tests, bodies } => { for t in tests { all.push(t.list.clone()) }; for t in bodies { all.push(t.list.clone()) } },
+                    .Case { word, arms } => { if !known_bits(word.bits) { return NESTED }; for a in arms { for w in a.pats { if !known_bits(w.bits) { return NESTED } }; if a.body.len() > 0 { all.push(a.body.clone()) } } },
+                    _ => {},
+                }
+                for l in all { let why = not_here(ctx, l, true); if why != "" { return why } }
+                continue
+            }
+            if s.act is .Def { body, odd, .. } {
+                if odd == "" { let why = not_here(ctx, body, true); if why != "" { return why } }
+                if s.write.len() > 0 || s.errs.len() > 0 { return "a function with a redirect" }
+                continue
+            }
             let bare = s.clone()
             bare.write = []
             bare.errs = []
-            for w in s.errs { if !known_bits(w.bits) { return false } }
             let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-            if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return false } } }
-            if writer(s) { if p.steps.len() > 1 || s.to_err { return false } } else if tees(s) {
-                if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return false }
-                for w in s.words { if !known_bits(w.bits) { return false } }
-                for w in s.input { if !known_bits(w.bits) { return false } }
+            if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return "$name that may read the file it writes" } } }
+            if writer(s) {
+                if p.steps.len() > 1 || s.to_err { return "$name in a pipeline" }
+                for w in s.words { if !known_bits(w.bits) { return NESTED } }
+            } else if tees(s) {
+                if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return "tee in this place" }
+                for w in s.words { if !known_bits(w.bits) { return NESTED } }
             } else if starts(s) {
-                if s.words.len() == 0 || (s.to_err && p.steps.len() > 1) { return false }
+                if s.words.len() == 0 || (s.to_err && p.steps.len() > 1) { return "$name >&2" }
                 // Bash would stop a program that prints for ever once `head` has enough.
-                if !finishes(s) && !(k == 0 && only_version(s)) && stop_after(p, k) is .None && may_stop(p, k) { return false }
-                for w in s.words { if !known_bits(w.bits) { return false } }
-                for w in s.sets { if !known_bits(w.word.bits) { return false } }
-                for w in s.input { if !known_bits(w.bits) { return false } }
+                if in_row(p, k) == 1 && !finishes(s) && !(k == 0 && only_version(s)) && stop_after(p, k) is .None && may_stop(p, k) { return "$name before something that may stop early" }
+                for w in s.words { if !known_bits(w.bits) { return NESTED } }
+                for w in s.sets { if !known_bits(w.word.bits) { return NESTED } }
             } else {
-                let one = Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }
-                if !all_known([one]) { return false }
+                if !all_known([Chain { pipes: [Pipe { link: .First, steps: [bare.clone()], flip: false }] }]) { return unknown_in(bare) }
             }
         }
     } }
-    true
+    ""
 }
+
+const NESTED: str = "a program or a write inside $$(...)"
+
+/// What in a step is not known.
+priv fn unknown_in(s: Step) -> str {
+    for w in s.words { if !known_bits(w.bits) { return NESTED } }
+    for w in s.sets { if !known_bits(w.word.bits) { return NESTED } }
+    if s.words.len() == 0 { return "this kind of command" }
+    let .Some(name) = fixed(s.words[0]) else { return "a command from a variable" }
+    if name == "bash" || name == "sh" { return "$name started by the command" }
+    for w in ["trap", "exec", "time", "wait"] { if name == w { return name } }
+    if is_builtin(name) { "unsupported builtin: $name" } else { "the command $name" }
+}
+
+/// How many programs follow each other from step `k` on, each reading what the one before prints.
+priv fn in_row(p: Pipe, k: u64) -> u64 {
+    let n: u64 = 0
+    while k + n < p.steps.len() && n < ROW_MOST {
+        let s = p.steps[k + n]
+        if !starts(s) || s.errs.len() > 0 || (n > 0 && s.input.len() > 0) || (fixed(s.words[0]) ?? "") == "timeout" { break }
+        n += 1
+    }
+    if n == 0 { 1 } else { n }
+}
+
+/// As in stream.c.
+const ROW_MOST: u64 = 8
 
 /// `python --version | head -1`: that ends by itself.
 priv fn only_version(s: Step) -> bool {
@@ -190,89 +251,449 @@ priv fn stops(s: Step) -> bool {
 }
 
 /// How far a line got.
-/// `errs` is what stderr had at `mark`, if that is kept apart.
-struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0 }
+/// `errs` is what stderr had at `mark`, if that is kept apart. `boxes` says how many loops around this one have their
+/// output kept for a file or for nobody, `made` how many names were made up, and `ahead` how many lines stand before
+/// what is left for Bash. `slow` says that it is counted by `Info.slow`.
+struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0, boxes: u64 = 0, made: u64 = 0, files: u64 = 0, ahead: u64 = 0, why: str = "", hot: Vec<str> = [], slow: bool = false, begun: u64 = 0 }
+
+/// After so long it shows what there is.
+const SHOW_NS: u64 = 100_000_000
+
+/// So many commands may keep a thread each for long. More are Bash's.
+const SLOW_MOST: i64 = 8
 
 /// Runs the line. Returns what is left of it for Bash, or nothing.
-pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote: bool, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    if !may_write(list) { fail Skip {} }
-    let g = Got { data: std.bytes.Bytes.new() }
+pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut input: Input, mut wrote: bool, mut because: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let no = not_here(ctx, list, false)
+    if no != "" { fail Skip { why: no } }
+    let g = Got { data: std.bytes.Bytes.new(), begun: std.sys.Clock.now() }
+    let rest = try { write_list(ctx, src, list, mut st, mut input, mut g, "w", mut out)? } catch { Skip { late, lost, why } => {
+        wrote = g.wrote
+        if g.slow { let _ = Info.slow(-1) }
+        fail Skip { late, lost: lost || (g.wrote && !late), why }
+    } }
+    if g.slow { let _ = Info.slow(-1) }
+    wrote = g.wrote
+    because = g.why
+    if rest == "" { return "" }
+    // All of what comes first is on one line, and as many empty ones are before it as there were lines: Bash
+    // names the line in what it says.
+    let first = as_it_is(ctx, st, .None)
+    let gap = ""
+    for _ in std.num.min(std.bytes.count_byte(std.bytes.of_str(first), '\n'), g.ahead)..g.ahead { gap.push("\n") }
+    "$gap$first$rest"
+}
+
+priv fn in_quotes(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// Makes a Bash that just started what this one would be now. `from` is where it is, if that is not `st.cwd`.
+priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.Fs } {
+    let s = ""
+    if from is .Some(d) { if d != st.cwd { s.push("cd ${in_quotes(st.cwd.replace("\\", "/"))}; ") } }
+    s.push(st.extra)
+    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}=${in_quotes(st.values[k])}; ") }
+    for n in st.shared { if value(st, n) is .None { s.push("export $n; ") } }
+    for n in st.gone { if value(st, n) is .None { s.push("unset $n; ") } }
+    for f in st.funcs { s.push("${f.src}; ") }
+    if st.args.len() > 0 { s.push("set --"); for a in st.args { s.push(" ${in_quotes(a)}") }; s.push("; ") }
+    if st.old != "" {
+        let there = ctx.clone()
+        there.cwd = st.old.clone()
+        // One with an odd name Bash spells itself.
+        let name = where_now(there) catch { _ => "" }
+        s.push(if name != "" { "OLDPWD=${in_quotes(name)}; " } else { "cd ${in_quotes(st.old)}; cd ${in_quotes(st.cwd.replace("\\", "/"))}; " })
+    }
+    if st.exits { s.push("set -e; ") }
+    if st.sure { s.push("set -u; ") }
+    if st.whole_pipe { s.push("set -o pipefail; ") }
+    s
+}
+
+/// `$?` as it is. Before `&&` it does not end a line with `set -e`.
+priv fn with_code(st: State) -> str { if st.code != 0 { "(exit ${st.code}) && :; " } else { "" } }
+
+/// Shows what there is so far to who waits for it.
+priv fn show_now(ctx: Ctx, mut st: State, mut g: Got, mut out: std.bytes.Bytes) needs { Info } fails { Skip } {
+    if ctx.sh.client == 0 || g.boxes > 0 { return }
+    if out.len() == 0 && (st.errs == "" || !st.piped) { return }
+    g.wrote = true
+    let here = Info.tell(ctx.sh.client, 1, out.view_of())
+    if st.piped { if Info.tell(ctx.sh.client, 2, std.bytes.of_str(st.errs)) == 0 { here = 0 }; st.errs = "" }
+    out.clear()
+    g.mark = 0
+    g.errs = ""
+    if here == 0 { fail Skip { lost: true, why: "nobody waits for it" } }
+}
+
+/// Where a list inside something ends in its text.
+priv fn list_end(list: Vec<Chain>, src: str) -> u64 { let e = list[list.len() - 1].to; if e == 0 { src.len() } else { e } }
+
+/// `src` from `from` to the end of the list, without the text of a `<<` that has been used up.
+priv fn left_of(src: str, list: Vec<Chain>, from: u64) -> str {
+    let i = from
+    let s = ""
+    for c in list { for q in c.pipes { for t in q.steps {
+        if t.at < from && t.body_from >= i && t.body_to > t.body_from { s.push(src[i..t.body_from]); for _ in 0..std.bytes.count_byte(std.bytes.of_str(src[t.body_from..t.body_to]), '\n') { s.push("\n") }; i = t.body_to }
+    } } }
+    s.push(src[i..list_end(list, src)])
+    s
+}
+
+/// Runs a list whose text is `src`. Returns what is left for Bash: all that is to come in the list.
+priv fn write_list(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     for n in 0..list.len() { for i in 0..list[n].pipes.len() {
         let p = list[n].pipes[i]
         let go = match p.link { .First => true, .And => st.code == 0, .Or => st.code != 0 }
         if !go { continue }
         in_time(ctx)?
-        g.mark = out.len()
-        g.errs = st.errs.clone()
-        g.next = 0
-        g.worst = 0
-        let before = st.clone()
         let last = i + 1 == list[n].pipes.len()
         if !last || p.flip { st.calm += 1 }
-        let done = try { run_pipe(ctx, p, mut st, mut g, "w$n-$i", mut out)?; true } catch { Skip { late } => { wrote = g.wrote; if late { fail Skip { late: true } }; false } }
-        wrote = g.wrote
-        if done {
-            if !last || p.flip { st.calm -= 1 }
-            // `exit`, or `set -e`
-            if st.leave != 0u8 || (last && gives_up(st, p)) { return "" }
-            continue
-        }
-        if !g.wrote { fail Skip {} }
-        out.truncate(g.mark)
-        st = before.clone()
-        st.errs = g.errs.clone()
-        return rest_of(ctx, src, list, p, before, g)?
+        let rest = write_pipe(ctx, src, list, p, mut st, mut input, mut g, "$tag$n-$i", mut out)?
+        if rest != "" { return rest }
+        if !last || p.flip { st.calm -= 1 }
+        // Something that takes long shows how far it is.
+        if g.wrote || out.len() > HELD || std.sys.Clock.now() > g.begun + SHOW_NS { show_now(ctx, mut st, mut g, mut out)? }
+        // `exit`, or `set -e`
+        if st.leave != 0u8 { return "" }
+        if last && gives_up(st, p) { st.leave = 3u8; return "" }
     } }
     ""
 }
 
-/// The line from `p` on, for Bash, with the variables as they are now. Half a pipeline goes on with
-/// what its first half printed.
-priv fn rest_of(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, st: State, g: Got) -> str needs { std.sys.Fs } fails { Skip } {
-    let from = if g.next > 0 { p.steps[g.next].at } else { p.at }
-    // All of what comes first is on one line, and as many empty ones are before it as there were lines: Bash
-    // names the line in what it says.
-    let s = ""
-    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}='${st.values[k].replace("'", "'\\''")}'; ") }
-    for n in st.gone { if value(st, n) is .None { s.push("unset $n; ") } }
-    for f in st.funcs { s.push("${f.src}; ") }
-    if st.old != "" {
-        let there = ctx.clone()
-        there.cwd = st.old.clone()
-        s.push("OLDPWD='${where_now(there)?.replace("'", "'\\''")}'; ")
+/// The function a step calls.
+priv fn called(st: State, s: Step) -> Option<Func> {
+    if !s.call || s.words.len() == 0 { return .None }
+    let name = fixed(s.words[0]) ?? ""
+    for f in st.funcs { if f.name == name { return .Some(f.clone()) } }
+    .None
+}
+
+priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let n = p.steps.len()
+    let end = p.steps[n - 1]
+    let own = called(st, end)
+    let deep = is_deep(ctx, end)
+    if own is .Some(f) { deep = f.odd == "" && !all_known(f.body) }
+    let pos = input.pos
+    g.mark = out.len()
+    g.errs = st.errs.clone()
+    g.next = 0
+    g.worst = 0
+    let before = st.clone()
+    let why = ""
+    if !deep {
+        let done = try { run_pipe(ctx, p, mut st, mut input, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
+        if done { return "" }
+        input.pos = pos
+        return hand_over(ctx, src, list, p, mut st, before, input, mut g, why, mut out)?
     }
-    if st.exits { s.push("set -e; ") }
-    if st.sure { s.push("set -u; ") }
-    if st.whole_pipe { s.push("set -o pipefail; ") }
-    // Before `&&` it does not end a line with `set -e`.
-    if st.code != 0 { s.push("(exit ${st.code}) && :; ") }
+    let rest = ""
+    if n == 1 {
+        let done = try { rest = write_act(ctx, src, end, own, mut st, mut input, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
+        if !done {
+            // It says so only when it has not begun.
+            input.pos = pos
+            g.mark = std.num.min(g.mark, out.len())
+            g.next = 0
+            return hand_over(ctx, src, list, p, mut st, before, input, mut g, why, mut out)?
+        }
+        if rest == "" && p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+    } else {
+        if st.whole_pipe { fail_or_hand(g, "pipefail with a loop at the end")?; return hand_over(ctx, src, list, p, mut st, before, input, mut g, "", mut out)? }
+        let head = p.clone()
+        head.steps = p.steps[..n - 1].to_vec()
+        head.flip = false
+        let own_st = st.clone()
+        own_st.errs = ""
+        own_st.piped = true
+        own_st.loops = 0
+        let made = std.bytes.Bytes.new()
+        g.mark = 0
+        g.errs = ""
+        g.boxes += 1
+        let done = try { run_pipe(ctx, head, mut own_st, mut input, mut g, tag, mut made)?; true } catch { Skip { late, lost, why: w } => { g.boxes -= 1; if late || lost { fail Skip { late, lost, why: w } }; g.boxes += 1; why = w; false } }
+        g.boxes -= 1
+        if !done {
+            // What its first programs said is said.
+            speak(g.errs, mut st, mut out)
+            before.errs = st.errs.clone()
+            g.errs = st.errs.clone()
+            g.mark = out.len()
+            input.pos = pos
+            return hand_over(ctx, src, list, p, mut st, before, input, mut g, why, mut out)?
+        }
+        speak(own_st.errs, mut st, mut out)
+        // The loop reads what they printed, and what it sets is lost.
+        let inner = st.clone()
+        inner.loops = 0
+        let from = Input { data: move made, feed: .Pipe }
+        let end_done = try { rest = write_act(ctx, src, end, own, mut inner, mut from, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
+        if !end_done {
+            inner = st.clone()
+            inner.loops = 0
+            from.pos = 0
+            fail_or_hand(g, why)?
+            rest = src[end.at..p.to].clone()
+            g.ahead = std.bytes.count_byte(std.bytes.of_str(src[..end.at]), '\n')
+            if g.why == "" { g.why = why }
+        }
+        if rest != "" { rest = "cat ${rest_file(ctx, from, mut g)?} | { ${as_it_is(ctx, inner, .Some(st.cwd.clone()))}$rest\n}" }
+        st.errs = inner.errs.clone()
+        st.code = if p.flip { if inner.code == 0 { 1 } else { 0 } } else { inner.code }
+    }
+    if rest == "" { return "" }
+    "${if p.flip { "! " } else { "" }}$rest${left_of(src, list, p.to)}"
+}
+
+/// Nothing has happened yet: Bash starts from the beginning.
+priv fn fail_or_hand(g: Got, why: str) fails { Skip } { if !g.wrote { fail Skip { why: why.clone() } } }
+
+/// Gives Bash the list from `p` on, which has not run. Half a pipeline goes on with what its first half printed.
+priv fn hand_over(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State, before: State, input: Input, mut g: Got, why: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Fs } fails { Skip } {
+    fail_or_hand(g, why)?
+    out.truncate(g.mark)
+    st = before.clone()
+    st.errs = g.errs.clone()
+    if g.why == "" { g.why = why.clone() }
+    let from = if g.next > 0 { p.steps[g.next].at } else { p.at }
+    let s = with_code(st)
     if g.next > 0 {
-        let path = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-rest.txt"
-        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(g.data.clone())) catch { _ => fail Skip {} }
-        let from_file = "cat '${path.replace("\\", "/")}'"
+        let from_file = "cat ${rest_file(ctx, Input { data: g.data.clone(), feed: .Pipe }, mut g)?}"
         if p.flip { s.push("! ") }
         s.push(if st.whole_pipe && g.worst != 0 { "($from_file; exit ${g.worst}) | " } else { "$from_file | " })
     }
-    let first = s.clone()
-    // The text of a `<<` that has been used up stands further down: leave it out.
-    let i = from
-    for c in list { for q in c.pipes { for t in q.steps {
-        if t.at < from && t.body_from >= i && t.body_to > t.body_from { s.push(src[i..t.body_from]); for _ in 0..std.bytes.count_byte(std.bytes.of_str(src[t.body_from..t.body_to]), '\n') { s.push("\n") }; i = t.body_to }
-    } } }
-    s.push(src[i..])
-    let ahead = std.bytes.count_byte(std.bytes.of_str(src[..from]), '\n')
-    let had = std.bytes.count_byte(std.bytes.of_str(first), '\n')
-    let gap = ""
-    for _ in had..std.num.max(ahead, had) { gap.push("\n") }
-    "$gap$s"
+    g.ahead = std.bytes.count_byte(std.bytes.of_str(src[..from]), '\n')
+    "$s${left_of(src, list, from)}"
 }
 
-priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+/// What is left of `input`, in a file for Bash. Its name in quotes.
+priv fn rest_file(ctx: Ctx, input: Input, mut g: Got) -> str needs { std.sys.Fs } fails { Skip } {
+    // Only so many are cleaned up.
+    if g.files >= RESTS { fail Skip { lost: true, why: "too many loops with input inside each other" } }
+    let path = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-rest${if g.files == 0 { "" } else { "${g.files}" }}.txt"
+    g.files += 1
+    std.sys.Fs.write(path, input.data.view_of()[input.pos..].to_vec()) catch { _ => fail Skip { lost: true } }
+    in_quotes(path.replace("\\", "/"))
+}
+
+/// How many files there can be for Bash to go on with.
+pub const RESTS: u64 = 4
+
+/// Runs a loop, an `if` or a function that writes. Returns what is left of it for Bash, as one command. Fails with
+/// `Skip` only while nothing in it has begun.
+priv fn write_act(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let here = ctx.clone()
+    here.cwd = st.cwd.clone()
+    // Where its input, output and complaints go. What needs a file is checked before anything is made.
+    let to = if s.write.len() > 0 { target(here, one(here, s.write[0].bits, mut st, "$tag-o")?)? } else { "" }
+    let notes = if s.errs.len() > 0 { target(here, one(here, s.errs[0].bits, mut st, "$tag-e")?)? } else { "" }
+    if to != "" && notes != "" && same_path(to, notes) { fail Skip { why: "several redirects of one output" } }
+    if s.to_err && (st.strict || to != "" || notes != "") { fail Skip { why: "a redirect after >&2" } }
+    let kept = to != "" || s.silent || s.to_err
+    let apart = notes != "" || s.quiet || (kept && !s.both && !s.merge && !s.to_err)
+    let fed = s.input.len() > 0
+    let text = if fed { one(here, s.input[0].bits, mut st, "$tag-i")? } else { "" }
+    let from = Input { data: std.bytes.Bytes.new(), feed: .None }
+    if fed {
+        if s.here { from.data.push_str(text); from.feed = .Pipe } else if text == "/dev/null" { from.shut = true } else { from.data = read(here, text)?; from.feed = .File }
+    }
+    let hot = g.hot.clone()
+    if to != "" || notes != "" {
+        for t in [to.clone(), notes.clone()] { if t != "" { for h in g.hot { if same_path(h, t) { fail Skip { why: "a file that is written twice at once" } } }; hot.push(t.clone()) } }
+        g.wrote = true
+        if to != "" { if s.append { put_all(to, [], .Append)? } else { put_all(to, [], .Truncate)? } }
+        if notes != "" { if s.errs_more { put_all(notes, [], .Append)? } else { put_all(notes, [], .Truncate)? } }
+    }
+    let was = st.clone()
+    let hot_before = g.hot.clone()
+    g.hot = hot
+    if apart { st.errs = ""; st.piped = true; st.strict = false } else if s.merge || s.both || s.to_err { st.piped = false }
+    if s.quiet { st.deaf = true }
+    let box = std.bytes.Bytes.new()
+    if kept || apart { g.boxes += 1 }
+    if kept { g.mark = 0 }
+    // `$?` and the output of this one alone: what it can't finish is told apart from what it did not begin.
+    let rest = if fed { if kept { write_body(ctx, src, s, call, mut st, mut from, mut g, tag, mut box)? } else { write_body(ctx, src, s, call, mut st, mut from, mut g, tag, mut out)? } } else if kept { write_body(ctx, src, s, call, mut st, mut input, mut g, tag, mut box)? } else { write_body(ctx, src, s, call, mut st, mut input, mut g, tag, mut out)? }
+    if kept || apart { g.boxes -= 1 }
+    g.hot = hot_before
+    let said = st.errs.clone()
+    st.piped = was.piped
+    st.strict = was.strict
+    st.deaf = was.deaf
+    if apart {
+        st.errs = was.errs.clone()
+        if notes != "" { put_all(notes, std.bytes.of_str(said), .Append) catch { Skip { .. } => fail Skip { lost: true, why: "$notes could not be written" } } } else if !s.quiet { speak(said, mut st, mut out) }
+    }
+    if to != "" { put_all(to, box.view_of(), .Append) catch { Skip { .. } => fail Skip { lost: true, why: "$to could not be written" } } }
+    if s.to_err {
+        if was.piped { st.errs.push(std.sys.decode_utf8_lossy(box.view_of().to_vec())) } else { out.push_bytes(box.view_of()) }
+    }
+    if rest == "" { return "" }
+    // Bash goes on with the same files, from where they are now.
+    let r = "{ $rest\n}"
+    if fed { r.push(if from.shut { " < /dev/null" } else { " < ${rest_file(ctx, from, mut g)?}" }) }
+    if to != "" { r.push(" >> ${in_quotes(to.replace("\\", "/"))}") } else if s.silent { r.push(" > /dev/null") } else if s.to_err { r.push(" >&2") }
+    if notes != "" { r.push(" 2>> ${in_quotes(notes.replace("\\", "/"))}") } else if s.quiet { r.push(" 2>/dev/null") } else if s.merge || s.both { r.push(" 2>&1") }
+    r
+}
+
+/// The text of a list inside something.
+priv fn list_text(src: str, list: Vec<Chain>) -> str { src[list[0].pipes[0].at..list_end(list, src)].clone() }
+
+priv fn write_body(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let here = ctx.clone()
+    here.cwd = st.cwd.clone()
+    if call is .Some(f) { return write_call(here, f, s, mut st, mut input, mut g, tag, mut out)? }
+    match s.act {
+        .Group { body, apart } => {
+            if !apart { let r = write_list(ctx, src, body, mut st, mut input, mut g, "$tag-g", mut out)?; return r }
+            let own = st.clone()
+            own.loops = 0
+            let rest = write_list(ctx, src, body, mut own, mut input, mut g, "$tag-g", mut out)?
+            st.code = own.code
+            st.errs = own.errs.clone()
+            if rest == "" { "" } else { "(${as_it_is(ctx, own, .Some(st.cwd.clone()))}$rest\n)" }
+        },
+        .If { tests, bodies } => {
+            for i in 0..tests.len() {
+                st.calm += 1
+                let rest = write_list(ctx, src, tests[i].list, mut st, mut input, mut g, "$tag-t$i", mut out)?
+                st.calm -= 1
+                if rest != "" { return "if $rest\n${src[list_end(tests[i].list, src)..s.end]}" }
+                if st.leave != 0u8 { return "" }
+                if st.code == 0 { let r = write_list(ctx, src, bodies[i].list, mut st, mut input, mut g, "$tag-b$i", mut out)?; return r }
+            }
+            if bodies.len() == tests.len() { st.code = 0; return "" }
+            write_list(ctx, src, bodies[tests.len()].list, mut st, mut input, mut g, "$tag-e", mut out)?
+        },
+        .Case { word, arms } => {
+            let v = one(here, word.bits, mut st, "$tag-v")?
+            for i in 0..arms.len() { for k in 0..arms[i].pats.len() {
+                if !fits(here, arms[i].pats[k].bits, v, mut st, "$tag-p$i-$k")? { continue }
+                if arms[i].body.len() == 0 { st.code = 0; return "" }
+                let r = write_list(ctx, src, arms[i].body, mut st, mut input, mut g, "$tag-a$i", mut out)?; return r
+            } }
+            st.code = 0
+            ""
+        },
+        .For { name, words, body } => {
+            let items = expand(here, words, mut st, tag)?
+            if items.len() == 0 { st.code = 0; return "" }
+            st.loops += 1
+            for i in 0..items.len() {
+                in_time(ctx)?
+                set(mut st, name, items[i].clone())
+                let rest = write_list(ctx, src, body, mut st, mut input, mut g, "$tag-$i-", mut out)?
+                if rest != "" {
+                    // The rest of this round, and the others as they were.
+                    st.loops -= 1
+                    g.made += 1
+                    let r = "__bloodsh_${g.made}=1; for $name in"
+                    for x in items[i..] { r.push(" ${in_quotes(x)}") }
+                    return "$r; do if [[ $$__bloodsh_${g.made} ]]; then __bloodsh_${g.made}=; $rest\nelse ${list_text(src, body)}\nfi; done"
+                }
+                if st.leave > 2u8 { break }
+                let end = st.leave
+                st.leave = 0u8
+                if end == 1u8 { break }
+            }
+            st.loops -= 1
+            ""
+        },
+        .While { cond, body, flip } => write_while(ctx, src, cond, body, flip, mut st, mut input, mut g, tag, mut out)?,
+        _ => fail Skip { why: "this kind of command" },
+    }
+}
+
+priv fn write_while(ctx: Ctx, src: str, cond: Vec<Chain>, body: Vec<Chain>, flip: bool, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let code: u64 = 0
+    let n: u64 = 0
+    let word = if flip { "until" } else { "while" }
+    st.loops += 1
+    loop {
+        in_time(ctx)?
+        st.calm += 1
+        let rest = write_list(ctx, src, cond, mut st, mut input, mut g, "$tag-t$n-", mut out)?
+        st.calm -= 1
+        if rest != "" {
+            st.loops -= 1
+            g.made += 1
+            let v = "__bloodsh_${g.made}"
+            // One round before it, which only ends as the last one did.
+            let yes = if flip { "false" } else { "true" }
+            return "$v=2; $word case $$$v in 2) $yes;; 1) $v=; $rest\n;; *) ${list_text(src, cond)}\nesac; do if [[ $$$v ]]; then $v=1; (exit $code) && :; else ${list_text(src, body)}\nfi; done"
+        }
+        if st.leave > 2u8 { code = st.code; break }
+        if st.leave != 0u8 { let end = st.leave; st.leave = 0u8; code = 0; if end == 1u8 { break }; n += 1; continue }
+        if (st.code == 0) == flip { break }
+        rest = write_list(ctx, src, body, mut st, mut input, mut g, "$tag-$n-", mut out)?
+        if rest != "" {
+            st.loops -= 1
+            g.made += 1
+            let v = "__bloodsh_${g.made}"
+            return "$v=1; $word if [[ $$$v ]]; then ${if flip { "false" } else { "true" }}; else ${list_text(src, cond)}\nfi; do if [[ $$$v ]]; then $v=; $rest\nelse ${list_text(src, body)}\nfi; done"
+        }
+        code = st.code
+        n += 1
+        if st.leave > 2u8 { break }
+        let end = st.leave
+        st.leave = 0u8
+        if end == 1u8 { break }
+    }
+    st.loops -= 1
+    st.code = code
+    ""
+}
+
+/// Runs a function that writes.
+priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if s.sets.len() > 0 || st.deep > 30 { fail Skip { why: "a function with variables of its own in front" } }
+    let args = expand(here, s.words, mut st, tag)?
+    let outer = st.clone()
+    st.args = args[1..].to_vec()
+    st.saved = []
+    st.loops = 0
+    st.deep += 1
+    let rest = write_list(here, f.whole, f.body, mut st, mut input, mut g, "$tag-f", mut out)?
+    if st.leave == 4u8 { st.leave = 0u8 }
+    if rest != "" {
+        // The rest of it is a function too, so that `return` and `local` mean what they did.
+        g.made += 1
+        let name = "__bloodsh_${g.made}"
+        let own = ""
+        for v in st.saved { own.push(" ${v.name}"); if value(st, v.name) is .Some(x) { own.push("=${in_quotes(x)}") } }
+        let r = "$name() { ${if own != "" { "local$own; " } else { "" }}$rest\n}; ${with_code(st)}$name"
+        for a in st.args { r.push(" ${in_quotes(a)}") }
+        rest = r
+    }
+    st.deep = outer.deep
+    for i in 0..st.saved.len() {
+        let old = st.saved[st.saved.len() - 1 - i].clone()
+        if old.had is .Some(v) { set(mut st, old.name, v) } else { drop_var(mut st, old.name) }
+    }
+    st.saved = outer.saved.clone()
+    st.args = outer.args.clone()
+    st.loops = outer.loops
+    rest
+}
+
+/// Whether what a program reads or is told may be a file that a loop around it is still writing.
+priv fn is_hot(ctx: Ctx, g: Got, words: Vec<str>) -> bool {
+    for h in g.hot {
+        let parts = h.replace("\\", "/").split("/")
+        let leaf = std.text.ascii_lower_str(parts[parts.len() - 1].clone())
+        for w in words { if std.text.ascii_lower_str(w).contains(leaf) { return true } }
+    }
+    false
+}
+
+/// Runs a pipeline as a whole, or up to `g.next`. A `Skip` says that the rest has not happened, unless it is `lost`.
+priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let here = ctx.clone()
     here.cwd = st.cwd.clone()
     let n = p.steps.len()
     let end = p.steps[n - 1]
-    if st.whole_pipe && !reads_all(p) { fail Skip {} }
+    if st.whole_pipe && !reads_all(p) { fail Skip { why: "pipefail with a reader that may stop early" } }
     let worst: u64 = 0
     // Bash makes the file, or empties it, before anything runs.
     let to = ""
@@ -280,6 +701,7 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         to = target(here, one(here, end.write[0].bits, mut st, tag)?)?
         // `cat a >> a` has a rule of its own.
         for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { for w in expand(here, q.words[1..].to_vec(), mut st, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
+        for h in g.hot { if same_path(h, to) { fail Skip { why: "a file that is written twice at once" } } }
         g.wrote = true
         if end.append { put_all(to, [], .Append)? } else { put_all(to, [], .Truncate)? }
     }
@@ -290,6 +712,7 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         let f = target(here, one(here, q.errs[0].bits, mut st, tag)?)?
         if to != "" && same_path(f, to) { fail Skip {} }
         for o in notes { if o != "" && same_path(f, o) { fail Skip {} } }
+        for h in g.hot { if same_path(h, f) { fail Skip { why: "a file that is written twice at once" } } }
         g.wrote = true
         if q.errs_more { put_all(f, [], .Append)? } else { put_all(f, [], .Truncate)? }
         notes.push(f)
@@ -298,9 +721,14 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
     let said = ""
     // What a program says once nobody reads it any more.
     let later = ""
-    for k in 0..n {
-        let s = p.steps[k].clone()
-        let last = k + 1 == n
+    // Whether the output of the last step is where it belongs already.
+    let gone = false
+    let k: u64 = 0
+    while k < n {
+        let row = if starts(p.steps[k]) { in_row(p, k) } else { 1 }
+        if row > 1 && (ctx.sh.client == 0 && ctx.sh.raw) { row = 1 }
+        let s = p.steps[k + row - 1].clone()
+        let last = k + row == n
         s.write = []
         s.errs = []
         if last && to != "" && end.both { s.merge = true }
@@ -311,30 +739,55 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         if apart && (s.call || !(s.act is .Plain)) { own.strict = true }
         if n > 1 { own.loops = 0 }
         let made = std.bytes.Bytes.new()
-        let input = if k == 0 { nothing() } else { Input { data: move data, feed: .Pipe } }
-        // It has to be stopped with its caller and show its output while it runs. Neither can happen here.
-        if ctx.sh.raw && starts(s) { fail Skip {} }
+        if g.hot.len() > 0 && (starts(s) || s.input.len() > 0 || s.act is .Plain) {
+            let words: Vec<str> = []
+            for w in s.words { words.push(fixed(w) ?? one(here, w.bits, mut own, "$tag-h")?) }
+            for w in s.input { words.push(one(here, w.bits, mut own, "$tag-h")?) }
+            if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
+        }
         if starts(s) || writer(s) || tees(s) {
             // Another program starts long after that was said, so it stays in front.
             if !tees(s) { later = "" }
-            if s.input.len() > 0 {
-                let text = one(here, s.input[0].bits, mut own, tag)?
-                input = if s.here { let b = std.bytes.Bytes.new(); b.push_str(text); Input { data: move b, feed: .Pipe } } else if text == "/dev/null" { nothing() } else { Input { data: read(here, text)?, feed: .File } }
+            let first = p.steps[k]
+            let feed = Input { data: std.bytes.Bytes.new(), feed: .None }
+            let file = ""
+            if k > 0 { feed = Input { data: move data, feed: .Pipe } } else if first.input.len() == 0 && !(input.feed is .None) && !writer(s) {
+                // It might read what the loop around it goes on with.
+                if input.pos < input.data.len() && ctx.sh.mode != "quick" { fail Skip { why: "a program in a loop that has input" } }
+                feed.shut = true
+            } else { feed.shut = input.shut }
+            if first.input.len() > 0 {
+                let text = one(here, first.input[0].bits, mut own, tag)?
+                feed = if first.here { let b = std.bytes.Bytes.new(); b.push_str(text); Input { data: move b, feed: .Pipe } } else if text == "/dev/null" { Input { data: std.bytes.Bytes.new(), feed: .None, shut: true } } else {
+                    file = winpath(here, text)?
+                    // For the client it is only a name.
+                    Input { data: if ctx.sh.client != 0 && starts(s) { let k = std.sys.Fs.stat(file)?.kind catch { _ => fail Skip {} }; if !(k is .File) { fail Skip {} }; std.bytes.Bytes.new() } else { read(here, text)? }, feed: .File }
+                }
             }
-            let env: Vec<str> = []
-            let fast = ctx.sh.mode == "quick"
-            for name in own.shared {
-                let raw = value(own, name) ?? ""
-                let val = if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip {} }
-                env.push("$name=$val")
+            let ran: Vec<Start> = []
+            for i in k..k + row {
+                let q = p.steps[i].clone()
+                if i + 1 == k + row { q = s.clone() }
+                ran.push(Start { args: [], env: [], step: q.clone() })
+                let env: Vec<str> = []
+                let fast = ctx.sh.mode == "quick"
+                for name in own.shared {
+                    let raw = value(own, name) ?? continue
+                    if name == "PATH" && own.path != "" { env.push("PATH=${own.path}"); continue }
+                    let val = if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
+                    env.push("$name=$val")
+                }
+                for w in q.sets {
+                    let v = one(here, w.word.bits, mut own, tag)?
+                    let val = if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
+                    env.push("${w.name}=$val")
+                }
+                let args = expand(here, q.words, mut own, "$tag-x$i")?
+                if args.len() == 0 { fail Skip {} }
+                ran[i - k].args = args
+                ran[i - k].env = env
             }
-            for w in s.sets {
-                let v = one(here, w.word.bits, mut own, tag)?
-                let val = if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip {} }
-                env.push("${w.name}=$val")
-            }
-            let args = expand(here, s.words, mut own, tag)?
-            if args.len() == 0 { fail Skip {} }
+            let args = ran[row - 1].args.clone()
             if tees(s) {
                 if k > 0 && (later == "" || said == "") {
                     // Bash can go on from here.
@@ -342,55 +795,184 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
                     said = ""
                     g.mark = out.len()
                     g.errs = st.errs.clone()
-                    g.data = input.data.clone()
+                    g.data = feed.data.clone()
                     g.next = k
                     g.worst = worst
                 }
-                tee(here, args, input.data, mut g)?
+                tee(here, args, feed.data, mut g)?
                 own.code = 0
-                if !s.silent { made.push_bytes(input.data.view_of()) }
-            } else if writer(s) { write_tool(here, args, mut g)? } else { launch(here, args, env, input, s, own.piped, if last { Stop {} } else { stop_after(p, k) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? }
-            if notes[k] != "" { own.errs.push(later); later = ""; put_all(notes[k], std.bytes.of_str(own.errs), .Append)?; own.errs = "" }
+                if !s.silent { made.push_bytes(feed.data.view_of()) }
+            } else if writer(s) { write_tool(here, args, mut g)? } else if ctx.sh.client != 0 {
+                // It starts them itself. What there is so far comes first.
+                let free = g.boxes == 0
+                if last && to == "" && !g.slow {
+                    if Info.slow(1) > SLOW_MOST && !g.wrote && !ctx.sh.strict { let _ = Info.slow(-1); fail Skip { why: "too many programs at once" } }
+                    g.slow = true
+                }
+                let goes = last && to == "" && free && notes[k] == ""
+                if s.to_err && !goes { fail Skip { why: "${args[0]} >&2 in this place" } }
+                if goes { if said != "" { speak(said, mut st, mut out); said = "" }; show_now(here, mut st, mut g, mut out)? }
+                gone = goes
+                launch_far(here, ran, feed, file, if goes && s.to_err { "!" } else if goes { "-" } else if last && to != "" { "+$to" } else { "|" }, if notes[k] != "" { "+${notes[k]}" } else if goes || (free && k == 0 && said == "") { "-" } else { "=" }, if last { Stop {} } else { stop_after(p, k + row - 1) ?? Stop {} }, mut own, mut later, mut g, "$tag-$k", mut made)?
+                if last && to != "" { gone = true }
+            } else if row > 1 { launch_row(here, ran, feed, own.piped || !last, if last { Stop {} } else { stop_after(p, k + row - 1) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? } else { launch(here, args, ran[0].env, feed, s, own.piped, if last { Stop {} } else { stop_after(p, k) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? }
+            if notes[k] != "" { own.errs.push(later); later = ""; put_now(notes[k], std.bytes.of_str(own.errs))?; own.errs = "" }
             if tees(s) {} else if writer(s) { own.code = 0 } else if !last {
                 // From here on Bash can take over with what this printed.
-                if own.errs != "" { out.push_str(own.errs); own.errs = "" }
+                if own.errs != "" { speak(own.errs, mut st, mut out); own.errs = "" }
                 g.mark = out.len()
                 g.data = made.clone()
-                g.next = k + 1
+                g.next = k + row
                 g.worst = if own.code != 0 { own.code } else { worst }
                 // In case Bash takes over.
-                if later != "" { out.push_str(later); g.mark = out.len() }
+                if later != "" { speak(later, mut st, mut out); g.mark = out.len() }
+                g.errs = st.errs.clone()
             }
-        } else { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? }
+        } else if k == 0 { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? } else {
+            let next = Input { data: move data, feed: .Pipe }
+            run_act(here, s, mut own, mut next, false, "$tag-$k", mut made)?
+        }
         if notes[k] != "" {
-            put_all(notes[k], std.bytes.of_str(own.errs), .Append)?
+            put_now(notes[k], std.bytes.of_str(own.errs))?
             if !last {
                 // Bash can go on from here: again would say it in the file twice.
-                out.truncate(out.len() - later.len())
+                unsay(later, mut st, mut out)
                 speak(said, mut st, mut out)
                 said = ""
-                out.push_str(later)
+                speak(later, mut st, mut out)
                 g.mark = out.len()
                 g.errs = st.errs.clone()
                 g.data = made.clone()
-                g.next = k + 1
+                g.next = k + row
                 g.worst = if own.code != 0 { own.code } else { worst }
             }
         } else { said.push(own.errs) }
         data = move made
         if own.code != 0 { worst = own.code }
-        if n == 1 { own.errs = st.errs.clone(); own.piped = st.piped; own.strict = false; st = own.clone() }
+        if n == 1 { own.errs = st.errs.clone(); own.piped = st.piped; own.strict = st.strict; st = own.clone() }
         if last { st.code = if n > 1 && st.whole_pipe { worst } else { own.code } }
+        k += row
     }
     if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
     // What it said after the reader had enough comes after what the reader printed.
-    if later != "" { out.truncate(out.len() - later.len()) }
+    if later != "" { unsay(later, mut st, mut out) }
     speak(said, mut st, mut out)
-    if to == "" { out.push_bytes(data.view_of()); out.push_str(later) } else {
-        out.push_str(later)
+    if gone { speak(later, mut st, mut out); return }
+    if to == "" { out.push_bytes(data.view_of()); speak(later, mut st, mut out) } else {
+        speak(later, mut st, mut out)
         // Written here, so a failure is one to tell about, not to run again.
-        if end.append { put_all(to, data.view_of(), .Append)? } else { put_all(to, data.view_of(), .Truncate)? }
+        put_now(to, data.view_of())?
     }
+}
+
+/// Takes back what was said last.
+priv fn unsay(text: str, mut st: State, mut out: std.bytes.Bytes) { if st.piped { st.errs = st.errs[..st.errs.len() - text.len()].clone() } else { out.truncate(out.len() - text.len()) } }
+
+/// Adds to a file that was made for it. By now something has run, so nobody may do it again.
+priv fn put_now(path: str, b: [u8]) needs { std.sys.Fs } fails { Skip } { put_all(path, b, .Append) catch { Skip { .. } => fail Skip { lost: true, why: "$path could not be written" } } }
+
+/// A program to start: its words, the variables of its own and how it was written.
+struct Start { args: Vec<str>, env: Vec<str>, step: Step }
+
+/// `vars` with those of `env` in their place.
+priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
+    let all = vars.clone()
+    for e in env {
+        let name = std.text.ascii_upper_str(e.split("=")[0].clone())
+        let kept: Vec<str> = []
+        for v in all { if std.text.ascii_upper_str(v.split("=")[0].clone()) != name { kept.push(v.clone()) } }
+        all = kept
+        all.push(e.clone())
+    }
+    all
+}
+
+/// Adds the programs to `run`, or fails before any of them starts.
+priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
+    let fast = ctx.sh.mode == "quick"
+    for r in ran {
+        let with = ctx.clone()
+        for e in r.env { if e.starts_with("PATH=") { with.sh.direct = with_vars(ctx.sh.direct, [e.clone()]) } }
+        let .Some(exe) = find_exe(with.sh, r.args[0], ctx.cwd) else { fail Skip { why: "${r.args[0]}: no program that can start without Bash" } }
+        let given: Vec<str> = []
+        let size: u64 = 0
+        for a in r.args[1..] { given.push(if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
+        if size > 25_000 { fail Skip { why: "more words than a program can take" } }
+        let vars = with_vars(base, r.env)
+        if ctx.sh.client != 0 { vars = with_vars(vars, ["_=${as_shown(if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe })}"]) }
+        let how: u64 = (if r.step.quiet { 1 } else if r.step.merge { 2 } else { 0 }) + (if r.step.silent { 4 } else { 0 })
+        Info.add(run, std.bytes.of_str(exe), std.bytes.of_str(std.sys.win_build_command_line(exe, given)), std.bytes.of_str(ctx.cwd.replace("/", "\\")), std.sys.win_build_env_block(vars), how)
+    }
+}
+
+/// Has the client start programs: with its own input and output where a `-` says so, see `bloodsh_row`.
+priv fn launch_far(ctx: Ctx, ran: Vec<Start>, input: Input, file: str, to: str, errs_to: str, stop: Stop, mut st: State, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if ran[0].args[0] == "timeout" { fail Skip { why: "timeout" } }
+    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
+    defer { std.sys.Fs.remove("$log.err") catch { _ => {} }; std.sys.Fs.remove("$log.in") catch { _ => {} } }
+    let from = if file != "" { "<${file.replace("/", "\\")}" } else if !(input.feed is .None) { "<$log.in" } else if input.shut { "" } else { "-" }
+    if file == "" && !(input.feed is .None) { std.sys.Fs.write("$log.in", input.data.view_of().to_vec()) catch { _ => fail Skip {} } }
+    let says = if errs_to == "=" { "=$log.err" } else { errs_to.replace("/", "\\") }
+    let base = with_vars(ctx.sh.direct, own_vars_of(ctx, st))
+    let run = Info.row(ctx.sh.client, std.bytes.of_str(from), std.bytes.of_str(to.replace("/", "\\")), std.bytes.of_str(says))
+    if run == 0 { fail Skip {} }
+    let code = std.buf.filled<u64>(1, 1)
+    try { line_up(ctx, run, ran, base)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { late, lost, why } } }
+    if Info.go(run, []) == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { lost: true, why: "nobody waits for it" } }
+    g.wrote = true
+    if to == "|" { let _ = listen(ctx, run, stop, ctx.until, "$tag-s", mut made) }
+    let how = Info.close(run, 0xFFFF_FFFF_FFFF_FFFF, mut std.buf.slice_mut<u64>(mut code, 0, 1))
+    if how < 0 { fail Skip { lost: true, why: "nobody waits for it" } }
+    if code[0] == 0xBAD0_BAD0 { fail Skip { why: "${ran[0].args[0]}: it did not start" } }
+    st.code = code[0]
+    if errs_to == "=" { let e = std.bytes.Bytes.new(); std.sys.Fs.read_into("$log.err", mut e) catch { _ => {} }; st.errs = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move e)) }
+}
+
+/// The variables that Bash sets itself for a program.
+priv fn own_vars_of(ctx: Ctx, st: State) -> Vec<str> {
+    let v: Vec<str> = []
+    let term = false
+    let level: u64 = 0
+    for e in ctx.sh.direct {
+        let up = std.text.ascii_upper_str(e.split("=")[0].clone())
+        if up == "TERM" { term = true }
+        if up == "SHLVL" { level = std.text.parse_u64(e[6..].clone()) catch { _ => 0 } }
+    }
+    if !term { v.push("TERM=xterm-256color") }
+    v.push("PWD=${as_shown(st.cwd)}")
+    let old = if st.old != "" { st.old.clone() } else if ctx.sh.old.starts_with("/") { winpath(ctx, "${ctx.sh.old}/") catch { _ => "" } } else { ctx.sh.old.clone() }
+    while old.len() > 3 && old.ends_with("/") { old = old[..old.len() - 1].clone() }
+    if old != "" { v.push("OLDPWD=${if ctx.sh.old == old { old } else { as_shown(old) }}") }
+    v.push("SHLVL=${level + 1}")
+    v
+}
+
+/// Starts several programs here, each reading what the one before prints.
+priv fn launch_row(ctx: Ctx, ran: Vec<Start>, input: Input, piped: bool, stop: Stop, mut code: u64, mut errs: str, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if input.data.len() > FEED_MOST { fail Skip {} }
+    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
+    defer { std.sys.Fs.remove("$log.err") catch { _ => {} } }
+    // With one place for all they say, that is one file, so that the order stays.
+    let one_file = !piped
+    let run = Info.row(0, std.bytes.of_str(if input.feed is .None { "" } else { "|" }), std.bytes.of_str(if one_file { "+$log.err" } else { "|" }), std.bytes.of_str("${if one_file { "+" } else { "=" }}$log.err"))
+    if run == 0 { fail Skip {} }
+    let left_code = std.buf.filled<u64>(1, 1)
+    try { line_up(ctx, run, ran, ctx.sh.direct)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { late, lost, why } } }
+    let went = Info.go(run, input.data.view_of())
+    if went == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { why: "it did not start" } }
+    g.wrote = true
+    let had = if one_file { 0u8 } else { listen(ctx, run, stop, ctx.until, "$tag-s", mut made) }
+    let before: u64 = if had == 1 { std.sys.Fs.stat("$log.err")?.len catch { _ => 0 } } else { 0 }
+    let t = std.sys.Clock.now()
+    let cut = Info.close(run, if had == 2 || t >= ctx.until { 0 } else { (ctx.until - t) / MS + 1 }, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)) == 1
+    code = exit_code(std.sys.win_exit_code_to_exit(left_code[0].to_u32()))
+    let e = std.bytes.Bytes.new()
+    std.sys.Fs.read_into("$log.err", mut e) catch { _ => {} }
+    if one_file { made.push_bytes(e.view_of()); if cut { code = 124; fail Skip { late: true } }; return }
+    let at = if had == 1 { std.num.min(before, e.len()) } else { e.len() }
+    errs = std.sys.decode_utf8_lossy(e.view_of()[..at].to_vec())
+    later.push(std.sys.decode_utf8_lossy(e.view_of()[at..].to_vec()))
+    if cut { code = 124; fail Skip { late: true } }
 }
 
 /// What a command said on stderr: with the output, unless the two are kept apart.
@@ -421,14 +1003,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     for a in given { size += a.len() + 3; c.args.push(a.clone()) }
     if size > 25_000 { fail Skip {} }
     c.cwd = ctx.cwd.replace("/", "\\")
-    let vars = ctx.sh.direct.clone()
-    for e in env {
-        let name = std.text.ascii_upper_str(e.split("=")[0].clone())
-        let kept: Vec<str> = []
-        for v in vars { if std.text.ascii_upper_str(v.split("=")[0].clone()) != name { kept.push(v.clone()) } }
-        vars = kept
-        vars.push(e.clone())
-    }
+    let vars = with_vars(ctx.sh.direct, env)
     c.env = .Some(vars.clone())
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
@@ -441,11 +1016,12 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     c.stderr = if s.quiet { .Null } else if apart || s.silent { .File { path: "$log.err" } } else { .File { path: "$log.out" } }
     defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
     if !never(stop) && !s.silent {
-        let how: u64 = if input.feed is .None { 0 } else { 1 }
-        if s.merge { how += 2 }
         let errs_to = if s.quiet || s.merge { "" } else { "$log.err" }
-        let run = Info.open(std.bytes.of_str(exe), std.bytes.of_str(std.sys.win_build_command_line(exe, given)), std.bytes.of_str(c.cwd), std.sys.win_build_env_block(vars), input.data.view_of(), std.bytes.of_str(errs_to), how)
+        let run = Info.row(0, std.bytes.of_str(if input.feed is .None { "" } else { "|" }), std.bytes.of_str("|"), std.bytes.of_str(if errs_to == "" { "" } else { "=$errs_to" }))
         if run == 0 { fail Skip {} }
+        Info.add(run, std.bytes.of_str(exe), std.bytes.of_str(std.sys.win_build_command_line(exe, given)), std.bytes.of_str(c.cwd), std.sys.win_build_env_block(vars), if s.quiet { 1 } else if s.merge { 2 } else { 0 })
+        let went = Info.go(run, input.data.view_of())
+        if went == 0 { let none = std.buf.filled<u64>(1, 1); let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut none, 0, 1)); fail Skip {} }
         g.wrote = true
         let end = now + c.timeout_ns
         let had = listen(ctx, run, stop, end, "$tag-s", mut made)

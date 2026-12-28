@@ -48,6 +48,9 @@ pub fn quick_arg(a: str) -> str {
     a.clone()
 }
 
+/// Whether Bash has it itself.
+pub fn is_builtin(name: str) -> bool { for w in BUILTIN { if name == w { return true } }; false }
+
 /// Whether this may be a program of its own. `find_exe` knows if it is one.
 pub fn can_start(name: str) -> bool {
     if name.len() == 0 || name.starts_with("-") || (known(name) && name != "git") { return false }

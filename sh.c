@@ -22,6 +22,22 @@ static int get(HANDLE h, void *b, DWORD n) {
     return 1;
 }
 
+// The group of what the daemon had us start.
+static HANDLE kept;
+
+// Bash's number for how a Windows program ended.
+static DWORD as_bash(DWORD c) {
+    switch (c) {
+    case 0xC000013A: return 130;
+    case 0xC000001D: return 132;
+    case 0x80000003: return 133;
+    case 0xC0000409: case 0xC0000374: return 134;
+    case 0xC0000005: case 0xC00000FD: return 139;
+    }
+    if (c >= 0xC000008E && c <= 0xC0000095) return 136;
+    return c & 0xFF;
+}
+
 static int blank(wchar_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 static const wchar_t *skip(const wchar_t *p) { while (blank(*p)) p++; return p; }
 
@@ -136,6 +152,89 @@ static int run(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, void
     limit.BasicLimitInformation.LimitFlags = 0;
     if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
     return 1;
+}
+
+static HANDLE file_for(const wchar_t *p, HANDLE own) {
+    SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
+    DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    if (*p == '-') return to_pass(own);
+    if (*p == '!') return to_pass(err);
+    if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '>') return CreateFileW(p + 1, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &yes, OPEN_EXISTING, 0, NULL);
+    return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
+}
+static void let_go(HANDLE h) { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+
+// One program with these three and no other of our handles.
+static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE pass[3], HANDLE job) {
+    SIZE_T room = 0;
+    HANDLE only[3];
+    int n = 0;
+    PROCESS_INFORMATION p = {0};
+    for (int i = 0; i < 3; i++) {
+        int had = !pass[i] || pass[i] == INVALID_HANDLE_VALUE;
+        for (int k = 0; k < n; k++) had |= only[k] == pass[i];
+        if (!had) only[n++] = pass[i];
+    }
+    InitializeProcThreadAttributeList(NULL, 2, 0, &room);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = malloc(room);
+    wchar_t *cmd = _wcsdup(line);
+    if (list && cmd && InitializeProcThreadAttributeList(list, 2, 0, &room)) {
+        STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}, .lpAttributeList = list};
+        if (!((!n || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, n * sizeof *only, NULL, NULL)) &&
+              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL) &&
+              CreateProcessW(exe, cmd, NULL, NULL, n > 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), (void *)vars, dir, &x.StartupInfo, &p))) p.hProcess = NULL;
+        DeleteProcThreadAttributeList(list);
+    }
+    free(list), free(cmd);
+    if (p.hThread) CloseHandle(p.hThread);
+    return p.hProcess;
+}
+
+// Starts the programs of a `SAY_START` in a row, waits for all of them and returns the exit code of the last.
+static DWORD run_row(const wchar_t *t) {
+    static HANDLE job;
+    HANDLE proc[8], next = NULL;
+    const wchar_t *part[3];
+    DWORD code = NOT_STARTED;
+    int n = 0;
+    // One group for all of the command: if we are stopped, so is all that it started. What still runs at its end stays.
+    if (!job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
+        job = CreateJobObjectW(NULL, NULL);
+        if (!job || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit)) return code;
+        SetConsoleCtrlHandler(stay, TRUE);
+        kept = job;
+    }
+    for (int i = 0; i < 3; i++) part[i] = t, t += wcslen(t) + 1;
+    HANDLE read = file_for(part[0], in), said = file_for(part[2], err), none = file_for(L"", NULL);
+    while (*t && n < 8) {
+        int how = *t - '0';
+        const wchar_t *exe = t + 2, *line = exe + wcslen(exe) + 1, *dir = line + wcslen(line) + 1, *vars = dir + wcslen(dir) + 1;
+        for (t = vars; *t; t += wcslen(t) + 1) {}
+        t++;
+        HANDLE to = NULL;
+        SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
+        next = NULL;
+        if (*t) CreatePipe(&next, &to, &yes, 65536);
+        else to = file_for(part[1], out);
+        HANDLE says = how & RUN_SILENT ? none : to, pass[3] = {read, says, how & RUN_QUIET ? none : how & RUN_MERGED ? says : said};
+        proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job);
+        let_go(to), let_go(read);
+        read = next;
+        if (!proc[n]) break;
+        n++;
+        if (!*t) code = 0;
+    }
+    let_go(read), let_go(said), let_go(none);
+    for (int i = 0; i < n; i++) {
+        WaitForSingleObject(proc[i], INFINITE);
+        if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = as_bash(code);
+        CloseHandle(proc[i]);
+    }
+    return code;
 }
 
 // Our folder with a `\` at its end.
@@ -342,17 +441,10 @@ static uint8_t *question(const wchar_t *cmd, int login, int flag, DWORD *size) {
     return b;
 }
 
-// Bash's number for how a Windows program ended.
-static DWORD as_bash(DWORD c) {
-    switch (c) {
-    case 0xC000013A: return 130;
-    case 0xC000001D: return 132;
-    case 0x80000003: return 133;
-    case 0xC0000409: case 0xC0000374: return 134;
-    case 0xC0000005: case 0xC00000FD: return 139;
-    }
-    if (c >= 0xC000008E && c <= 0xC0000095) return 136;
-    return c & 0xFF;
+// What our programs left running stays, now that we end by ourselves.
+static void let_stay(void) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {0};
+    if (kept) SetInformationJobObject(kept, JobObjectExtendedLimitInformation, &limit, sizeof limit);
 }
 
 // Has the daemon run it. -1 if it did not, and Bash can.
@@ -385,14 +477,24 @@ static int ask(const wchar_t *cmd, int login, int flag) {
                 if (n) break;
                 continue;
             }
-            if (head[0] == SAY_CODE && n == 4 && get(pipe, &code, 4)) return (int)code;
+            if (head[0] == SAY_CODE && n == 4 && get(pipe, &code, 4)) { let_stay(); return (int)code; }
             if (head[0] == SAY_BASH && !n) { free(b); tell = pipe; return -1; }
+            if (head[0] == SAY_START && n && n < ASK_MOST) {
+                uint8_t *t = calloc(n + 8, 1);
+                began = 1;
+                if (!t || !get(pipe, t, n)) break;
+                code = run_row((wchar_t *)t);
+                free(t);
+                if (!put(pipe, &code, 4)) break;
+                continue;
+            }
             uint8_t *r = head[0] == SAY_RUN && n >= sizeof(Run) && n < ASK_MOST ? malloc(n + 4) : NULL;
             if (!r || !get(pipe, r, n)) break;
             memset(r + n, 0, 4);
             Run *w = (Run *)r;
             uint8_t *exe = r + sizeof *w, *line = exe + w->exe, *dir = line + w->line, *vars = dir + w->dir;
             DWORD end = 127;
+            let_stay();
             if ((uint64_t)w->exe + w->line + w->dir + w->vars + sizeof *w != n) break;
             if (!run((wchar_t *)exe, (wchar_t *)line, (wchar_t *)dir, w->vars ? vars : NULL, w->how, &end)) fprintf(stderr, "bloodsh: could not start %ls\n", (wchar_t *)exe), end = 126;
             end = as_bash(end);
@@ -405,6 +507,7 @@ static int ask(const wchar_t *cmd, int login, int flag) {
         if (heard) break;
     }
     free(b);
+    let_stay();
     if (!began) return -1;
     fputs("bloodsh: lost the connection while the command ran. It was not started again.\n", stderr);
     return 255;
