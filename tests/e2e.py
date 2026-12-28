@@ -206,7 +206,7 @@ def warm():
     time.sleep(.5); mine = children(a.p.pid); a.close(); off.close(); time.sleep(.3)
     out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq bash.exe', '/FO', 'CSV', '/NH'], capture_output=True, text=True).stdout
     check('no Bash is left when the client goes', mine and not [p for p in mine if f'"{p}"' in out], (mine, out))
-    tmp = os.path.join(tempfile.gettempdir(), 'bloodsh'); files = [f for f in os.listdir(tmp) if f.startswith(f'{a.p.pid}-')]
+    tmp = os.path.join(tempfile.gettempdir(), 'bloodsh'); files = [f for f in os.listdir(tmp) if f.startswith(f'{a.p.pid}-') and os.path.getmtime(os.path.join(tmp, f)) > BEGAN]  # An older one is from another program that had this number.
     check('and no file', not files, files)
 
 

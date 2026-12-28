@@ -142,18 +142,76 @@ priv fn shell_for(text: str, all: Mutex<Shared>, mut often: bool) -> Option<Shel
     .Some(k.sh)
 }
 
-/// Whether the caller's PWD says the folder in another way than Bash does by itself. Bash keeps that.
-priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs } {
-    for v in vars.split("\0") {
-        if v.len() < 5 || !v.starts_with("PWD=") { continue }
-        let p = v[4..].clone()
-        if !p.starts_with("/") { return false }
-        if std.text.ascii_lower_str(project(p)) != std.text.ascii_lower_str(project(cwd)) { return false }
-        let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
-        let known = where_now(ctx) catch { _ => return true }
-        return p != known
+/// The value of a variable of the caller.
+priv fn var_of(vars: str, name: str) -> str {
+    for v in vars.split("\0") { if v.starts_with("$name=") { return v[name.len() + 1..].clone() } }
+    ""
+}
+
+/// A folder in a variable, as Windows opens it. Empty if Bash would not take it for one.
+priv fn var_folder(ctx: Ctx, p: str) -> str {
+    let b = std.bytes.of_str(p)
+    if b.len() > 2 && letter(b[0]) && b[1] == ':' && (b[2] == '/' || b[2] == '\\') { return p.clone() }
+    if !p.starts_with("/") || p.starts_with("//") { return "" }
+    // What is no drive is in Git's own folder.
+    winpath(ctx, "$p/") catch { _ => "${folder(folder(ctx.sh.unix))}$p" }
+}
+
+/// Whether the caller's PWD says the folder in another way than Bash does by itself: `C:/code`, `C:\code`, or
+/// through a link. Bash keeps that, and all that it does with it is for Bash to say.
+priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs, Info } {
+    let p = var_of(vars, "PWD")
+    let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
+    let there = var_folder(ctx, p)
+    // It is from somewhere else, so Bash looks itself.
+    if there == "" || Info.same_dir(std.bytes.of_str(there), std.bytes.of_str(cwd)) == 0 { return false }
+    p != (where_now(ctx) catch { _ => return true })
+}
+
+/// `C:/code`, as a Windows program gets a folder from Bash.
+priv fn as_shown(path: str) -> str {
+    let p = path.replace("\\", "/")
+    if p.len() < 2 || p.byte(1) != ':' { return p }
+    "${std.text.ascii_upper_str(p[..1].clone())}${p[1..]}"
+}
+
+/// The caller's OLDPWD. Bash forgets one that is no folder, and so do we.
+priv fn old_folder(sh: Shell, vars: str, cwd: str) -> str needs { std.sys.Fs } {
+    let p = var_of(vars, "OLDPWD")
+    let there = var_folder(Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }, p)
+    if there != "" && (try std.sys.Fs.stat(there)).ok() is .Some(s) { if s.kind is .Dir { return p } }
+    ""
+}
+
+/// The variables of a program that Bash is not there to start: with those that Bash sets.
+priv fn as_from_bash(sh: Shell, vars: str, cwd: str, d: Direct) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let term = false
+    for v in sh.direct {
+        let name = std.text.ascii_upper_str(v.split("=")[0].clone())
+        if name == "SHLVL" || name == "_" { continue }
+        if name == "TERM" { term = true }
+        out.push(v.clone())
     }
-    false
+    if !term { out.push("TERM=xterm-256color") }
+    let here = as_shown(d.cwd)
+    out.push("PWD=$here")
+    let was = as_shown(cwd)
+    if was != here { out.push("OLDPWD=$was") } else {
+        let old = old_folder(sh, vars, cwd)
+        if old.starts_with("/") {
+            old = as_shown(var_folder(Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }, old))
+            while old.len() > 3 && old.ends_with("/") { old = old[..old.len() - 1].clone() }
+        }
+        if old != "" { out.push("OLDPWD=$old") }
+    }
+    // The last program takes Bash's place, except when its output goes elsewhere.
+    let level = std.text.parse_u64(var_of(vars, "SHLVL")) catch { _ => 0 }
+    if d.quiet || d.merge { level += 1 }
+    out.push("SHLVL=$level")
+    let exe = as_shown(d.exe)
+    out.push("_=${if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe }}")
+    out
 }
 
 priv fn asked(c: Call, bit: u64) -> bool { c.how / bit % 2 == 1 }
@@ -196,7 +254,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
         .Nothing => Door.answer(c.client, SAY_CODE, r.code, none, none, none, [], none, none, none),
         .Program => {
             let .Some(d) = r.own else { let_bash(c); return }
-            let vars = std.sys.win_build_env_block(sh.direct)
+            let vars = std.sys.win_build_env_block(as_from_bash(sh, text, cwd, d))
             Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
@@ -204,12 +262,15 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             let long = r.cmd.len() > LONG_CMD
             let whole = r.todo is .Whole && !long
             if sh.mode == "only" { Door.answer(c.client, SAY_CODE, 199, none, none, none, [], none, none, none); return }
+            let old = old_folder(sh, text, cwd)
+            let before = if old == "" { "" } else { "OLDPWD='${old.replace("'", "'\\''")}'; " }
+            if !whole { r.cmd = "$before${r.cmd}" }
             let waits = std.bytes.Bytes.new()
             // What a pipe had so far, for Bash to go on with.
             let clean = if r.todo is .Rest { "$log-rest.txt" } else { "" }
             if raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
                 clean = "$clean|$log.out|$log.err"
-                waits = warm_job(r.cmd, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
+                waits = warm_job(if whole { "$before${r.cmd}" } else { r.cmd.clone() }, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
             }
             let key = std.bytes.of_str(sh.known)
             if whole { Door.answer(c.client, SAY_BASH, 0, none, none, none, [], key, waits.view_of(), std.bytes.of_str(clean)) } else {

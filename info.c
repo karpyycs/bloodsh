@@ -49,6 +49,23 @@ uint64_t bloodsh_known(const uint8_t *key, size_t key_len, const uint8_t *text, 
     return n;
 }
 
+static int which_file(const uint8_t *path, size_t len, BY_HANDLE_FILE_INFORMATION *f) {
+    wchar_t *w = wide(path, len);
+    HANDLE h = w ? CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = GetFileInformationByHandle(h, f);
+    CloseHandle(h);
+    return ok;
+}
+
+// Whether two paths lead to the same folder, also through a link.
+int32_t bloodsh_same_dir(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len) {
+    BY_HANDLE_FILE_INFORMATION x, y;
+    return which_file(a, a_len, &x) && which_file(b, b_len, &y) && x.dwVolumeSerialNumber == y.dwVolumeSerialNumber &&
+           x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+}
+
 // Removes a folder with nothing in it. 0 if it could not.
 int32_t bloodsh_rmdir(const uint8_t *path, size_t len) {
     wchar_t *w = wide(path, len);

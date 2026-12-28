@@ -124,8 +124,19 @@ def variables():
     """Each call has its caller's variables, not those of the call that started the daemon."""
     for e in ({'FOO': 'bar'}, {'FOO': 'b\u00e4r \u65e5'}, {'FOO': ''}, {'FOO': 'a b;c"d\'e'}, {'FOO': 'other'}, {'foo': 'low'}, {'LANG': 'C'}, {'LC_ALL': 'C.UTF-8'}, {'TZ': 'UTC'}, {'HOME': d}, {'BASH_ENV': 'rc.sh'}, {'POSIXLY_CORRECT': '1'}, {'SHELLOPTS': 'errexit'}, {'PATH': r'C:\Windows\system32'}, {'BASH_FUNC_ls%%': '() { echo mine; }'}, {'MSYS2_ARG_CONV_EXCL': '*'}, {'SHELL': '/usr/bin/zsh'}):
         for c in ('echo "[$FOO] [$foo] $LANG $LC_ALL $HOME $SHELL"', 'case x in [x]) echo "[$FOO] $HOME"; false; echo $?;; esac', "python -c \"import os; print([os.environ.get(k) for k in ('FOO', 'HOME', 'TZ', 'LANG')])\"", 'env | grep -ia "^foo" | sort', 'ls | head -2', 'ls ~ | head -1', 'date +%H', 'echo ~', 'cmd /c echo hi'): same(['-c', c], env=e)
-    for p in ('/tmp/' + os.path.relpath(d, os.environ['TEMP']).replace('\\', '/'), d.replace('\\', '/'), '/c/nope', '/'):
-        for c in ('pwd; echo "$PWD"', 'case x in [x]) pwd;; esac', 'cd src; pwd'): same(['-c', c], env={'PWD': p})
+    # Bash keeps a PWD that leads to its folder, in any spelling: also `C:/...`, `C:\\...` and one through a link.
+    f, link = d.replace('\\', '/'), os.path.join(top, 'link'); subprocess.run(['cmd', '/c', 'mklink', '/J', link, d], capture_output=True)
+    # Your variables may hold secrets: only these are shown, and of all others a sum.
+    put('vars.py', b"import os, sys, zlib\nfor k in sys.argv[1:]: os.environ.pop(k, 0)\nshow = 'PWD OLDPWD SHLVL TERM _'.split()\nprint([os.environ.get(k) for k in show], zlib.crc32(repr(sorted(x for x in os.environ.items() if x[0] not in (*show, 'PATH'))).encode()), len(os.environ))\n")
+    P = 'python ' + f + '/vars.py'
+    names = [None, '/tmp/' + os.path.relpath(d, os.environ['TEMP']).replace('\\', '/'), f, d, f.lower(), d.lower(), f + '/', d + '\\', f'/{f[0].lower()}{f[2:]}/.', link, link.replace('\\', '/'), '/c/nope', 'C:\\Windows', 'src', '.', '', '/']
+    with ThreadPoolExecutor(6) as ex:
+        list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [x]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P)]))
+        # A program gets all that Bash would give it, whoever starts it.
+        # (SHLVL is one more in a Bash that waited: it stays when its last program starts. So that is left out where one may do it.)
+        N = P + ' SHLVL'
+        list(ex.map(lambda a: same(['-c', a[1]], env=a[0]), [(e, c) for e in ({}, {'OLDPWD': '/c', 'SHLVL': '3', 'TERM': 'dumb'}, {'OLDPWD': 'C:\\Windows', 'SHLVL': 'x', '_': 'z'}, {'OLDPWD': 'C:/nope', 'TERM': ''}) for c in (P, 'cd src && ' + P, 'cd src/../src && ' + N, P + ' 2>&1', P + ' 2>/dev/null', 'cd src && ' + P + ' 2>&1', P + ' | cat', 'echo a; ' + N, 'cd src; ' + N, 'case x in [x]) ' + N + ';; esac')]))
+    os.rmdir(link)
     same(['-c', 'echo $SHLVL'], env={'SHLVL': '5'}); same(['-c', 'echo $OLDPWD'], env={'OLDPWD': '/c'}); same(['-c', 'cd - '], env={'OLDPWD': '/c'})
     # `$SHELL` in a script means Bash: it must not come back here.
     for s in (SH, EXE, SH.replace('\\', '/'), 'bloodsh-sh.exe'):
@@ -154,12 +165,25 @@ def life():
     check('side by side', time.time() - t < 10, time.time() - t)
     check('still the same one', host() == pid)
     sid = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True, text=True).stdout.strip().split('"')[3]
-    def rights(h):
-        s, t = ctypes.c_void_p(), w.LPWSTR()
-        A.GetSecurityInfo(w.HANDLE(h), 6, 4, None, None, None, None, ctypes.byref(s))
-        A.ConvertSecurityDescriptorToStringSecurityDescriptorW(s, 1, 4, ctypes.byref(t), None)
-        return t.value
-    acl = with_pipe(NAME, rights); check('the pipe is for this user only', acl and acl.count('(') == 1 and acl.startswith('D:P(A;') and acl.endswith(sid + ')'), acl)
+    def rights(s):
+        """Whether the list is protected, and its entries: the kind (0 allows) and for whom. As text, Windows may write `LA` for a user."""
+        how, rev, there, acl, dflt = w.WORD(), w.DWORD(), w.BOOL(), ctypes.c_void_p(), w.BOOL()
+        if not A.GetSecurityDescriptorControl(s, ctypes.byref(how), ctypes.byref(rev)) or not A.GetSecurityDescriptorDacl(s, ctypes.byref(there), ctypes.byref(acl), ctypes.byref(dflt)) or not there or not acl: return None
+        aces = []
+        for i in range(ctypes.cast(acl, ctypes.POINTER(w.WORD))[2]):
+            a, t = ctypes.c_void_p(), w.LPWSTR()
+            if not A.GetAce(acl, i, ctypes.byref(a)) or not A.ConvertSidToStringSidW(ctypes.c_void_p(a.value + 8), ctypes.byref(t)): return None
+            aces.append((ctypes.cast(a, ctypes.POINTER(ctypes.c_ubyte))[0], t.value))
+        return bool(how.value & 0x1000), aces
+    def of_pipe(h):
+        s = ctypes.c_void_p(); A.GetSecurityInfo(w.HANDLE(h), 6, 4, None, None, None, None, ctypes.byref(s)); return rights(s)
+    def of_text(t):
+        s = ctypes.c_void_p(); return A.ConvertStringSecurityDescriptorToSecurityDescriptorW(t, 1, ctypes.byref(s), None) and rights(s)
+    want = (True, [(0, sid)])
+    acl = with_pipe(NAME, of_pipe); check('the pipe is for this user only', acl == want, (acl, sid))
+    check('that is what one looks like', of_text(f'D:P(A;;GA;;;{sid})') == want)
+    for t in (f'D:(A;;GA;;;{sid})', f'D:P(D;;GA;;;{sid})', 'D:P', 'D:P(A;;GA;;;WD)', *(f'D:P(A;;GA;;;{sid})(A;;GR;;;{x})' for x in ('WD', 'BU', 'AU', 'SY', 'BA'))): check('and others are seen: ' + t, of_text(t) != want, of_text(t))
+    admin = of_text('D:P(A;;GA;;;LA)'); check('LA is a user with a number', admin and admin[1][0][1].endswith('-500'), admin)
     # Rubbish on the pipe harms nobody.
     for b in (b'', b'x', b'\0' * 20, b'BSH1' + b'\xff' * 16, b'BSH1' + b'\0' * 16):
         def send(h, b=b): n = w.DWORD(); K.WriteFile(w.HANDLE(h), b, len(b), ctypes.byref(n), None); return True
