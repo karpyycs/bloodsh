@@ -5,7 +5,7 @@ Package {
     entry: "bloodsh.main"
     toolchain: "0.0.21"
     ffi: Ffi {
-        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan", "bloodsh_warm", "bloodsh_run_warm", "bloodsh_row", "bloodsh_add", "bloodsh_go", "bloodsh_tell", "bloodsh_here", "bloodsh_slow", "bloodsh_rmdir", "bloodsh_same_dir", "bloodsh_real", "bloodsh_known", "bloodsh_read", "bloodsh_close", "bloodsh_host", "bloodsh_next", "bloodsh_part", "bloodsh_say", "bloodsh_began", "bloodsh_answer", "bloodsh_free", "bloodsh_drain", "bloodsh_sh", "bloodsh_life"]
+        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan", "bloodsh_warm", "bloodsh_run_warm", "bloodsh_row", "bloodsh_add", "bloodsh_go", "bloodsh_tell", "bloodsh_here", "bloodsh_slow", "bloodsh_rmdir", "bloodsh_same_dir", "bloodsh_real", "bloodsh_known", "bloodsh_read", "bloodsh_close", "bloodsh_host", "bloodsh_next", "bloodsh_part", "bloodsh_say", "bloodsh_began", "bloodsh_answer", "bloodsh_free", "bloodsh_drain", "bloodsh_sh", "bloodsh_life", "bloodsh_log"]
         windows: Link { c_sources: ["info.c", "scan.c", "pool.c", "stream.c", "daemon.c", "wire.c", "sh.c"], libs: ["advapi32"] }
     }
 }

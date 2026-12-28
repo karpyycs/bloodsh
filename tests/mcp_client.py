@@ -19,7 +19,7 @@ def remove(d):
         shutil.rmtree(d,onerror=again)
         if not os.path.exists(d): return
         time.sleep(.1)  # a program that just ended may still hold it
-ENV={'BLOOD_THREADS':'16','BLOODSH_STATS':'off','BLOODSH_PLAIN':'1'}  # the first is what the installer puts in the app's config
+ENV={'BLOOD_THREADS':'16','BLOODSH_STATS':'off','BLOODSH_REFUSED_LOG':'off','BLOODSH_PLAIN':'1'}  # the first is what the installer puts in the app's config
 class Mcp:
     def __init__(s,argv,client='bench',env={}):
         s.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,**ENV,**env})

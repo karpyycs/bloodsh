@@ -44,3 +44,10 @@ enum { RUN_QUIET = 1, RUN_MERGED = 2, RUN_SILENT = 4, RUN_EACH = 8 }; // 2>/dev/
 int pipe_name(wchar_t *name, size_t room);
 // The user's id as text, and whether this program runs as administrator.
 int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high);
+
+// The same as VERSION in main.blood, for what bloodsh-sh.exe writes into refused.log. tests/shell_shim.py compares them.
+#define BLOODSH_VERSION "0.8.0"
+// Adds one entry to `refused.log` and drops the oldest over LOG_MOST. With no entry it empties the file. Returns whether it could.
+#define LOG_MOST 200
+#define LOG_HEAD "--- BLOODSH ERROR "
+int32_t bloodsh_log(const uint8_t *path, size_t path_len, const uint8_t *entry, size_t len);
