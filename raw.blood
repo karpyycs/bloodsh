@@ -24,44 +24,83 @@ pub struct Raw {
     pub cmd: str = ""
     pub cwd: str = ""
     pub own: Option<Direct> = .None
+    /// What only Bash can do in it.
+    pub why: str = ""
 }
 
 /// Far longer than anything here takes. What does take it is for Bash.
 pub const RAW_MS: u64 = 600_000
 
-pub fn run_raw(sh: Shell, job: Job) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+/// With `zero` it is a script of that name, and `args` are its words.
+pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move input: Input) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let whole = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: job.cwd.clone() }
-    if sh.mode == "off" || changed_start(sh) { return whole }
-    let own = direct(sh, job)
+    let start = start_name(sh)
+    if start != "" { whole.why = "$start in the environment" }
+    if sh.mode == "off" || whole.why != "" { return whole }
+    // In a script no program takes the place of Bash, so it gets other variables.
+    let own: Option<Direct> = if zero is .None { direct(sh, job) } else { .None }
     if own is .Some(d) {
         // A `git` that only looks is for `quick`, which says so when it is not sure.
         let all: Vec<str> = ["git"]
         for a in d.args { all.push(a.clone()) }
         if !(d.exe.ends_with("\\git.exe") && git_reads(all)) { return Raw { out: std.bytes.Bytes.new(), todo: .Program, own: own.clone() } }
     }
-    let done: Option<Out> = try { .Some(quick(sh, job)?) } catch { Skip { .. } => .None }
+    let done: Option<Out> = try { .Some(quick_with(sh, job, zero, args, move input)?) } catch { Skip { why, .. } => { whole.why = why; .None } }
     if move done is .Some(o) {
-        if o.late && !o.wrote { return whole }
+        if o.late && !o.wrote { whole.why = "a command that took longer than ten minutes"; return whole }
         let left = o.rest != ""
-        return Raw { out: o.data.clone(), err: o.apart.clone(), code: if o.late { 124 } else { o.code }, todo: if left { .Rest } else { .Nothing }, cmd: o.rest.clone(), cwd: o.cwd.clone() }
+        return Raw { out: o.data.clone(), err: o.apart.clone(), code: if o.late { 124 } else { o.code }, todo: if left { .Rest } else { .Nothing }, cmd: o.rest.clone(), cwd: o.cwd.clone(), why: o.why.clone() }
     }
     if own is .Some(d) { return Raw { out: std.bytes.Bytes.new(), todo: .Program, own: own.clone() } }
     whole
 }
 
 /// These change how Bash starts, or are functions that may stand for any command.
-pub fn changed_start(sh: Shell) -> bool {
-    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT=", "BASH_FUNC_"] { if std.text.ascii_upper_str(e).starts_with(w) { return true } } }
-    false
+pub fn changed_start(sh: Shell) -> bool { start_name(sh) != "" }
+
+priv fn start_name(sh: Shell) -> str {
+    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT=", "BASH_FUNC_"] { if std.text.ascii_upper_str(e).starts_with(w) { return e.split("=")[0].clone() } } }
+    ""
 }
 
 /// Whether a waiting Bash does with `cmd` all that one started for it would. Its output is in files, it has
-/// no input, and what it started may not outlive it.
+/// no input, and what it started may not outlive it. The files it reads by `source` count as much as `cmd`.
 pub fn raw_may_wait(sh: Shell, cmd: str, cwd: str) -> bool needs { std.sys.Fs } {
-    if sh.typed || changed_start(sh) || !may_wait(sh, cmd, cwd) || leaves_some(cmd) { return false }
-    for w in ["/dev/std", "/dev/fd", "/dev/tty", "/proc/", "OLDPWD", "cd -", "SHLVL", "PPID"] { if cmd.contains(w) { return false } }
+    if changed_start(sh) || !may_wait(sh, cmd, cwd) || leaves_some(cmd) || cmd.contains("/proc/") { return false }
+    let texts = sourced_by(sh, cmd, cwd) ?? return false
+    for t in texts { if leaves_some(t) { return false } }
+    let all = texts.clone()
+    all.push(cmd.clone())
+    for t in all { for w in ["/dev/std", "/dev/fd", "/dev/tty", "/proc/self", "/proc/$$$$", "/proc/*", "OLDPWD", "cd -", "SHLVL", "PPID"] { if t.contains(w) { return false } } }
+    if !sh.typed { return true }
+    // It has input, but one that waits would not: so nothing may ask for it.
+    for t in all { if !never_reads(parse(t) catch { _ => return false }) { return false } }
     true
 }
+
+/// Whether no command in there reads what the caller has for it.
+priv fn never_reads(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes { for k in 0..p.steps.len() {
+        let s = p.steps[k]
+        // `$(...)` reads it as well.
+        for w in s.words { if has_run(w.bits) { return false } }
+        for w in s.sets { if has_run(w.word.bits) { return false } }
+        if k > 0 || s.input.len() > 0 { continue }
+        let ok = match s.act {
+            .Plain => s.words.len() == 0 || (!s.call && has(["source", ".", "shopt", "alias", "unalias", "unset", "set", "hash", "typeset", "pwd", "true", "false", ":", "echo", "printf", "cd", "[", "test", "exit", "ls", "date", "which", "basename", "dirname", "mkdir", "touch", "sleep"], fixed(s.words[0]) ?? "")),
+            .Test { .. } | .Def { .. } => true,
+            .Group { body, .. } => never_reads(body),
+            .For { words, body, .. } => { let none = true; for w in words { if has_run(w.bits) { none = false } }; none && never_reads(body) },
+            .While { cond, body, .. } => never_reads(cond) && never_reads(body),
+            .If { tests, bodies } => { let none = true; for t in tests { if !never_reads(t.list) { none = false } }; for t in bodies { if !never_reads(t.list) { none = false } }; none },
+            .Case { word, arms } => { let none = !has_run(word.bits); for a in arms { if !never_reads(a.body) { none = false } }; none },
+        }
+        if !ok { return false }
+    } } }
+    true
+}
+
+priv fn has_run(bits: Vec<Bit>) -> bool { for b in bits { if b is .Run { .. } { return true } }; false }
 
 /// Whether something may still run when `cmd` has ended.
 pub fn leaves_some(cmd: str) -> bool {

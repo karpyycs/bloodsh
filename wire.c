@@ -27,5 +27,5 @@ int pipe_name(wchar_t *name, size_t room) {
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_PIPE", given, 200);
     if (n >= 200 || !wcscmp(given, L"off")) return 0;
     if (n) return swprintf(name, room, L"%ls%ls", wcsncmp(given, L"\\\\.\\pipe\\", 9) ? L"\\\\.\\pipe\\" : L"", given) > 0;
-    return user_sid(GetCurrentProcess(), sid, 200, &high) && swprintf(name, room, L"\\\\.\\pipe\\bloodsh-v1-%ls%ls", sid, high ? L"-admin" : L"") > 0;
+    return user_sid(GetCurrentProcess(), sid, 200, &high) && swprintf(name, room, L"\\\\.\\pipe\\bloodsh-v2-%ls%ls", sid, high ? L"-admin" : L"") > 0;
 }

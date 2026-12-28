@@ -289,6 +289,8 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         if kind is .Start { how += 64 }
         // Quick mode has no word about binary files, but `-l` names them.
         if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) { how += 128 }
+        let strict = exact(ctx) && !g.no_binary && !g.hush
+        if strict { how += 256 }
         if g.most > 0 && g.most < 1_000_000 { how += g.most * 4_294_967_296 } else if g.most > 0 { return .None }
         let o = Out { data: std.bytes.Bytes.new(), code: 1 }
         let room = std.buf.filled<u8>(LINES_MOST, 0)
@@ -296,11 +298,10 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         for (dir, shown) in tops {
             let n = Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), how, mut std.buf.slice_mut<u8>(mut room, 0, LINES_MOST))
             // Several folders: a binary file in one only matters if no other has a line.
-            if n == -1 && tops.len() == 1 { return .None }
+            if n == -1 && (strict || tops.len() == 1) { return .None }
             if n < 0 { told = false; break }
             o.data.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
         }
-        if told && exact(ctx) && !g.no_binary && !g.hush && o.data.len() > 0 && binary_too(ctx, tops, filters, texts, fold) { return .None }
         if told {
             if o.data.len() > 0 { o.code = 0 }
             if g.hush { o.data = std.bytes.Bytes.new() }

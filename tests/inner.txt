@@ -1,0 +1,83 @@
+eval 'echo a; echo b' && echo c
+%%
+eval "echo a > f1; cat f1"; eval 'for i in 1 2; do echo $i >> f1; done'; cat f1; rm nope; eval "rm nope; echo x$i >> f1"; cat f1
+%%
+eval; echo $?; false; eval ''; echo $?; false; eval 'echo $?'; eval 'exit 5'; echo no
+%%
+f() { eval "local x=5; echo \$x; return 3"; echo no; }; f; echo "$? [$x]"
+%%
+for i in 1 2 3; do eval "[ $i = 2 ] && break"; echo $i; done
+%%
+for i in 1 2 3; do eval "echo \$i >> l; [ $i = 2 ] && rm nope; echo after"; done; cat l
+%%
+eval "eval \"echo deep; eval 'echo deeper'\""; eval -- "echo a"; builtin eval echo a "b  c"
+%%
+x=5; eval "y=\$x"; echo $y; eval "g() { echo g\$1; }"; g 1; eval 'g 2; mkdir gd'; g 3 > gd/x; cat gd/x
+%%
+eval "cat" < a.txt; echo a | eval "cat"; eval 'echo q; cat b.txt' | head -1; x=$(eval 'echo sub'); echo $x
+%%
+eval 'cat <<E
+one $((1+1))
+E'; eval 'cat <<E > h
+in h
+E'; cat h
+%%
+printf 'A=1\nexport B="x y"\n# c\n\nC=$A$B\n' > e.env; . ./e.env; echo "$C $?"; python -c "import os; print(os.environ.get('A'), os.environ.get('B'))"
+%%
+printf 'A=1\r\n' > c.env; . ./c.env; echo "$A" | od -c
+%%
+printf 'echo in $# $1\nreturn 3\necho no\n' > r.sh; source ./r.sh; echo $?; source ./r.sh 7 8; echo $? $#; source r.sh
+%%
+source nofile 2>/dev/null || echo none; source nofile; echo $?; source ./src; echo $?
+%%
+printf 'h() { echo "h$1" >> hh; }\nh 1\nrm nope\nh 2\nreturn 4\n' > w.sh; . ./w.sh; echo $?; h 3; cat hh
+%%
+set -e; eval "false"; echo no
+%%
+pwd -W; pwd -P; pwd -L; pwd -PW; pwd -WP; cd src; pwd -W; pwd -P; echo $PWD; echo ${PWD-}; pwd -P >| ../p; cat ../p
+%%
+pwd -x; echo $?; pwd extra
+%%
+echo a > f1; echo b >| f1; cat f1; echo c 2>| f2 >> f1; cat f1
+%%
+hash python && echo y; hash nosuch 2>/dev/null || echo n; f(){ :; }; hash f; typeset -f nof >/dev/null || echo nof; typeset -f f >/dev/null && echo f
+%%
+unalias x 2>/dev/null || echo n; unalias -a; unset -f nof; echo $?; f() { echo f; }; unset -f -- f; f; echo $?
+%%
+shopt -s expand_aliases; alias ll="echo hi"; ll; eval ll
+%%
+shopt -s expand_aliases; alias -- zz='ls -l'; echo ok; eval 'echo zzz; touch t1'; ls
+%%
+shopt -u extglob failglob; echo $?; alias; echo $?
+%%
+echo "${1-none} ${10} ${A_B-x} ${A_B+set} ${NOPE+set}|${NOPE-d e}|$ZED $abc"
+%%
+export PATH="$PATH:/c/x y/z"; python -c "import os; print(os.environ['PATH'][-9:])"; git --version | wc -l; which python | wc -l; echo hi | awk '{print $1}'
+%%
+export PATH=/c/Windows; python -c 1; echo $?
+%%
+export TEMP='C:\Windows\Temp' TMP='C:\Users'; echo $TEMP; python -c "import os; print(os.environ['TEMP'], os.environ['TMP'])"; git --version | wc -l; find . -name '*.txt'
+%%
+case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| q || pwd -P >| q; cat q
+%%
+set -- a b; echo "$# $1"; eval 'shift; echo $1'; echo "$@"
+%%
+command -v python | wc -l; f() { echo; }; command -v ls; which ls
+%%
+eval 'if true; then echo a > z1; fi; nosuch; echo b'; echo "$?"; ls
+%%
+eval 'python code.py 3'; echo $?; eval "python say.py 'a b' | grep args"; eval 'python code.py 2 || echo f'
+%%
+cd -P -- src && pwd; cd -- .. && pwd; cd -L src; pwd; cd -P ..; pwd; cd --; echo $?
+%%
+unset abc A_B; echo "[$abc]"; python -c "import os; print(os.environ.get('abc'), os.environ.get('ZED'))"; env | grep -c "^abc="
+%%
+unset ZED; ZED=2; python -c "import os; print(os.environ.get('ZED'))"
+%%
+unset ZED; export ZED=3; python -c "import os; print(os.environ.get('ZED'))"
+%%
+X=1; unset X; python -c "import os; print(os.environ.get('X'))"; echo "${X-none}"
+%%
+${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \builtin [ "$PWD" = "${ZED-}" ] || \builtin [ ! -d "${ZED-}" ] || \builtin cd -P -- "$ZED" >/dev/null || \builtin exit 126; \builtin unset -v ZED; }; echo "[$ZED]"; python -c "import os; print(os.environ.get('ZED'))"
+%%
+${BASH_VERSINFO+false}x; echo $?

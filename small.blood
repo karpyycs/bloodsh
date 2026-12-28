@@ -165,5 +165,131 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
         base = "$base$part/"
         shown = "$shown/$part"
     }
-    if in_tmp { "/tmp${p[tmp.len()..]}" } else { shown }
+    if in_tmp && !ctx.sh.far { "/tmp${p[tmp.len()..]}" } else { shown }
 }
+
+/// Whether a path has a `.` or `..` in it.
+pub fn dotted(p: str) -> bool { p.contains("/./") || p.contains("/../") || p.ends_with("/.") || p.ends_with("/..") }
+
+/// A Windows path as Git Bash has it in a variable, or a list of them. None when that is not certain.
+pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
+    let git = std.text.ascii_lower_str(folder(folder(ctx.sh.unix))).replace("\\", "/")
+    let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
+    if tmp.contains("~") { return .None }
+    let out: Vec<str> = []
+    let parts: Vec<str> = if many { path.split(";") } else { let one: Vec<str> = [path.clone()]; one }
+    for p in parts {
+        let q = p.replace("\\", "/")
+        if q == "" && many { continue }
+        let b = std.bytes.of_str(q)
+        if b.len() < 3 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || !std.bytes.is_ascii(b) || q[2..].contains(":") || q.contains("//") || dotted(q) || q.contains("~") || q.contains("\"") { return .None }
+        while q.len() > 2 && q.ends_with("/") { q = q[..q.len() - 1].clone() }
+        let low = std.text.ascii_lower_str(q)
+        out.push(if low == git { "/" } else if low.starts_with("$git/usr/bin") && (low.len() == git.len() + 8 || low.byte(git.len() + 8) == '/') { "/usr/bin${q[git.len() + 8..]}" } else if low.starts_with("$git/") {
+            // It must be spelled as the folder is.
+            if q[git.len()..] != low[git.len()..] { return .None }
+            q[git.len()..].clone()
+        } else if low == tmp || low.starts_with("$tmp/") { "/tmp${q[tmp.len()..]}" } else { "/${std.text.ascii_lower_str(q[..1].clone())}${q[2..]}" })
+    }
+    .Some(std.text.join(out, ":"))
+}
+
+/// An exported variable as `printenv` says it.
+pub fn var_shown(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs } fails { Skip } {
+    if name.starts_with("-") || name.contains("=") { fail Skip { why: "options of printenv" } }
+    if has(st.shared, name) { if value(st, name) is .Some(v) { return .Some(v) } }
+    if has(st.gone, name) { return .None }
+    match name {
+        "PWD" => return .Some(where_now(ctx)?),
+        "OLDPWD" | "SHLVL" | "_" | "TERM" | "BASH_ENV" | "SHELLOPTS" | "WINDIR" => fail Skip { why: "printenv $name" },
+        _ => {},
+    }
+    for e in ctx.sh.env {
+        if !e.starts_with("$name=") { continue }
+        let v = e[name.len() + 1..].clone()
+        return .Some(as_shown_var(ctx, name, v)?)
+    }
+    if name == "HOME" { return .Some(home(ctx)?) }
+    for e in ctx.sh.env { if std.text.ascii_upper_str(e.split("=")[0].clone()) == std.text.ascii_upper_str(name) { fail Skip { why: "printenv $name" } } }
+    .None
+}
+
+priv fn as_shown_var(ctx: Ctx, name: str, v: str) -> str fails { Skip } {
+    match name {
+        "PATH" | "LD_LIBRARY_PATH" => return unix_path(ctx, v, true) ?? fail Skip { why: "an odd folder in $name" },
+        "HOME" | "TEMP" | "TMP" | "TMPDIR" => { if v == "" || v.starts_with("/") { return v.clone() }; return unix_path(ctx, v, false) ?? fail Skip { why: "an odd folder in $name" } },
+        "SHELL" => { if v.starts_with("/") { return v.clone() }; return unix_path(ctx, v, false) ?? fail Skip { why: "an odd path in SHELL" } },
+        _ => v.clone(),
+    }
+}
+
+/// Where Bash keeps a variable: `env` prints them in that order.
+priv fn place_of(name: str) -> u64 {
+    let h: u64 = 2_166_136_261
+    for c in std.bytes.of_str(name) { h = (h * 16_777_619) % 4_294_967_296; h = h ^ c.to_u64() }
+    h % 1024
+}
+
+/// What `env` and `printenv` print. `at` is where the command stands, and `ran` that others came before it.
+pub fn own_vars_shown(ctx: Ctx, args: Vec<str>, st: State, at: u64, ran: bool) -> str needs { std.sys.Fs } fails { Skip } {
+    if args.len() > 1 {
+        if args[0] == "env" { fail Skip { why: "env with words" } }
+        let s = ""
+        for a in args[1..] { if var_shown(ctx, st, a)? is .Some(v) { s.push("$v\n") } }
+        return s
+    }
+    let ends = false
+    if st.ends_at is .Some(e) { ends = e == at }
+    if (ctx.sh.client == 0 || ctx.sh.named != "" || ctx.sh.login || st.inner > 0 || st.deep > 0 || !stands(st, at)) && !ctx.sh.strict { fail Skip { why: "env in this place" } }
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    let level: Option<str> = .None
+    let mine = false
+    let home_there = false
+    for e in ctx.sh.env {
+        let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')
+        let name = e[..n].clone()
+        let v = e[n + 1..].clone()
+        let up = std.text.ascii_upper_str(name)
+        if name == "" || up == "PWD" || up == "OLDPWD" || has(st.gone, name) { continue }
+        if name == "_" { mine = true; continue }
+        if up == "SHLVL" { level = .Some(v); continue }
+        if name.contains("%") || up == "BASH_ENV" || up == "SHELLOPTS" { fail Skip { why: "env in this place" } }
+        if name == "HOME" { home_there = true }
+        names.push(name.clone())
+        values.push(if has(st.shared, name) { value(st, name) ?? as_shown_var(ctx, name, v)? } else { as_shown_var(ctx, name, v)? })
+    }
+    if !home_there { names.push("HOME"); values.push(home(ctx)?) }
+    if !has(names, "TERM") { names.push("TERM"); values.push("xterm-256color") }
+    names.push("PWD")
+    values.push(where_now(ctx)?)
+    if st.old != "" { let there = ctx.clone(); there.cwd = st.old.clone(); there.sh.far = st.far_old; names.push("OLDPWD"); values.push(where_now(there)?) } else if ctx.sh.old != "" { names.push("OLDPWD"); values.push(ctx.sh.old.clone()) }
+    let had = std.text.parse_u64(level ?? "0") catch { _ => 0 }
+    names.push("SHLVL")
+    values.push("${if ends { had } else { had + 1 }}")
+    for n in st.shared { if !has(names, n) { if value(st, n) is .Some(v) { names.push(n.clone()); values.push(v) } } }
+    let last = ran || !mine
+    let own = "_=/usr/bin/${args[0]}\n"
+    if !last { names.push("_"); values.push("") }
+    let s = ""
+    // Names that Bash can't use come first, the newest in front.
+    let odd: Vec<str> = []
+    let places: Vec<(u64, u64)> = []
+    for i in 0..names.len() {
+        if name_at(std.bytes.of_str(names[i]), 0) != names[i] { odd.push("${names[i]}=${values[i]}\n") } else { places.push((place_of(names[i]), i)) }
+    }
+    for i in 0..odd.len() { s.push(odd[odd.len() - 1 - i]) }
+    places.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    for i in 0..places.len() {
+        let name = names[places[i].1]
+        if i > 0 && places[i - 1].0 == places[i].0 { for x in [name.clone(), names[places[i - 1].1].clone()] { if has(["MSYSTEM", "PLINK_PROTOCOL", "EXEPATH", "HOME", "TERM", "PWD", "SHLVL", "OLDPWD", "_", "PATH"], x) && !ctx.sh.strict { fail Skip { why: "env with these variables" } } } }
+        s.push(if name == "_" { own.clone() } else { "$name=${values[places[i].1]}\n" })
+    }
+    if last { s.push(own) }
+    let windows = false
+    for n in names { if std.text.ascii_upper_str(n) == "WINDIR" { windows = true } }
+    if !windows { fail Skip { why: "env without windir" } }
+    s
+}
+
+priv fn stands(st: State, at: u64) -> bool { for x in st.stands { if x == at { return true } }; false }

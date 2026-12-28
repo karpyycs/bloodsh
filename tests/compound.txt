@@ -1,0 +1,153 @@
+for i in 1 2 3; do echo $i > f$i.txt; done; ls
+%%
+for i in 1 2 3; do echo $i >> f.txt; [ $i = 2 ] && break; done; cat f.txt
+%%
+for i in 1 2 3; do rm nope$i; echo $i >> f; done; echo $?
+%%
+for i in 1 2 3; do mkdir d$i; mkdir d$i; echo "$i $?"; done
+%%
+if mkdir x; then echo yes > x/y; else echo no; fi; cat x/y
+%%
+if mkdir src; then echo yes; else echo no > n; fi; cat n
+%%
+while read l; do echo "<$l>" >> out; done < a.txt; cat out
+%%
+while read l; do echo "<$l>" >> out; rm nope; done < a.txt; cat out
+%%
+cat a.txt | while read l; do echo "<$l>" > "$l.t"; rm nope; x=$l; done; ls; echo "[$x]"
+%%
+for i in 1 2; do python say.py $i; done
+%%
+for i in 1 2; do python code.py $i || echo "bad $?"; done; echo end
+%%
+{ echo a; python say.py 1; echo b; } > o 2>&1; cat o
+%%
+{ echo a; python say.py 1; echo b; } > o; cat o
+%%
+{ echo a > f1; rm nope; echo b; } 2> e; cat e
+%%
+(cd src; echo hi > h; x=5; rm nope; echo "$x" >> h); pwd; ls src; cat src/h
+%%
+f() { local v=1; echo $1 > $1.t; rm nope; echo "$v $1"; return 3; }; f q; echo $?; f z
+%%
+case abc in [a-c]*) echo x > c1; rm nope; echo $?;; *) echo n;; esac; ls
+%%
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); echo $i > w$i; [ $i = 2 ] && { rm nope; continue; }; echo "r$i"; done; echo "$? $i"
+%%
+i=0; until [ $i -ge 3 ]; do i=$((i+1)); mkdir u$i u1; echo "r$i $?"; done; echo "$? $i"
+%%
+python say.py 1 | grep args
+%%
+python loop.py | head -2
+%%
+python loop.py | grep -n 77 | head -3
+%%
+python say.py 5 2>&1 | sed 's/a/b/' > o; cat o
+%%
+python say.py 5 | python in.py
+%%
+python loop.py | python -c "import sys; print(sys.stdin.readline())"
+%%
+python say.py 1 | tee t.txt | head -1; cat t.txt
+%%
+for f in a.txt b.txt; do sed -i 's/o/0/g' $f; done; cat a.txt b.txt
+%%
+for f in *.txt; do cp $f $f.bak; done; ls
+%%
+set -e; for i in 1 2; do mkdir q; echo $i; done; echo never
+%%
+if [ -f a.txt ]; then python code.py 4; fi; echo $?
+%%
+echo start > s; for i in 1 2; do python code.py 0 > /dev/null && echo ok$i; done
+%%
+! { mkdir a; false; }; echo $?
+%%
+mkdir a && { mkdir a || echo again; } && echo fine
+%%
+while :; do mkdir z || break; done; echo "$?"; ls
+%%
+for i in 1 2 3; do echo "$i" > k; for j in a b; do rm nope && echo; echo "$i$j" >> k; [ $j = a ] && continue 1; done; done; cat k
+%%
+cat > n.txt <<E
+hi
+E
+for i in 1 2; do cat >> n.txt <<E
+line $i
+E
+rm nope; done; cat n.txt
+%%
+env
+%%
+true; env
+%%
+cd src; export QQ=1 ZZ=2 AA; env
+%%
+env | grep -c .
+%%
+env | sort
+%%
+printenv HOME TEMP; printenv nope; echo $?; printenv ZED nope; echo $?
+%%
+export FOO=5; printenv FOO; unset FOO; printenv FOO || echo gone
+%%
+export FOO=5 BAR; FOO=6; python -c "import os; print(os.environ['FOO'], os.environ.get('BAR'))"
+%%
+env -i /usr/bin/env
+%%
+env FOO=1 python -c "print(1)"
+%%
+python say.py >&2
+%%
+echo $0; echo "${0}"
+%%
+case "a]" in a[]]) echo 1;; esac; case "a-" in a[a-]) echo 2;; esac; case b in [!a-c]) echo 3;; [^x]) echo 4;; esac
+%%
+case 'a\b' in *[\\]*) echo 1;; *) echo 0;; esac; case ']' in [\]]) echo 2;; esac; case x in "[x]") echo 3;; [x"]") echo 4;; esac
+%%
+[[ abc == [a-c]b[!d] ]] && echo y; [[ aBc == [a-c][a-c]c ]]; echo $?; [[ 5 != [0-9] ]]; echo $?; [[ "[x]" == \[x\] ]] && echo z
+%%
+for f in a.txt b.md c.TXT; do case $f in *.[tT][xX][tT]) echo "$f t";; *.[!t]*) echo "$f o";; esac; done
+%%
+x='[a-c]'; case b in $x) echo var;; esac; case b in "$x") echo q;; *) echo n;; esac; case '[' in [) echo b;; esac
+%%
+case b in [a-) echo 1;; *) echo 2;; esac; case B in [a-z]) echo low;; [A-Z]) echo up;; esac; case é in [a-z]) echo a;; ?) echo q;; esac
+%%
+python loop.py | cat | head -2; echo "${PIPESTATUS[0]}"
+%%
+python loop.py | awk 'NR==3{print; exit}'
+%%
+python loop.py | sed -n '2p;3q'
+%%
+python loop.py | tee big | head -1; head -1 big; rm big
+%%
+python say.py a b | grep -o 'a' ; python say.py | grep -v args; python say.py ab | grep -c -i ARGS; python say.py w | grep -E 'a|w' | grep -F w | grep -w args
+%%
+for f in $(ls *.txt); do python code.py 3 > "$f.o" 2>&1 || echo "$f failed $?" >> log; done; cat log a.txt.o
+%%
+if python code.py 1 > /dev/null; then echo y; elif [ -f a.txt ]; then echo n > z; cat z; fi
+%%
+f() { for i in "$@"; do [ "$i" = stop ] && return 7; echo "$i" >> r; done; }; f a b stop c; echo $?; cat r; f x; cat r
+%%
+for i in 1 2; do nosuch$i; echo $? >> q; done; cat q
+%%
+echo a > o; while read x; do python in.py; echo "$x" >> o; done < a.txt; cat o
+%%
+for i in 1 2 3; do echo "line $i"; done > out.txt; for i in 1 2; do rm nope; echo $i; done > o2 2>&1; cat out.txt o2
+%%
+for i in 1 2 3; do echo "x$i"; rm nope; done 2>/dev/null | tail -2
+%%
+mkdir -p a/b && (cd a && touch b/t && rm nope; ls b) && ls a
+%%
+set -u; for i in 1 2; do echo $i > t$i; done; rm nope; echo "$nosuch"; echo no
+%%
+{ mkdir n1 && rm nope; } || { echo "failed $?"; touch rescue; }; ls
+%%
+x=a; for i in 1 2; do x="$x$i"; touch "$x"; rm nope 2>/dev/null; done; echo "$x"; ls
+%%
+for i in 'a b' "it's" '$x'; do echo "$i" >> names; rm nope; done; cat names
+%%
+mkdir .hid && cd .hid && mkdir a && cd .. && rm nope; pwd | wc -l; cd - | wc -l
+%%
+x=/tmp/bloodsh-gl-1; mkdir -p $x; for i in b a; do echo $i > $x/$i.txt; done; cat /tmp/bloodsh-gl-1/*.txt; ls /tmp/bloodsh-gl-1/*.txt; rm -f /tmp/bloodsh-gl-1/*.txt; ls $x; rm -r $x
+%%
+mkdir -p /tmp/bloodsh-gl-2/q; echo z > /tmp/bloodsh-gl-2/q/z.txt; echo /tmp/bloodsh-gl-[2]/*/z.* /tmp/bloodsh-gl-2/n*; wc -l < /tmp/bloodsh-gl-2/q/z.txt; rm -r /tmp/bloodsh-gl-2

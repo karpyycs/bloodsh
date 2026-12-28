@@ -36,11 +36,21 @@ pub struct Shell {
     pub raw: bool = false
     pub split: bool = false
     pub typed: bool = false
+    /// The folder is in your temporary files and was named in full, so it is not `/tmp`.
+    pub far: bool = false
+    /// `--strict-nobash`: Bash is never started. What only Bash can do ends with a line that says so.
+    pub nobash: bool = false
     /// Bash as a login shell. `direct` then has what your profile sets.
     pub login: bool = false
     /// The caller's PWD if that is another name for the folder than Bash gives it. Only Bash knows what it makes
     /// of that, so nothing here says the folder's name.
     pub named: str = ""
+    /// Who asked, for `raw.blood`: it can start programs with its own input and output. 0 is nobody.
+    pub client: u64 = 0
+    /// The caller's OLDPWD, if that is a folder.
+    pub old: str = ""
+    /// Never Bash: `--strict-nobash`.
+    pub strict: bool = false
 }
 
 /// One command to run.
@@ -133,7 +143,7 @@ pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, 
         if upper == "BLOOD_THREADS" && value == "16" { continue }
         if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" {
             // A script that starts `$$SHELL` means Bash, not us.
-            env.push(if raw && upper == "SHELL" && is_ours(value) { "$key=/usr/bin/bash" } else { "$key=$value" })
+            env.push(if raw && upper == "SHELL" && (is_ours(value) || is_shim(value)) { "$key=/usr/bin/bash" } else { "$key=$value" })
         }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
@@ -176,6 +186,16 @@ pub fn is_ours(path: str) -> bool {
     let p = std.text.ascii_lower_str(path).replace("\\", "/")
     if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
     p == "bloodsh" || p == "bloodsh-sh" || p.ends_with("/bloodsh") || p.ends_with("/bloodsh-sh")
+}
+
+/// `sh\bash.exe` below a folder with bloodsh.exe in it: that is `bloodsh-sh.exe` too.
+priv fn is_shim(path: str) -> bool needs { std.sys.Fs } {
+    let p = std.text.ascii_lower_str(path).replace("\\", "/")
+    if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
+    if !p.ends_with("/bash") { return false }
+    if p.contains("/.bloodsh/") { return true }
+    if p.len() > 3 && p.byte(0) == '/' && p.byte(2) == '/' { p = "${p[1..2]}:${p[2..]}" }
+    std.sys.Fs.exists("${folder(folder(p))}/bloodsh.exe") catch { _ => false }
 }
 
 /// The folder a Windows path is in.
@@ -244,11 +264,30 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
         for a in d.args { all.push(a.clone()) }
         if d.exe.ends_with("\\git.exe") && git_reads(all) { own = .None }
     }
-    let fast: Option<Out> = if sh.mode == "off" || own is .Some(_) { .None } else { try { .Some(quick(sh, job)?) } catch { Skip { .. } => .None } }
+    let because = ""
+    let fast: Option<Out> = if sh.mode == "off" || own is .Some(_) { .None } else { try { .Some(quick(sh, job)?) } catch { Skip { why, .. } => { because = why; .None } } }
     if own is .None { own = direct(sh, job) }
     let half = false
     if fast is .Some(o) { half = o.rest != "" }
     if sh.mode == "only" && (half || !(fast is .Some(_))) { return Done { text: "needs bash", code: 199, ms: 0, timed_out: false } }
+    if sh.nobash && own is .None {
+        // What came before it has run, and shows.
+        let text = ""
+        let code: u64 = 199
+        let whole = true
+        let raw: u64 = 0
+        if fast is .Some(o) {
+            because = o.why.clone()
+            raw = o.data.len()
+            text = show_bytes(sh, job, o.data, budget, mut whole) ?? "bloodsh could not save the output\n"
+            if !half { return Done { raw, quick: true, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
+        }
+        let why = strict_why(job.cmd, because)
+        code = code_for(why)
+        if text != "" && !text.ends_with("\n") { text.push("\n") }
+        text.push(no_bash(why))
+        return Done { raw, cut: !whole, text: tidy(text), code, ms: (std.sys.Clock.now() - begun) / MS, timed_out: false }
+    }
     // Part of the line may have run already: Bash shows what that printed and goes on from there.
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
     let todo = job.clone()
@@ -314,7 +353,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     if long { std.sys.Fs.remove(script) catch { _ => {} } }
     if half {
         std.sys.Fs.remove("$log.ahead") catch { _ => {} }
-        std.sys.Fs.remove("${sh.tmp}\\${sh.pid}-${job.id}-rest.txt") catch { _ => {} }
+        for k in 0..RESTS { std.sys.Fs.remove("${sh.tmp}\\${sh.pid}-${job.id}-rest${if k == 0 { "" } else { "$k" }}.txt") catch { _ => {} } }
     }
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
@@ -355,6 +394,22 @@ priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64, mut 
         if whole { std.sys.Fs.remove(log)? }
         .Some(text)
     } catch { _ => .None }
+}
+
+/// What someone reads who wants no Bash and asked for something only Bash can do.
+pub fn no_bash(why: str) -> str { "bloodsh (--strict-nobash): $why (set BLOODSH_NOBASH=0 to allow Git Bash)" }
+
+/// As Bash ends: 2 for what is no command at all.
+pub fn code_for(why: str) -> u64 { if why.starts_with("syntax error") { 2 } else { 199 } }
+
+/// `why`, or a guess at it from the look of the command.
+pub fn strict_why(cmd: str, why: str) -> str {
+    if why != "" { return why.clone() }
+    for k in [("<(", "process substitution <(...)"), (">(", "process substitution >(...)"), ("=(", "bash arrays"), ("[@]", "bash arrays"), ("((", "a (( )) command"), ("<<<", "a <<< here-string in this place"), ("coproc ", "coproc"), ("select ", "select"), ("2>", "a redirect of stderr in this place"), ("<<", "a here-document in this place"), ("[[", "a [[ ]] test of this kind")] { if cmd.contains(k.0) { return k.1.clone() } }
+    let one = cmd.trim().split("\n")[0].clone()
+    let short = ""
+    for c in one.chars() { if short.len() < 80 { short.push_char(c) } }
+    "`$short`, as it is written here"
 }
 
 pub fn exit_code(e: std.sys.Exit) -> u64 {

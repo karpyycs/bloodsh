@@ -3,6 +3,7 @@ import ctypes, json, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 from mcp_client import Mcp, stats_rows, temp_dir
+from watch_bash import Watch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 SH, EXE = os.path.join(ROOT, 'bloodsh-sh.exe'), os.path.join(ROOT, 'bloodsh.exe')
@@ -14,13 +15,17 @@ BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 
 def check(name, ok, seen=''):
     checks[0] += 1
     if not ok: bad.append(name); print('FAIL', name, repr(seen)[:900], flush=True)
-def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60):
+def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     """`args` is the command line after the program: a list, or text as it is."""
     line = f'"{exe}" {args}' if isinstance(args, str) else [exe, *args]
-    p = subprocess.run(line, env={**BASE, **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
+    p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
     a, b = run(BASH, args, **k), run(exe, args, **k)
+    # Git Bash itself has two answers here: `python` may or may not be done before the pipe is closed. Ours must be one of them.
+    for _ in range(40 if 'python say.py | nosuch' in str(args) else 0):
+        if a == b: break
+        a = run(BASH, args, **k)
     if 'time true' in str(args):
         a, b = ((r[0], r[1], re.sub(rb'(?m)^(real|user|sys)\t\d+m[\d.]+s$', rb'\1\tTIME', r[2]) if r[2] is not None else None) for r in (a, b))
     check(f'{args!r} {({x: y for x, y in k.items() if x != "data"})}'[:300], a == b, (a, b))
@@ -69,7 +74,7 @@ def answers():
     C = [f'exit {n}' for n in (0, 1, 2, 7, 127, 255, 256)] + [f'python -c "import sys; sys.exit({n})"' for n in (0, 1, 7, 127, 255)] + [f'(exit {n})' for n in (3, 200)]
     C += ['echo out; echo err >&2', 'echo err >&2; exit 3', 'ls nope', 'ls a.txt nope', 'cat nope a.txt', 'cat nope; echo $?', 'nosuch', 'nosuch; echo $?', 'nosuch 2>/dev/null', 'nosuch 2>&1', 'echo a >&2 | cat', '{ echo a; echo b >&2; } 2>&1',
           'grep foo nope a.txt', 'grep -q foo a.txt; echo $?', 'echo a; nosuch; echo b', 'python say.py', 'python say.py 2>&1', 'python say.py 2>/dev/null', 'python say.py >&2', 'python say.py >/dev/null', 'cd src && python ../say.py 2>&1', 'git nope 2>&1', 'git nope', 'python say.py | cat', 'python say.py | nosuch', 'for i in 1 2; do echo $i; echo e$i >&2; done', 'x=$(python say.py); echo "[$x]"',
-          'if', 'echo "a', 'case x in [x]) echo ok;; esac', 'case x in [x])', 'x=(1 2 3); echo ${x[1]} ${#x[@]}', 'echo $((3*7))', 'set -e; false; echo no', 'set -u; echo $nosuch', 'trap "echo bye" EXIT; echo hi', 'trap "echo bye >&2; exit 9" EXIT', 'kill -9 $$', 'kill -TERM $$']
+          'if', 'echo "a', 'case x in [[:alpha:]]) echo ok;; esac', 'case x in [[:alpha:]])', 'x=(1 2 3); echo ${x[1]} ${#x[@]}', 'echo $((3*7))', 'set -e; false; echo no', 'set -u; echo $nosuch', 'trap "echo bye" EXIT; echo hi', 'trap "echo bye >&2; exit 9" EXIT', 'kill -9 $$', 'kill -TERM $$']
     C += ['ls', 'ls -la', 'ls -l src', 'ls | head -2', 'grep -rn foo .', 'grep -rn foo src', 'grep -rc foo .', 'grep -rl foo .', 'grep -rn nothing-here .', 'grep -n foo a.txt | head -1', 'grep foo bin.dat', 'grep -c foo *.txt', "awk '{print $1}' a.txt | sort | uniq -c", "awk 'END{print NR}' a.txt",
           "awk -F, '{s+=$2} END{print s}' n.csv", "sed -n '2,3p' a.txt", "sed 's/foo/X/g' a.txt", "sed 's/a/b/' crlf.txt", 'find . -type f | sort', 'find . -name "*.py" | xargs wc -l', "find . -name '*.py' -print0 | xargs -0 grep -n foo", 'find . -type f | xargs -n1 basename | sort',
           'python loop.py 2>/dev/null | head -2', 'python loop.py 2>/dev/null | head -2; echo ${PIPESTATUS[1]}', 'yes | head -3', 'cat crlf.txt', 'cat crlf.txt | wc -c', 'cat bin.dat', 'cat bin.dat | od -c | head -3', 'printf "a\\0b"', 'printf "no end"', 'printf "\\xff\\xfe"', 'cat bad.txt', 'cat uni.txt',
@@ -80,8 +85,8 @@ def answers():
           'cat uni.txt | tr a-z A-Z', 'test -f a.txt && echo yes', '[[ a == a ]] && echo eq', 'ls -d */', 'du -s nope', 'true && false || echo or', '! true; echo $?', 'echo a; echo b >&2; echo c; echo d >&2', 'mkdir nope/x', 'rm nope', 'date +%Y']
     with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c]), C))
     # In one stream the order counts too.
-    with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [x]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
-    for cwd in (os.path.join(d, 'sp ace'), os.path.join(d, 'src'), os.path.join(d, 'caf\u00e9'), 'C:\\', os.environ['WINDIR']): same(['-c', 'pwd; ls | head -3'], cwd=cwd); same(['-c', 'case x in [x]) pwd;; esac'], cwd=cwd)
+    with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [[:alpha:]]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
+    for cwd in (os.path.join(d, 'sp ace'), os.path.join(d, 'src'), os.path.join(d, 'caf\u00e9'), 'C:\\', os.environ['WINDIR']): same(['-c', 'pwd; ls | head -3'], cwd=cwd); same(['-c', 'case x in [[:alpha:]]) pwd;; esac'], cwd=cwd)
     # Files that change. Both sides start from the same.
     for c in ('echo a > new; echo b >> new; cat new', 'mkdir -p p/q && touch p/q/x && ls -R p', 'cp a.txt new && sed -i s/foo/bar/ new && cat new', 'echo a > new; nosuch; cat new', 'echo a > new\nnosuch\ncat new', 'mkdir x1; cd x1; echo y > z; python -c "print(open(\'z\').read())"', 'cat nope > new; cat new', 'cat nope 2> new; cat new', 'python say.py 2> new', 'python say.py 2>> a.txt', 'python say.py > new 2>&1', 'cd src 2> new && python ../say.py', 'rm -rf src/deep; find src'):
         got = []
@@ -90,6 +95,105 @@ def answers():
             r = run(exe, ['-c', c], cwd=t)
             got.append((r, sorted((os.path.relpath(os.path.join(a, f), t), open(os.path.join(a, f), 'rb').read()) for a, _, fs in os.walk(t) for f in fs)))
         check(c, got[0] == got[1], [g[0] for g in got])
+
+# What Windows itself needs, and made-up ones: a test that fails shows nothing of who runs it.
+PLAIN = {**{k: v for k, v in BASE.items() if k.upper() in ('SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMW6432', 'PROGRAMDATA', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC') or k.startswith('BLOODSH')}, 'ZED': '1', 'abc': 'two words', 'A_B': 'x;y'}
+def twins(cases, native=(), env={}, workers=6):
+    """Each case is (args, files, input): Git Bash and we run it in a fresh folder of the same name. With the number of a
+    case in `native`, no Bash may take part in it."""
+    def one(x):
+        i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
+        for exe, more in ((BASH, {}), (SH, {}), (SH, {'BLOODSH_QUICK': 'only'})):
+            if more and i not in native: continue
+            t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
+            for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
+            r = run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN)
+            got.append(((r[0], clean(r[1]), clean(r[2])), sorted((os.path.relpath(os.path.join(a, f), t), open(os.path.join(a, f), 'rb').read()) for a, _, fs in os.walk(t) for f in fs)))
+        check(f'{args!r}'[:300], got[0] == got[1], [g[0] for g in got] + [f for f in got[1][1] if f not in got[0][1]])
+        if len(got) > 2: check(f'without Bash: {args!r}'[:300], got[0] == got[2], [g[0] for g in got])
+    with ThreadPoolExecutor(workers) as ex: list(ex.map(one, enumerate(cases)))
+TOOLS = (':' + '/' + ROOT[0].lower() + ROOT[2:].replace('\\', '/') + '/tools').encode()
+KIT = {'a.txt': 'one\ntwo\nthree\n', 'b.txt': 'foo bar\nfoo\n', 'src/m.py': 'import os\nprint("m")\n', 'say.py': 'import sys\nprint("args", sys.argv[1:])\nprint("err", file=sys.stderr, flush=True)\n', 'code.py': 'import sys\nprint("c")\nsys.exit(int(sys.argv[1]))\n',
+       'in.py': 'import sys\nd = sys.stdin.read()\nprint(len(d), repr(d[:60]))\n', 'loop.py': 'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n', 'lib.sh': 'libf() { echo "lib $1 $#"; }\necho "in $# $0"\n'}
+def cases_of(name): return [c.rstrip('\n') for c in open(os.path.join(ROOT, 'tests', name), encoding='utf-8').read().split('\n%%\n')]
+
+def inner():
+    """`eval`, `source`, `pwd -P`, `>|`, `hash`, `alias`, `export PATH=`, and loops that write."""
+    twins([(['-c', c], {}, None) for c in cases_of('inner.txt') + cases_of('compound.txt')])
+    # A folder that is a link to another.
+    subprocess.run(['cmd', '/c', 'mklink', '/J', os.path.join(d, 'jn'), os.path.join(d, 'src')], capture_output=True)
+    for c in ('pwd; pwd -P; pwd -L; pwd -W; pwd -PW', 'cd deep; pwd -P', 'pwd -P >| ../cwd; cat ../cwd'): same(['-c', c], cwd=os.path.join(d, 'jn'))
+    os.rmdir(os.path.join(d, 'jn'))
+    # The temporary files are `/tmp`, unless they were named in full.
+    far = '/' + d[0].lower() + d[2:].replace('\\', '/')
+    for c in (f'cd {far}/src; pwd; echo $PWD; pwd -P; cd deep; pwd; cd -; cd ../..; pwd; echo $OLDPWD', f'cd {far}; pwd >| cwd2; cat cwd2; rm cwd2; python -c "import os; print(os.getcwd(), os.environ[\'PWD\'])"', f'cd "{d}/src" && pwd && cd /tmp && pwd && cd - && pwd',
+              f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
+
+def scripts():
+    """`bash script.sh a b`"""
+    A = '#!/bin/bash\necho "$0|$#|$1|$2|${10}|$*"\nfor a in "$@"; do echo "<$a>"; done\nshift; echo "$1 $#"\n'
+    C = [(A,['s.sh','a','b c','','x$y','e','f','g','h','i','ten']),(A,['./s.sh']),(A,['s.sh','C:\\a b\\c','C:\\x\\y','a"b','é']),(A,['--','s.sh','q']),('echo hi',['s.sh']),('#!/usr/bin/env bash\n\nset -e\nmkdir out\nfor f in 1 2; do echo "$f$1" > out/$f; done\ncat out/*\nexit 4\n',['s.sh','z']),
+    ('echo a > n\nnosuch "$1"\necho b >> n; echo $? $# $2\nshift; echo $1\n',['s.sh','p q','r']),('#!/bin/sh\nf() { echo "f$1 $#"; return 3; }\nf "$@"; echo $?\n',['s.sh','1','2']),('#!/usr/bin/python\necho x\n',['s.sh']),('#!/bin/bash -e\nfalse\necho x\n',['s.sh']),('arr=(1 2)\necho ${arr[1]} $0 $1\n',['s.sh','w']),('echo a\nif x\n',['s.sh']),('echo a\r\necho b\r\n',['s.sh']),('\ufeffecho a\n',['s.sh']),('',['s.sh']),('echo x',['nofile.sh']),('echo x',['src']),('echo x',['-x','s.sh']),('echo x $1',['-e','s.sh','1']),
+    ('. ./lib.sh\nlibf "$1"\nsource ./lib.sh q; echo $#\n',['s.sh','1','2']),('python say.py "$@"\nexport V=1\npython -c "import os; print(os.environ[\'V\'], os.environ[\'SHLVL\'])"\n',['s.sh','a b','c']),('python code.py 7',['s.sh']),('cd src\npwd | sed "s/.*w/w/"; echo $0; ls\n',['s.sh']),('echo "${1:-none} ${2-un} $#"; set -- z y; echo $1 $#; shift 5; echo $?\n',['s.sh']),('while [ $# -gt 0 ]; do case "$1" in -a) echo A;; --name) shift; echo "n=$1";; *) echo "o=$1";; esac; shift; done\n',['s.sh','-a','--name','bob','rest']),('read x; echo "[$x]"; cat\n',['s.sh']),('return 3; echo no',['s.sh']),('mkdir q; rm nope; touch q/a; ls q; (exit 6)',['s.sh']),('trap "echo bye" EXIT; echo hi $1',['s.sh','1']),('echo hi > "$1"; cat < "$1" | tr a-z A-Z\n',['s.sh','o ut'])]
+    N = [i for i, c in enumerate(C) if not re.search(r'nosuch|arr=|if x|\r|^\ufeff|^$|python\n|bash -e|read x|return 3; echo|rm nope|trap', c[0]) and c[1][0] in ('s.sh', './s.sh', '--')]
+    twins([(a, {'s.sh': t}, b'l1\nl2\n' if 'read' in t else None) for t, a in C], N)
+    # By its whole name, in every spelling, and one that is too long for us.
+    put('full.sh', b'echo "$0 $1"; pwd\n'); put('long.sh', b'# ' + b'x' * 300000 + b'\necho long $1\n'); full = os.path.join(d, 'full.sh')
+    for a in ([full, 'x'], [full.replace('\\', '/'), 'x'], ['/' + full[0].lower() + full[2:].replace('\\', '/'), 'x'], ['long.sh', '1'], ['../w/full.sh'], f'"{full}" "a b"  c', 'full.sh *.txt', "full.sh 'a b'", 'full.sh a\\b'): same(a)
+
+def claude():
+    """What Claude Code puts around each command."""
+    put('snap.sh', open(os.path.join(ROOT, 'tests', 'snapshot.sh'), 'rb').read() + b'export PATH=' + run(BASH, ['-c', 'printf %q "$PATH"'], base=PLAIN)[1] + b'\n'); at = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/snap.sh'
+    def wrap(c):
+        q = "'" + c.replace("'", "'\"'\"'") + "'"; more = '' if '<<' in c else ' < /dev/null'
+        return "source " + at + " 2>/dev/null || true && export TEMP='C:\\Windows\\Temp' TMP='C:\\Windows\\Temp' && \\builtin shopt -u extglob failglob 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && _cc_keep=/c/Users && { eval " + q + more + "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ../cwd || pwd -P >| ../cwd; }"
+    C = ['echo hi','ls -la','pwd','cd src && ls','grep -rn foo .','git status 2>&1 | head -3','cat a.txt | wc -l','python say.py x','python code.py 3','echo a > n1; for i in 1 2; do echo $i >> n1; done; cat n1',"cat <<'EOF'\nhi $x\nEOF",'which python | wc -l','find . -name "*.py" | xargs wc -l','nosuch_cmd x','ls nope','pkill nosuchthing','date +%Y','mkdir q && cd q && touch z && ls -a','python loop.py | head -2','env | grep ^TEMP','awk "{print NR}" a.txt','sed -n 2p a.txt','echo "it\'s"','exit 3','false','x=1; echo $x','test -f a.txt && echo y || echo n', 'git log --oneline -1 2>&1 | wc -l','for f in *.txt; do echo "$f"; done']
+    twins([(['-c', wrap(c)], {}, None) for c in C], [i for i, c in enumerate(C) if not re.search('nosuch|pkill|^env|git', c)])
+    # What it does when it has no snapshot, first with another folder to go to. `-l` makes that Bash's, unless there may be none.
+    P = '${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \\builtin [ "$PWD" = "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin [ ! -d "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin cd -P -- "$__CLAUDE_CC_RETURN_TO" >/dev/null || \\builtin exit 126; \\builtin unset -v __CLAUDE_CC_RETURN_TO; }; '
+    for to in ({}, {'__CLAUDE_CC_RETURN_TO': '/' + d[0].lower() + d[2:].replace('\\', '/') + '/src'}):
+        for c in ('pwd', 'ls | head -3', 'python -c "import os; print([k for k in os.environ if k.startswith(\'__CL\')])"'):
+            w2 = P + wrap(c).split('|| true && ', 1)[1]; a, b = run(BASH, ['-c', w2], env=to, base=PLAIN), run(SH, ['--strict-nobash', '-c', '-l', w2], env=to, base=PLAIN); check(f'without a snapshot: {c} {to}', a == b, (a, b))
+    # With input that nobody asks for, one that waits may take it.
+    twins([(['-c', wrap(c)], {}, b'input\n') for c in ('a=(1 2); echo ${a[1]}', 'echo hi', 'cat', 'case x in [[:alpha:]]) echo b;; esac')])
+
+def strict():
+    """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode())
+    FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
+    OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'echo a >| new.txt; cat new.txt; rm new.txt', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
+          "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
+    OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
+    OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
+    NO = {'a=(1 2); echo ${a[1]}': 'bash arrays', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
+          'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'nosuch': 'nosuch: ', 'cd nope': 'nope', 'rm nope': 'nope', 'sleep 0.1 & wait': 'background', 'for ((i=0;i<3;i++)); do echo $i; done': 'for (( ... ))',
+          'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
+    noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
+    # The daemon does not descend from this test, so the watcher is told of it.
+    stop_host(); run(SH, [FLAG, '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        with ThreadPoolExecutor(4) as ex:
+            for (a, i, want), r in zip(same_as, ex.map(lambda x: run(SH, [FLAG, *x[0]], data=x[1]), same_as)): check(f'strict: {a!r}'[:200], r == want, (want, r))
+            for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, [FLAG, '-c', c]), NO)):
+                check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
+        for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, [FLAG, '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
+        for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2] and r[2].endswith(END), r)
+        r = run(SH, [FLAG, '-c', 'cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r)
+        r = run(SH, [FLAG, '-c', 'echo a; echo b > side.txt; a=(1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
+        r = run(SH, [FLAG, '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
+        r = run(SH, [FLAG, '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
+        r = run(SH, [FLAG, '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
+        # Every way to ask for it.
+        A = ['-c', 'a=(1 2); echo ${a[1]}']; no = lambda r: r[0] == 199 and b'bash arrays' in r[2]
+        for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)
+        own = os.path.join(top, 'nobash'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); shutil.copy(SH, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash); open(os.path.join(own, 'nobash'), 'w').close()
+        e = {'BLOODSH_PIPE': NAME + '-none'}; run(asbash, ['-c', 'echo'], env=e); seen.below.add(host(NAME + '-none'))
+        for x in (asbash, os.path.join(own, 'bloodsh-sh.exe'), os.path.join(own, 'bloodsh.exe')): r = run(x, A, env=e); check(f'strict by the file: {x[len(top):]}', no(r), r)
+        r = run(asbash, ['s.sh', 'a'], env=e); check('strict: a script by the file', r == (0, b's.sh a 1\nz\n', b''), r)
+    check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
+    with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" EXIT'])
+    check('strict: the watcher does see one', bool(seen.seen))
 
 def command_lines():
     """Which words are for bloodsh and which are for Bash alone, and every kind of quotes."""
@@ -101,7 +205,7 @@ def command_lines():
         if a.startswith(('-c "', '-lc', '-l ')): same(a, exe=EXE)
     same('-s', data=b'echo from stdin; exit 4\n'); same('', data=b'echo from stdin\nexit 5\n'); same('-s a b', data=b'echo $1 $2\n'); same('script.sh x', data=b'typed\n')
     # Git's Bash cuts these at 8 KB. Here they are whole.
-    for c, want in ((f'echo {"x" * 20000}', b''), (f'nosuch; echo {"x" * 20000}', b'/usr/bin/bash: line 1: nosuch: command not found\n'), (f'trap : EXIT; echo {"x" * 20000}', b''), (f'echo "$0" >&2; case x in [x]) echo {"x" * 20000};; esac', b'/usr/bin/bash\n')):
+    for c, want in ((f'echo {"x" * 20000}', b''), (f'nosuch; echo {"x" * 20000}', b'/usr/bin/bash: line 1: nosuch: command not found\n'), (f'trap : EXIT; echo {"x" * 20000}', b''), (f'echo "$0" >&2; case x in [[:alpha:]]) echo {"x" * 20000};; esac', b'/usr/bin/bash\n')):
         r = run(SH, ['-c', c]); check('a long command: ' + c[:30], r == (0, b'x' * 20000 + b'\n', want), (r[0], len(r[1]), r[2]))
     same(['-c', 'x="' + 'y' * 7900 + '"; echo ${#x}; nosuch'])
 
@@ -109,7 +213,7 @@ def stdin():
     """What the caller has for a command gets there, all of it, and only if it reads."""
     blob = bytes(range(256)) * 300
     for c in ('cat', 'cat | wc -c', 'wc -c', 'cat -', 'head -1', 'head -1; cat', 'read x; echo "<$x>"', 'read x; echo "<$x>"; cat', 'while read l; do echo "<$l>"; done', 'grep hi', 'grep -c .', 'sort', 'sed s/h/j/', "awk '{print $1}'", 'tr a-z A-Z', 'xargs echo', 'tee', 'python -c "import sys; print(len(sys.stdin.buffer.read()))"',
-              'case x in [x]) cat;; esac', 'echo no reader', 'ls | cat', 'x=$(cat); echo "[$x]"', 'cat a.txt - a.txt', '(cat)', 'cat | cat', 'bash -s', 'sort a.txt', 'cat < a.txt; cat', 'cat a.txt; cat', 'cat /dev/stdin', 'uniq -c', 'cut -c1', 'md5sum', 'cat << E\nx\nE\ncat', 'tail -1', 'nl', 'wc'):
+              'case x in [[:alpha:]]) cat;; esac', 'echo no reader', 'ls | cat', 'x=$(cat); echo "[$x]"', 'cat a.txt - a.txt', '(cat)', 'cat | cat', 'bash -s', 'sort a.txt', 'cat < a.txt; cat', 'cat a.txt; cat', 'cat /dev/stdin', 'uniq -c', 'cut -c1', 'md5sum', 'cat << E\nx\nE\ncat', 'tail -1', 'nl', 'wc'):
         same(['-c', c], data=b'echo hi\nthere hi\n')
     for c in ('cat', 'wc -c', 'cat | md5sum', 'md5sum'):
         same(['-c', c], data=blob); same(['-c', c], data=b''); same(['-c', c], data=blob * 80)
@@ -117,7 +221,7 @@ def stdin():
         f.seek(4)
         check('a file as input, from where it is', subprocess.run([SH, '-c', 'cat'], stdin=f, capture_output=True, env=BASE).stdout == open(os.path.join(d, 'a.txt'), 'rb').read()[4:])
     # Output shows while it runs, also of what never ends by itself.
-    for c in ('echo a; sleep 1.5; echo b', 'case x in [x]) echo a; sleep 1.5; echo b;; esac', 'python -u -c "import time; print(1); time.sleep(1.5); print(2)"'):
+    for c in ('echo a; sleep 1.5; echo b', 'case x in [[:alpha:]]) echo a; sleep 1.5; echo b;; esac', 'python -u -c "import time; print(1); time.sleep(1.5); print(2)"'):
         t = time.time(); p = subprocess.Popen([SH, '-c', c], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, env=BASE)
         p.stdout.readline(); first = time.time() - t; p.stdout.read(); p.wait(); p.stdout.close()
         check('shows at once: ' + c, first < 1.2 and time.time() - t > 1.4, first)
@@ -125,7 +229,7 @@ def stdin():
 def variables():
     """Each call has its caller's variables, not those of the call that started the daemon."""
     for e in ({'FOO': 'bar'}, {'FOO': 'b\u00e4r \u65e5'}, {'FOO': ''}, {'FOO': 'a b;c"d\'e'}, {'FOO': 'other'}, {'foo': 'low'}, {'LANG': 'C'}, {'LC_ALL': 'C.UTF-8'}, {'TZ': 'UTC'}, {'HOME': d}, {'BASH_ENV': 'rc.sh'}, {'POSIXLY_CORRECT': '1'}, {'SHELLOPTS': 'errexit'}, {'PATH': r'C:\Windows\system32'}, {'BASH_FUNC_ls%%': '() { echo mine; }'}, {'MSYS2_ARG_CONV_EXCL': '*'}, {'SHELL': '/usr/bin/zsh'}):
-        for c in ('echo "[$FOO] [$foo] $LANG $LC_ALL $HOME $SHELL"', 'case x in [x]) echo "[$FOO] $HOME"; false; echo $?;; esac', "python -c \"import os; print([os.environ.get(k) for k in ('FOO', 'HOME', 'TZ', 'LANG')])\"", 'env | grep -ia "^foo" | sort', 'ls | head -2', 'ls ~ | head -1', 'date +%H', 'echo ~', 'cmd /c echo hi'): same(['-c', c], env=e)
+        for c in ('echo "[$FOO] [$foo] $LANG $LC_ALL $HOME $SHELL"', 'case x in [[:alpha:]]) echo "[$FOO] $HOME"; false; echo $?;; esac', "python -c \"import os; print([os.environ.get(k) for k in ('FOO', 'HOME', 'TZ', 'LANG')])\"", 'env | grep -ia "^foo" | sort', 'ls | head -2', 'ls ~ | head -1', 'date +%H', 'echo ~', 'cmd /c echo hi'): same(['-c', c], env=e)
     # Bash keeps a PWD that leads to its folder, in any spelling: also `C:/...`, `C:\\...` and one through a link.
     f, link = d.replace('\\', '/'), os.path.join(top, 'link'); subprocess.run(['cmd', '/c', 'mklink', '/J', link, d], capture_output=True)
     # Your variables may hold secrets: only these are shown, and of all others a sum.
@@ -133,18 +237,18 @@ def variables():
     P = 'python ' + f + '/vars.py'
     names = [None, '/tmp/' + os.path.relpath(d, os.environ['TEMP']).replace('\\', '/'), f, d, f.lower(), d.lower(), f + '/', d + '\\', f'/{f[0].lower()}{f[2:]}/.', link, link.replace('\\', '/'), '/c/nope', 'C:\\Windows', 'src', '.', '', '/']
     with ThreadPoolExecutor(6) as ex:
-        list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [x]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P, 'cd src && ls && ' + P + ' SHLVL', f'echo a > ../name{names.index(p)}; pwd; echo a; realpath src', 'echo a; cd src; case x in [x]) pwd;; esac')]))
+        list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [[:alpha:]]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P, 'cd src && ls && ' + P + ' SHLVL', f'echo a > ../name{names.index(p)}; pwd; echo a; realpath src', 'echo a; cd src; case x in [[:alpha:]]) pwd;; esac')]))
         # And it costs no Bash as long as the name does not show: a Windows program that Git Bash started has `C:/...`.
         list(ex.map(lambda a: check(f'PWD={a[0]} needs no Bash: {a[1]}', (r := run(SH, ['-c', a[1]], env={'PWD': a[0], 'BLOODSH_QUICK': 'only'}))[0] == 0 and r[1], r), [(p, c) for p in (f, d, link) for c in ('ls', 'cd src && ls', 'grep -rn foo src')]))
         # A program gets all that Bash would give it, whoever starts it.
         # (SHLVL is one more in a Bash that waited: it stays when its last program starts. So that is left out where one may do it.)
         N = P + ' SHLVL'
-        list(ex.map(lambda a: same(['-c', a[1]], env=a[0]), [(e, c) for e in ({}, {'OLDPWD': '/c', 'SHLVL': '3', 'TERM': 'dumb'}, {'OLDPWD': 'C:\\Windows', 'SHLVL': 'x', '_': 'z'}, {'OLDPWD': 'C:/nope', 'TERM': ''}) for c in (P, 'cd src && ' + P, 'cd src/../src && ' + N, P + ' 2>&1', P + ' 2>/dev/null', 'cd src && ' + P + ' 2>&1', P + ' | cat', 'echo a; ' + N, 'cd src; ' + N, 'case x in [x]) ' + N + ';; esac')]))
+        list(ex.map(lambda a: same(['-c', a[1]], env=a[0]), [(e, c) for e in ({}, {'OLDPWD': '/c', 'SHLVL': '3', 'TERM': 'dumb'}, {'OLDPWD': 'C:\\Windows', 'SHLVL': 'x', '_': 'z'}, {'OLDPWD': 'C:/nope', 'TERM': ''}) for c in (P, 'cd src && ' + P, 'cd src/../src && ' + N, P + ' 2>&1', P + ' 2>/dev/null', 'cd src && ' + P + ' 2>&1', P + ' | cat', 'echo a; ' + N, 'cd src; ' + N, 'case x in [[:alpha:]]) ' + N + ';; esac')]))
     os.rmdir(link)
     same(['-c', 'echo $SHLVL'], env={'SHLVL': '5'}); same(['-c', 'echo $OLDPWD'], env={'OLDPWD': '/c'}); same(['-c', 'cd - '], env={'OLDPWD': '/c'})
     # `$SHELL` in a script means Bash: it must not come back here.
     for s in (SH, EXE, SH.replace('\\', '/'), 'bloodsh-sh.exe'):
-        for c in ('$SHELL -c "echo ok"', 'case x in [x]) $SHELL -c "echo ok";; esac', 'python -c "import os; print(os.environ[\'SHELL\'])"; echo ok', 'python -c "import os; print(os.environ[\'SHELL\'])" | cat; echo ok'):
+        for c in ('$SHELL -c "echo ok"', 'case x in [[:alpha:]]) $SHELL -c "echo ok";; esac', 'python -c "import os; print(os.environ[\'SHELL\'])"; echo ok', 'python -c "import os; print(os.environ[\'SHELL\'])" | cat; echo ok'):
             r = run(SH, ['-c', c], env={'SHELL': s}); check(f'SHELL={s}: {c}', r[0] == 0 and r[1].endswith(b'ok\n') and b'bloodsh' not in r[1] and r[2] == b'', r)
         r = run(SH, '-e -c "echo $SHELL"', env={'SHELL': s}); check('SHELL for Bash alone', b'bloodsh' not in r[1] and b'bash' in r[1], r)
     put('script2.sh', b'echo "$0 $1 $#"; exit 6\n')
@@ -167,9 +271,18 @@ def variables():
     r = run(mine, ['-c', 'ls -la; echo e >&2; false'], env=e); check('code and stderr stay', r == (1, short, b'e\n'), r)
     big = run(mine, ['-c', 'cat a.txt; grep foo a.txt'], env=e); check('what a file holds stays', big == run(BASH, ['-c', 'cat a.txt; grep foo a.txt']), big)
     os.remove(os.path.join(own, 'compact')); check('and off again', run(mine, ['-c', 'ls -la'], env=e) == full)
+    # As `sh\\bash.exe`, one folder below: with the same daemon, settings and tools, and without bloodsh.exe there as plain Bash.
+    os.mkdir(os.path.join(own, 'sh')); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash)
+    stop_host(e['BLOODSH_PIPE']); check('sh\\bash.exe', run(asbash, ['-c', 'ls -la'], env=e) == full); check('and it has the daemon', host(e['BLOODSH_PIPE']))
+    open(os.path.join(own, 'compact'), 'w').close(); r = run(asbash, ['-c', 'ls -la'], env=e); check('sh\\bash.exe: the file above', r == (0, short, b''), r); os.remove(os.path.join(own, 'compact'))
+    os.mkdir(os.path.join(own, 'tools')); open(os.path.join(own, 'tools', 'ours.exe'), 'wb').write(open(sys.executable, 'rb').read())
+    for c in ('command -v ours', 'trap : EXIT; command -v ours'): r = run(asbash, ['-c', c], env=e); check('sh\\bash.exe: tools above: ' + c, r[1].lower().endswith(b'/own/tools/ours\n'), r)
+    for s in (asbash, asbash.replace('\\', '/'), asbash.upper(), '/' + asbash[0].lower() + asbash[2:-4].replace('\\', '/')):
+        for c in ('$SHELL -c "echo ok"', 'trap : EXIT; echo $SHELL', 'python -c "import os; print(os.environ[\'SHELL\'])"; echo ok', 'python -c "import os; print(os.environ[\'SHELL\'])" | cat; echo ok'):
+            r = run(asbash, ['-c', c], env={**e, 'SHELL': s}); check(f'SHELL={s}: {c}', r[0] == 0 and b'own' not in r[1].lower() and r[1].strip().endswith((b'ok', b'bash')) and r[2] == b'', r)
     stop_host(e['BLOODSH_PIPE'])
     stats = os.path.join(top, 'stats.txt')
-    for c in ('echo hi', 'python say.py', 'case x in [x]) exit 3;; esac', 'trap : EXIT; exit 4'): run(SH, ['-c', c], env={'BLOODSH_STATS': stats})
+    for c in ('echo hi', 'python say.py', 'case x in [[:alpha:]]) exit 3;; esac', 'trap : EXIT; exit 4'): run(SH, ['-c', c], env={'BLOODSH_STATS': stats})
     run(SH, ['-c', 'echo off'])
     rows = stats_rows(stats, 4); check('stats', len(rows) == 4 and all(r[1] == 'shell' and r[3] == '1' for r in rows) and sorted(r[5] for r in rows) == ['0', '0', '1', '1'], rows)
 
@@ -178,7 +291,7 @@ def life():
     tmp = os.path.join(os.environ['TEMP'], 'bloodsh')
     # Many at once, and the first of them start it.
     stop_host()
-    with ThreadPoolExecutor(24) as ex: got = list(ex.map(lambda i: run(SH, ['-c', f'echo {i}; case x in [x]) echo {i} >&2; exit {i};; esac']), range(24)))
+    with ThreadPoolExecutor(24) as ex: got = list(ex.map(lambda i: run(SH, ['-c', f'echo {i}; case x in [[:alpha:]]) echo {i} >&2; exit {i};; esac']), range(24)))
     check('24 at once', got == [(i, b'%d\n' % i, b'%d\n' % i) for i in range(24)], got)
     pid = host(); check('a daemon runs', pid)
     mine = [p for p in processes().values() if p['Name'] == 'bloodsh.exe' and p['ProcessId'] == pid]
@@ -214,14 +327,14 @@ def life():
     check('after rubbish', run(SH, ['-c', 'echo ok'])[1] == b'ok\n' and host() == pid)
     # The same work again and again needs no more handles.
     def work(n):
-        with ThreadPoolExecutor(4) as ex: list(ex.map(lambda i: run(SH, ['-c', ('echo hi', 'case x in [x]) echo a >&2;; esac', 'python say.py', 'ls | head -2', 'trap : EXIT')[i % 5]]), range(n)))
+        with ThreadPoolExecutor(4) as ex: list(ex.map(lambda i: run(SH, ['-c', ('echo hi', 'case x in [[:alpha:]]) echo a >&2;; esac', 'python say.py', 'ls | head -2', 'trap : EXIT')[i % 5]]), range(n)))
         time.sleep(1.5)
     work(60); before = handles(pid); work(200); after = handles(pid)
     check('no handles left open', after - before < 25, (before, after))
     for c in ('cat a.txt | tee z | perl -pe 1', 'echo a > z; cat z | perl -pe 1', 'trap : EXIT; echo ' + 'x' * 9000): same(['-c', c]) if len(c) < 8000 else run(SH, ['-c', c])
     time.sleep(.5); left = [f for f in os.listdir(tmp) if f.startswith(f'{pid}-')]; check('no files left', not left, left)
     # Who stops the caller stops the command, whoever runs it.
-    for i, c in enumerate(('sleep 43.{}; touch after{}', 'case x in [x]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; sleep 43.{0}; touch after{1}')):
+    for i, c in enumerate(('sleep 43.{}; touch after{}', 'case x in [[:alpha:]]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; sleep 43.{0}; touch after{1}')):
         c = c.format(f'{i}17', i); p = subprocess.Popen([SH, '-c', c], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def there(): return [q for q in processes().values() if q['ProcessId'] != p.pid and f'43.{i}17' in (q['CommandLine'] or '') and 'powershell' not in q['Name']]
         end = time.time() + 8
@@ -231,17 +344,17 @@ def life():
         while there() and time.time() < end: pass
         check('is stopped with its caller: ' + c, not there(), there())
     # A reader that goes away stops it too.
-    p = subprocess.Popen([SH, '-c', 'case x in [x]) while :; do echo line; done;; esac'], env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE); p.stdout.readline(); p.stdout.close()
+    p = subprocess.Popen([SH, '-c', 'case x in [[:alpha:]]) while :; do echo line; done;; esac'], env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE); p.stdout.readline(); p.stdout.close()
     try: p.wait(10); ok = True
     except subprocess.TimeoutExpired: ok = False; p.kill()
     check('ends without a reader', ok)
-    check('and the next one works', run(SH, ['-c', 'case x in [x]) echo ok;; esac'])[1] == b'ok\n')
+    check('and the next one works', run(SH, ['-c', 'case x in [[:alpha:]]) echo ok;; esac'])[1] == b'ok\n')
     # What a command leaves running lives on, as with Bash, and nobody waits for it.
     for c in ('sleep 4 >/dev/null 2>&1 & echo now', '(sleep 4 &) >/dev/null 2>&1; echo now', 'nohup sleep 4 >/dev/null 2>&1 & echo now', 'echo a > z; sleep 4 >/dev/null 2>&1 & echo now'):
         t = time.time(); r = run(SH, ['-c', c]); check('returns at once: ' + c, r == (0, b'now\n', b'') and time.time() - t < 2, (r, time.time() - t))
     same(['-c', '(sleep 0.7; echo late > left.txt) >/dev/null 2>&1 & echo now']); time.sleep(1.5); check('the background', os.path.exists(os.path.join(d, 'left.txt')))
     # The daemon dies: in the middle of a command that is said, and never run twice.
-    p = subprocess.Popen([SH, '-c', 'case x in [x]) echo x >> twice.txt; sleep 3;; esac'], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p = subprocess.Popen([SH, '-c', 'case x in [[:alpha:]]) echo x >> twice.txt; sleep 3;; esac'], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     end = time.time() + 5
     while not os.path.exists(os.path.join(d, 'twice.txt')) and time.time() < end: time.sleep(.02)
     stop_host(); out = p.communicate(timeout=20)
@@ -279,11 +392,11 @@ def with_mcp():
         m.call('run', cmd='grep -rn foo .', cwd=d); r = run(SH, ['-c', 'grep -rn foo .'], env=e)
         check('MCP hosts', host(name) == m.p.pid or host(name) == other.p.pid, (host(name), m.p.pid)); check('and answers', r == run(BASH, ['-c', 'grep -rn foo .']), r)
         with ThreadPoolExecutor(16) as ex:
-            a = [ex.submit(m.call, 'run', cmd=f'echo m{i}; case x in [x]) echo y;; esac', cwd=d) for i in range(16)]; b = [ex.submit(run, SH, ['-c', f'echo s{i}; case x in [x]) echo y;; esac'], e) for i in range(16)]
+            a = [ex.submit(m.call, 'run', cmd=f'echo m{i}; case x in [[:alpha:]]) echo y;; esac', cwd=d) for i in range(16)]; b = [ex.submit(run, SH, ['-c', f'echo s{i}; case x in [[:alpha:]]) echo y;; esac'], e) for i in range(16)]
             check('both at once', [x.result() for x in a] == [f'm{i}\ny\n' for i in range(16)] and [x.result()[1] for x in b] == [b's%d\ny\n' % i for i in range(16)])
         first, second = (m, other) if host(name) == m.p.pid else (other, m)
         # It ends with its client, but not before a shell has its answer.
-        got = []; t = threading.Thread(target=lambda: got.append(run(SH, ['-c', 'case x in [x]) sleep 1; echo ok;; esac'], env=e))); t.start(); time.sleep(.5)
+        got = []; t = threading.Thread(target=lambda: got.append(run(SH, ['-c', 'case x in [[:alpha:]]) sleep 1; echo ok;; esac'], env=e))); t.start(); time.sleep(.5)
         first.close(); t.join(); check('a shell gets its answer', got == [(0, b'ok\n', b'')], got); check('the server is gone', first.p.poll() is not None)
         r = run(SH, ['-c', 'echo ok'], env={**e, 'BLOODSH_IDLE_MS': '1500'}); check('then a daemon does it', r[1] == b'ok\n' and host(name) not in (None, first.p.pid, second.p.pid), r)
     finally:
@@ -298,7 +411,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, scripts, claude, strict, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:
