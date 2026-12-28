@@ -26,6 +26,7 @@ const ASK_ONLY: u64 = 128
 const ASK_NOBASH: u64 = 256
 const ASK_SCRIPT: u64 = 512
 const ASK_FED: u64 = 1024
+const ASK_BIG: u64 = 4096
 const SAY_FEED: u64 = 8
 const SAY_OUT: u64 = 1
 const SAY_ERR: u64 = 2
@@ -252,6 +253,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     sh.strict = strict
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
+    sh.big = asked(c, ASK_BIG)
     sh.login = asked(c, ASK_LOGIN)
     sh.client = c.client
     sh.old = old_folder(sh, text, cwd)
@@ -280,7 +282,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
         if asked(c, ASK_FED) { input = Input { data: part_of(c, 4, c.input), feed: .Pipe } }
         r = run_raw(sh, job, zero, given, move input)
         // It wants what its caller has for it, and only the caller can read that.
-        if strict && r.todo is .Whole && sh.typed && r.why.starts_with("piped stdin") { Door.answer(c.client, SAY_FEED, 0, none, none, none, [], none, none, none); return }
+        if strict && r.todo is .Whole && sh.typed && !asked(c, ASK_BIG) && r.why.starts_with("piped stdin") { Door.answer(c.client, SAY_FEED, 0, none, none, none, [], none, none, none); return }
         let moved = if r.own is .Some(d) { d.cwd != cwd } else { r.cwd != cwd }
         if sh.named != "" && moved && !(r.todo is .Nothing) && !could_change(job.cmd) { let_bash(c); return }
     }
@@ -298,7 +300,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
-            if strict { let why = strict_why(job.cmd, r.why); refuse(c, why, code_for(why)); return }
+            if strict { let why = if asked(c, ASK_BIG) && r.why.starts_with("piped stdin") { "more than 4 MB of ${r.why}" } else { strict_why(job.cmd, r.why) }; refuse(c, why, code_for(why)); return }
             // Bash cuts what a Windows program gives it for `-c` at 8 KB, and says nothing. It can read more.
             let long = r.cmd.len() > LONG_CMD
             let whole = r.todo is .Whole && !long

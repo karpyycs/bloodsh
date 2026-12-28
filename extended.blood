@@ -1,0 +1,281 @@
+/// `[[ $x =~ pattern ]]`: extended regular expressions as Git Bash's own library reads them. The match is the first
+/// and then the longest, and each group has what that library would give it: it looks from the left for the
+/// longest piece that leaves the rest a match. ASCII only, and nothing that is an error there.
+namespace bloodsh
+
+/// `op`: 'x' one of `set`, '^', '$', '(' group `n`, '.' one after the other, '|', '?' and '+'.
+struct Rule { op: u8, kids: Vec<u64> = [], set: Vec<bool> = [], n: u64 = 0 }
+struct Rules { all: Vec<Rule> = [], c: Vec<u8> = [], live: Vec<bool> = [], i: u64 = 0, groups: u64 = 0, work: u64 = 0 }
+
+/// More work than a match is worth.
+const RULE_WORK: u64 = 60_000_000
+
+/// What `[:name:]` has, as first and last ones. Empty when there is no such class.
+pub fn class_of(name: str) -> [u8] {
+    match name {
+        "alpha" => b"AZaz", "alnum" => b"AZaz09", "digit" => b"09", "xdigit" => b"09AFaf", "lower" => b"az", "upper" => b"AZ",
+        "space" => b"\t\r  ", "blank" => b"\t\t  ", "punct" => b"!/:@[`{~", "print" => b" ~", "graph" => b"!~", "cntrl" => b"\x00\x1f\x7f\x7f", "word" => b"AZaz09__",
+        _ => b"",
+    }
+}
+
+priv fn odd_rule() -> Skip { Skip { why: "a regular expression of this kind" } }
+
+priv fn rule(mut r: Rules, move x: Rule) -> u64 { r.all.push(move x); r.all.len() - 1 }
+priv fn is_at(r: Rules, c: u8) -> bool { r.i < r.c.len() && r.live[r.i] && r.c[r.i] == c }
+
+/// `a|b`
+priv fn either_of(mut r: Rules, depth: u64) -> u64 fails { Skip } {
+    if depth > 30 { fail odd_rule() }
+    let kids: Vec<u64> = [row_of(mut r, depth)?]
+    while is_at(r, '|') { r.i += 1; kids.push(row_of(mut r, depth)?) }
+    if kids.len() == 1 { return kids[0] }
+    rule(mut r, Rule { op: '|', kids })
+}
+
+priv fn row_of(mut r: Rules, depth: u64) -> u64 fails { Skip } {
+    let kids: Vec<u64> = []
+    while r.i < r.c.len() && !is_at(r, '|') && !is_at(r, ')') {
+        let c = if r.live[r.i] { r.c[r.i] } else { 0u8 }
+        let one: u64 = 0
+        let fixed_place = false
+        if c == '(' {
+            r.i += 1
+            r.groups += 1
+            let n = r.groups
+            let kid = either_of(mut r, depth + 1)?
+            if !is_at(r, ')') { fail odd_rule() }
+            r.i += 1
+            one = rule(mut r, Rule { op: '(', kids: [kid], n })
+        } else if c == '^' || c == '$' {
+            r.i += 1
+            fixed_place = true
+            one = rule(mut r, Rule { op: c })
+        } else if c == '*' || c == '+' || c == '?' || c == '{' || c == '}' { fail odd_rule() } else {
+            let set = letters_of(mut r)?
+            one = rule(mut r, Rule { op: 'x', set })
+        }
+        if is_at(r, '*') || is_at(r, '+') || is_at(r, '?') || is_at(r, '{') {
+            if fixed_place { fail odd_rule() }
+            let q = r.c[r.i]
+            r.i += 1
+            if q == '{' { one = times(mut r, one)? } else {
+                if q != '?' { one = rule(mut r, Rule { op: '+', kids: [one] }) }
+                if q != '+' { one = rule(mut r, Rule { op: '?', kids: [one] }) }
+            }
+            if is_at(r, '*') || is_at(r, '+') || is_at(r, '?') || is_at(r, '{') { fail odd_rule() }
+        }
+        kids.push(one)
+    }
+    if kids.len() == 0 { fail odd_rule() }
+    if kids.len() == 1 { return kids[0] }
+    rule(mut r, Rule { op: '.', kids })
+}
+
+/// `{2}`, `{2,}` and `{2,3}`, from behind the `{`, written with what there is without them.
+priv fn times(mut r: Rules, one: u64) -> u64 fails { Skip } {
+    let parts: Vec<str> = [""]
+    while !is_at(r, '}') {
+        if r.i >= r.c.len() || !r.live[r.i] { fail odd_rule() }
+        let c = r.c[r.i]
+        if c == ',' && parts.len() == 1 { parts.push("") } else if c >= '0' && c <= '9' { let last = parts.len() - 1; parts[last].push("${c - '0'}") } else { fail odd_rule() }
+        r.i += 1
+    }
+    r.i += 1
+    let least = whole(parts[0]) ?? fail odd_rule()
+    let open = parts.len() == 2 && parts[1] == ""
+    let most = if parts.len() == 1 || open { least } else { whole(parts[1]) ?? fail odd_rule() }
+    if most < least || most > 60 || (most == 0 && !open) { fail odd_rule() }
+    let kids: Vec<u64> = []
+    for _ in 0..least { kids.push(one) }
+    if open {
+        let more = rule(mut r, Rule { op: '+', kids: [one] })
+        if least == 0 { return rule(mut r, Rule { op: '?', kids: [more] }) }
+        kids[kids.len() - 1] = more
+    } else if least == 0 {
+        // `{0,3}` is `(x{1,3})?`, and `{1,3}` is `x?x?x`.
+        let some: Vec<u64> = []
+        for _ in 1..most { some.push(rule(mut r, Rule { op: '?', kids: [one] })) }
+        some.push(one)
+        let all = rule(mut r, Rule { op: '.', kids: some })
+        return rule(mut r, Rule { op: '?', kids: [all] })
+    } else {
+        let last = kids.pop() catch { _ => one }
+        for _ in least..most { kids.push(rule(mut r, Rule { op: '?', kids: [one] })) }
+        kids.push(last)
+    }
+    rule(mut r, Rule { op: '.', kids })
+}
+
+priv fn none_set(v: bool) -> Vec<bool> { let s: Vec<bool> = []; for _ in 0..128 { s.push(v) }; s }
+priv fn put_range(mut set: Vec<bool>, from: u8, to: u8, v: bool) { for x in from.to_u64()..to.to_u64() + 1 { set[x] = v } }
+
+/// One letter, `.`, `[...]`, or what a variable has behind a `\`.
+priv fn letters_of(mut r: Rules) -> Vec<bool> fails { Skip } {
+    let set = none_set(false)
+    let c = r.c[r.i]
+    let live = r.live[r.i]
+    r.i += 1
+    if live && c == '.' { return none_set(true) }
+    if live && c == '\\' {
+        if r.i >= r.c.len() || !r.live[r.i] { fail odd_rule() }
+        let d = r.c[r.i]
+        r.i += 1
+        // `_` is no `\w` there.
+        let not = d == 'W' || d == 'S'
+        if d == 'w' || d == 'W' || d == 's' || d == 'S' {
+            set = none_set(not)
+            let some = class_of(if d == 'w' || d == 'W' { "alnum" } else { "space" })
+            for k in 0..some.len() / 2 { put_range(mut set, some[2 * k], some[2 * k + 1], !not) }
+            return set
+        }
+        if letter(d) || (d >= '0' && d <= '9') || d <= ' ' || d == '<' || d == '>' || d == '`' || d == '\'' { fail odd_rule() }
+        set[d.to_u64()] = true
+        return set
+    }
+    if !live || c != '[' { set[c.to_u64()] = true; return set }
+    let not = is_at(r, '^')
+    if not { r.i += 1; set = none_set(true) }
+    let first = r.i
+    loop {
+        if r.i >= r.c.len() { fail odd_rule() }
+        let d = r.c[r.i]
+        let l = r.live[r.i]
+        if d == ']' && l && r.i > first { r.i += 1; return set }
+        // A quoted one of these is not always what it seems.
+        if !l && (d == ']' || d == '^' || d == '-' || d == '[') { fail odd_rule() }
+        let next = if r.i + 1 < r.c.len() { r.c[r.i + 1] } else { 0u8 }
+        if d == '[' && (next == '.' || next == '=') { fail odd_rule() }
+        if d == '[' && next == ':' {
+            let e = r.i + 2
+            while e < r.c.len() && letter(r.c[e]) { e += 1 }
+            if e + 1 >= r.c.len() || r.c[e] != ':' || r.c[e + 1] != ']' { fail odd_rule() }
+            let some = class_of(std.bytes.to_str(r.c[r.i + 2..e]) catch { _ => "" })
+            if some.len() == 0 { fail odd_rule() }
+            for k in 0..some.len() / 2 { put_range(mut set, some[2 * k], some[2 * k + 1], !not) }
+            r.i = e + 2
+            // `[[:x:]-z]`
+            if is_at(r, '-') && !(r.i + 1 < r.c.len() && r.c[r.i + 1] == ']') { fail odd_rule() }
+            continue
+        }
+        if next == '-' && r.i + 2 < r.c.len() && !(r.c[r.i + 2] == ']' && r.live[r.i + 2]) {
+            let hi = r.c[r.i + 2]
+            if !r.live[r.i + 1] || !r.live[r.i + 2] || hi < d || hi == '[' || hi == '\\' || d == '\\' || d == '-' { fail odd_rule() }
+            put_range(mut set, d, hi, !not)
+            r.i += 3
+            if is_at(r, '-') && !(r.i + 1 < r.c.len() && r.c[r.i + 1] == ']') { fail odd_rule() }
+            continue
+        }
+        set[d.to_u64()] = !not
+        r.i += 1
+    }
+}
+
+/// Where rule `k` can end when it begins at one of `from`, all of it in `b[..end]`.
+priv fn ends_at(mut r: Rules, k: u64, b: [u8], from: Vec<bool>, end: u64) -> Vec<bool> fails { Skip } {
+    r.work += end + 1
+    if r.work > RULE_WORK { fail Skip { why: "a regular expression that takes long" } }
+    let op = r.all[k].op
+    let out: Vec<bool> = []
+    if op == 'x' {
+        out.push(false)
+        let set: [bool] = r.all[k].set
+        for i in 0..end { out.push(from[i] && set[b[i].to_u64()]) }
+        return out
+    }
+    if op == '^' || op == '$' { for i in 0..end + 1 { out.push(from[i] && i == (if op == '^' { 0 } else { b.len() })) }; return out }
+    let kids = r.all[k].kids.clone()
+    if op == '(' { return ends_at(mut r, kids[0], b, from, end)? }
+    if op == '.' { let now = from.clone(); for x in kids { now = ends_at(mut r, x, b, now, end)? }; return now }
+    if op == '|' {
+        for _ in 0..end + 1 { out.push(false) }
+        for x in kids { let now = ends_at(mut r, x, b, from, end)?; for i in 0..end + 1 { if now[i] { out[i] = true } } }
+        return out
+    }
+    out = ends_at(mut r, kids[0], b, from, end)?
+    if op == '?' { for i in 0..end + 1 { if from[i] { out[i] = true } }; return out }
+    // `+`: again from wherever it got to for the first time.
+    let fresh = out.clone()
+    loop {
+        let now = ends_at(mut r, kids[0], b, fresh, end)?
+        let more = false
+        for i in 0..end + 1 { fresh[i] = now[i] && !out[i]; if fresh[i] { out[i] = true; more = true } }
+        if !more { return out }
+    }
+}
+
+priv fn only(at: u64, end: u64) -> Vec<bool> { let v: Vec<bool> = []; for i in 0..end + 1 { v.push(i == at) }; v }
+priv fn last_of(v: Vec<bool>) -> Option<u64> { let r: Option<u64> = .None; for i in 0..v.len() { if v[i] { r = .Some(i) } }; r }
+
+/// Rule `k` takes `b[at..end]`: what its groups have of that.
+priv fn share_out(mut r: Rules, k: u64, b: [u8], at: u64, end: u64, mut got: Vec<(u64, u64)>) fails { Skip } {
+    let op = r.all[k].op
+    if op == 'x' || op == '^' || op == '$' { return }
+    let kids = r.all[k].kids.clone()
+    if op == '(' { got[r.all[k].n] = (at, end); share_out(mut r, kids[0], b, at, end, mut got)?; return }
+    if op == '?' { if ends_at(mut r, kids[0], b, only(at, end), end)?[end] { share_out(mut r, kids[0], b, at, end, mut got)? }; return }
+    if op == '|' {
+        for x in kids { if ends_at(mut r, x, b, only(at, end), end)?[end] { share_out(mut r, x, b, at, end, mut got)?; return } }
+        return
+    }
+    if op == '+' {
+        // Each time as much as it can. The groups have what the last time took.
+        let before = at
+        let now = at
+        let stuck = false
+        loop {
+            let next = last_of(ends_at(mut r, kids[0], b, only(now, end), end)?)
+            let .Some(e) = next else { stuck = true; break }
+            if e == now { break }
+            before = now
+            now = e
+        }
+        if stuck { if now < end { fail odd_rule() }; share_out(mut r, kids[0], b, before, now, mut got)? } else { share_out(mut r, kids[0], b, now, now, mut got)? }
+        return
+    }
+    let now = at
+    for n in 0..kids.len() {
+        if n + 1 == kids.len() { share_out(mut r, kids[n], b, now, end, mut got)?; return }
+        let ends = ends_at(mut r, kids[n], b, only(now, end), end)?
+        let e = end + 1
+        loop {
+            if e == now { fail odd_rule() }
+            e -= 1
+            if !ends[e] { continue }
+            let rest = only(e, end)
+            for x in kids[n + 1..] { rest = ends_at(mut r, x, b, rest, end)? }
+            if rest[end] { break }
+        }
+        share_out(mut r, kids[n], b, now, e, mut got)?
+        now = e
+    }
+}
+
+/// What `text` has for the whole of the pattern and for each group, or nothing. `live` says which bytes of it were not quoted.
+pub fn regular(pattern: [u8], live: Vec<bool>, text: str) -> Option<Vec<str>> fails { Skip } {
+    let b = std.bytes.of_str(text)
+    if !std.bytes.is_ascii(b) || !std.bytes.is_ascii(pattern) { fail Skip { why: "=~ and letters beyond ASCII" } }
+    if pattern.len() == 0 { fail odd_rule() }
+    let r = Rules { c: pattern.to_vec(), live: live.clone() }
+    let top = either_of(mut r, 0)?
+    if r.i < r.c.len() { fail odd_rule() }
+    let n = b.len()
+    // Whether it can begin in the first `k` places is looked at by halves.
+    let lo: u64 = 0
+    let hi = n + 1
+    let some = none_until(n + 1, n)
+    if last_of(ends_at(mut r, top, b, some, n)?) is .None { return .None }
+    while hi - lo > 1 {
+        let k = (lo + hi) / 2
+        if last_of(ends_at(mut r, top, b, none_until(k, n), n)?) is .Some(_) { hi = k } else { lo = k }
+    }
+    let end = last_of(ends_at(mut r, top, b, only(lo, n), n)?) ?? return .None
+    let got: Vec<(u64, u64)> = [(lo, end)]
+    for _ in 0..r.groups { got.push((0, 0)) }
+    share_out(mut r, top, b, lo, end, mut got)?
+    let out: Vec<str> = []
+    for g in got { out.push(text[g.0..g.1].clone()) }
+    .Some(out)
+}
+
+priv fn none_until(k: u64, n: u64) -> Vec<bool> { let v: Vec<bool> = []; for i in 0..n + 1 { v.push(i < k) }; v }

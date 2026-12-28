@@ -75,7 +75,7 @@ uint64_t bloodsh_row(uint64_t client, const uint8_t *in, size_t in_len, const ui
 }
 
 // One more of them. `how`: 1 is `2>/dev/null`, 2 is `2>&1` and 4 is `>/dev/null`;
-// 8 asks a client how each of them ended, see `run_row`. What is above the lowest byte are the seconds it may take, which only a client looks at.
+// 8 asks a client how each of them ended, see `run_row`. What is above the lowest byte are the milliseconds it may take, which only a client looks at.
 void bloodsh_add(uint64_t run, const uint8_t *exe, size_t exe_len, const uint8_t *line, size_t line_len, const uint8_t *dir, size_t dir_len, const uint16_t *vars, size_t vars_len, uint64_t how) {
     Run *r = (Run *)(uintptr_t)run;
     if (r->count == ROW) { r->started = -1; return; }

@@ -113,7 +113,7 @@ static wchar_t *command_of(const wchar_t *p, int *login) {
 }
 
 // What the daemon is asked to run: a command, or the text of a script with its name and words, each with a zero in front.
-typedef struct { uint8_t *cmd, *words, *input; uint32_t cmd_len, words_len, input_len; int fed; } Task;
+typedef struct { uint8_t *cmd, *words, *input; uint32_t cmd_len, words_len, input_len; int fed, big; } Task;
 
 static uint8_t *text_of(const wchar_t *s, uint32_t *len) {
     size_t room = wcslen(s) * 3 + 1;
@@ -309,7 +309,7 @@ static DWORD run_row(const wchar_t *t) {
         const wchar_t *exe = t + 2, *line = exe + wcslen(exe) + 1, *dir = line + wcslen(line) + 1, *vars = dir + wcslen(dir) + 1;
         for (t = vars; *t; t += wcslen(t) + 1) {}
         t++;
-        // `|5|C:\\x.exe` may take 5 seconds: a group of its own, so that what it started ends with it.
+        // `|500|C:\\x.exe` may take 500 milliseconds: a group of its own, so that what it started ends with it.
         if (*exe == '|') limit = wcstoul(exe + 1, (wchar_t **)&exe, 10), exe++, own = CreateJobObjectW(NULL, NULL);
         HANDLE to = NULL;
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
@@ -327,7 +327,7 @@ static DWORD run_row(const wchar_t *t) {
     }
     let_go(read), let_go(said), let_go(none);
     for (int i = 0; i < n; i++) {
-        int late = WaitForSingleObject(proc[i], own ? limit * 1000 : INFINITE) == WAIT_TIMEOUT;
+        int late = WaitForSingleObject(proc[i], own ? limit : INFINITE) == WAIT_TIMEOUT;
         if (late) TerminateJobObject(own, 1), WaitForSingleObject(proc[i], 5000);
         if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = late ? 124 : as_bash(code);
         else if (each && i < 2) {
@@ -537,6 +537,7 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         Ask *a = (Ask *)b;
         *a = (Ask){.magic = ASK_MAGIC};
         if (t->fed) a->how |= ASK_FED;
+        else if (t->big) a->how |= ASK_TYPED | ASK_BIG;
         else if (has_input()) a->how |= ASK_TYPED;
         if (strict) a->how |= ASK_NOBASH;
         if (same_file(out, err)) a->how |= ASK_MERGED;
@@ -553,7 +554,7 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         a->cmd = t->cmd_len, memcpy(p, t->cmd, t->cmd_len), p += t->cmd_len;
         a->vars = (uint32_t)v * 2, memcpy(p, vars, v * 2), p += v * 2;
         if (t->words_len) a->how |= ASK_SCRIPT, a->words = t->words_len, memcpy(p, t->words, t->words_len), p += t->words_len;
-        if (t->input_len) a->input = t->input_len, memcpy(p, t->input, t->input_len), p += t->input_len;
+        if (t->input_len && !t->big) a->input = t->input_len, memcpy(p, t->input, t->input_len), p += t->input_len;
         *size = (DWORD)(p - b);
         if (!a->dir || !a->cmd) free(b), b = NULL;
     }
@@ -570,12 +571,31 @@ static void let_stay(void) {
 // How much of its input it may have in one piece.
 #define INPUT_MOST (4u << 20)
 
-// Reads all that there is for the command.
+// What was read so far, and then what still comes.
+static HANDLE rest_in, rest_to;
+static DWORD WINAPI hand_on(void *a) {
+    static uint8_t buf[65536];
+    const Task *t = a;
+    DWORD n = t->input_len;
+    int ok = put(rest_to, t->input, n);
+    while (ok && ReadFile(rest_in, buf, sizeof buf, &n, NULL) && n) ok = put(rest_to, buf, n);
+    CloseHandle(rest_to);
+    return 0;
+}
+
+// Reads all that there is for the command. When that is too much, the programs that read it get it from us as it comes.
 static int feed(Task *t) {
     DWORD n = 0;
     if (!(t->input = malloc(INPUT_MOST + 1))) return 0;
     while (t->input_len <= INPUT_MOST && ReadFile(in, t->input + t->input_len, INPUT_MOST + 1 - t->input_len, &n, NULL) && n) t->input_len += n;
-    if (t->input_len > INPUT_MOST) return BECAUSE("more than 4 MB of piped stdin");
+    if (t->input_len > INPUT_MOST) {
+        HANDLE from, thread;
+        rest_in = in;
+        if (!CreatePipe(&from, &rest_to, NULL, 1u << 20)) return 0;
+        if (!(thread = CreateThread(NULL, 0, hand_on, t, 0, NULL))) return 0;
+        CloseHandle(thread), in = from;
+        return t->big = 1;
+    }
     return t->fed = 1;
 }
 
@@ -610,7 +630,7 @@ static int ask(Task *t, int login, int flag, int quick) {
                 continue;
             }
             if (head[0] == SAY_CODE && n == 4 && get(pipe, &code, 4)) { let_stay(); return (int)code; }
-            if (head[0] == SAY_FEED && !n && !t->fed) {
+            if (head[0] == SAY_FEED && !n && !t->fed && !t->big) {
                 CloseHandle(pipe), free(b);
                 return feed(t) ? ask(t, login, flag, quick) : -1;
             }

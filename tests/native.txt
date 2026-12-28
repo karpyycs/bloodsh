@@ -730,3 +730,55 @@ a=(1 2 3); echo "${a[@]:1}" > out; cat out; for i in "${!a[@]}"; do echo "$i" >>
 echo ${@:0:1}; a=(q); a[0]=; echo "[${a[@]}]" ${#a[@]}; echo "${a[*]}" "${#a}"; a+=x; echo ${a[0]}
 %%
 f(){ local a=(1 2) i; for i in ${!a[@]}; do local v=${a[i]}; echo $i$v; done; unset 'a[0]'; echo ${a[@]}; }; f; echo ${a-none}${i-none}
+%%
+[[ "hello-123" =~ ([a-z]+)-([0-9]+) ]] && echo "${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:${#BASH_REMATCH[@]}:$BASH_REMATCH"
+%%
+[[ abc =~ x ]]; echo "$? ${#BASH_REMATCH[@]} [${BASH_REMATCH[0]}]"
+%%
+[[ ab =~ (a)|(b) ]]; echo "${#BASH_REMATCH[@]} [${BASH_REMATCH[2]}]"
+%%
+[[ ab =~ (x)?b ]]; echo "${#BASH_REMATCH[@]} [${BASH_REMATCH[1]}]"
+%%
+[[ "a.c" =~ a"."c ]] && echo q1; [[ abc =~ a"."c ]] || echo q2; [[ abc =~ "a.c" ]] || echo q3
+%%
+p='^a.c$'; [[ abc =~ $p ]] && echo v1; [[ abc =~ "$p" ]] || echo v2
+%%
+[[ abc =~ (a(b))(c) ]]; echo "${BASH_REMATCH[@]}"; [[ abcabc =~ (a|ab)(c|bcd)* ]]; echo "${BASH_REMATCH[@]}"
+%%
+[[ xabcy =~ a|ab|abc ]]; echo "long: $BASH_REMATCH"; [[ foobar =~ (fo|foo)(bar)? ]]; echo "${BASH_REMATCH[*]}"
+%%
+[[ abc =~ b && x == x ]]; echo $?; [[ a =~ a ]] && [[ b =~ x ]]; echo "${#BASH_REMATCH[@]}"
+%%
+[[ ab12 =~ [0-9]+$ ]]; echo $BASH_REMATCH; [[ "x y" =~ ^(.*)\ (.*)$ ]]; echo "${BASH_REMATCH[2]}"; v=lit; [[ "lit+" =~ $v"+" ]]; echo $?
+%%
+[[ foo =~ ^(f)(o)*$ ]]; echo "${BASH_REMATCH[@]}"; [[ ! foo =~ xx ]]; echo $?; [[ ab =~ (a*)(ab)*(b*) ]]; echo "${BASH_REMATCH[1]}|${BASH_REMATCH[2]}|${BASH_REMATCH[3]}"
+%%
+f(){ [[ q1 =~ ([0-9]) ]]; }; f; echo ${BASH_REMATCH[1]}; (  [[ q2 =~ ([0-9]) ]] ); echo ${BASH_REMATCH[1]}
+%%
+r(){ [[ $1 =~ $2 ]]; local c=$?; echo "$1 =~ $2 -> $c ${#BASH_REMATCH[@]} <${BASH_REMATCH[*]}>"; }; r aa '(a*)+'; r aab '(a*)*b'; r abab '(ab?)*'; r xay 'x(a|b)?y'; r aaa '(a){2}'; r abc '(a)|(b)|(c)'; r 'a+b' 'a\+b'; r 'x-y' '[x-]-'; r ']' '[]]'; r foo '^f|x'; r foo 'x|o$'; r 'a^b' 'a^b'; r 'k=v=w' '^([^=]+)=(.*)$'; r a1 '\w1'; r 'a b' 'a\sb'; r 1.2.3 '^([0-9]+)\.([0-9]+)\.([0-9]+)$'
+%%
+[[ "a b" =~ (a b) ]]; echo "par $?"; [[ q =~ (q) ]]; [[ b == b ]]; echo "keep ${#BASH_REMATCH[@]}"; [[ ! a =~ b ]]; echo "neg $?"; [[ a$ =~ a$ ]]; echo "d $?"; [[ 'a#b' =~ a#b ]]; echo "h $?"; [[ d =~ \d ]]; echo "$?"; [[ a1 =~ \w1 ]]; echo "$?"
+%%
+for c in a Z 5 _ - ' ' . '$' '['; do for p in '[[:alpha:]]' '[[:punct:]]' '[[:print:]]' '[[:graph:]]' '[![:digit:]]' '[[:alpha:]_-]' '[a[:digit:]]' '[[:word:]]' '[[:space:]]' '[[:xdigit:]]' '[^[:lower:][:upper:]]'; do case $c in $p) echo -n 1;; *) echo -n 0;; esac; done; echo; done
+%%
+timeout 5 nosuch; echo $?; timeout 0.05 sleep 1; echo $?; timeout .1 sleep 1; echo $?; timeout 0.2s sleep 1; echo $?; timeout 0.5 echo hi; timeout 1.5m echo m; timeout 5 nosuch 2>/dev/null; echo $?; timeout 5 nosuch 2>&1 | cat; echo ${PIPESTATUS[@]}; timeout 3 sleep 0.01; echo $?
+%%
+timeout 0.3 python -c "import time; print(1, flush=True); time.sleep(5)"; echo $?; timeout 0.3 python -c "import time; print(1, flush=True); time.sleep(5)" | cat; echo ${PIPESTATUS[0]}
+%%
+v=1.22.3; if [[ $v =~ ^([0-9]+)\.([0-9]+) ]]; then major=${BASH_REMATCH[1]} minor="${BASH_REMATCH[2]}"; echo $((major*100+minor)); fi; for u in https://a.b/c http://x/y ftp:q; do [[ $u =~ ^(https?)://([^/]+)/(.*)$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}" || echo "no $u"; done; echo "last ${#BASH_REMATCH[@]}"
+%%
+f(){ [[ $1 =~ ^--([a-z-]+)=(.*)$ ]] || return 1; echo "${BASH_REMATCH[1]} -> ${BASH_REMATCH[2]}"; }; f --out-dir=x/y; f -v; echo $?; [[ ab =~ a && b =~ (b) ]]; echo ${#BASH_REMATCH[@]}; [[ ab =~ x || b =~ (b) ]]; echo ${#BASH_REMATCH[@]}
+%%
+[[ foo12 =~ ([a-z]+)([0-9]+) ]]; python -c 'print(1)'; trap : EXIT; echo "${BASH_REMATCH[@]}"; [[ z =~ (z) ]]; echo ${BASH_REMATCH[1]}
+%%
+s="a1b22c333"; while [[ $s =~ ([0-9]+)(.*)$ ]]; do echo "${BASH_REMATCH[1]}"; s=${BASH_REMATCH[2]}; done; [[ "$(cat a.txt)" =~ two ]] && echo multi; re="t(w)o"; [[ $(cat a.txt) =~ $re ]] && echo "${BASH_REMATCH[1]}"; [[ x =~ $(echo x) ]]; echo $?
+%%
+[[ "" =~ ^$ ]] && echo e; [[ $nope =~ ^[[:space:]]*$ ]] && echo blank; [[ aaa =~ ^a{2,3}$ ]]; echo $?; [[ aaaa =~ ^a{2,3}$ ]]; echo $?; [[ a@b.co =~ ^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] && echo mail; [[ 2024-01-31 =~ ^([0-9]{4})-([0-9]{2})-([0-9]{2})$ ]] && echo "${BASH_REMATCH[*]:1}"
+%%
+for c in a 5 _ ' ' '$'; do case $c in [[:word:]]) echo w;; [[:blank:]]) echo b;; [[:cntrl:][:punct:]]) echo p;; esac; done
+%%
+touch a1 B2 _x 3z 'x y' c-d; echo [[:alpha:]]* ; echo [[:digit:]]* [![:alpha:]]* [[:upper:]][0-9] *[[:space:]]*; echo [a-c]* [ab]1 [b-]* [!a-z]* ; for f in [a-c]?; do echo "<$f>"; done; echo [q]zz a[0] src/[m]*.py
+%%
+touch a1 b1 _x 3z; ls -d [ab]*; wc -l [ab].txt; rm [_3]*; ls; a=(x); unset a[0]; echo ${#a[@]}; cat [[:lower:]].txt | wc -l; for f in *.[tp][xy]*; do echo $f; done; python say.py [ab].txt
+%%
+touch é ab1; echo [ab]b[[:digit:]] [[:alpha:]][[:alpha:]][[:digit:]]; ls [[:lower:]]?1

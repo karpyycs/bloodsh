@@ -44,13 +44,18 @@ priv fn starts(s: Step) -> bool {
 /// `timeout` starts a program, never what Bash or we have under that name.
 priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs", "env"], name)) }
 
-/// `timeout 5 node x`, `timeout 2m x`: the seconds. Other forms are the real one's.
+/// `timeout 5 node x`, `timeout 0.5s x`, `timeout 2m x`: the milliseconds. Other forms are the real one's.
 priv fn time_of(s: Step) -> Option<u64> {
     if s.words.len() < 3 || !may_time(fixed(s.words[2]) ?? "") { return .None }
     let t = fixed(s.words[1])?
-    let n = whole(if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() })?
-    if t.ends_with("m") && n < 60 { n *= 60 }
-    if n > 0 && n < 3_600 { .Some(n.to_u64()) } else { .None }
+    let parts = (if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() }).split(".")
+    if parts.len() > 2 || (parts.len() == 2 && (parts[1].len() == 0 || parts[1].len() > 6)) { return .None }
+    // In millionths.
+    let n: u64 = 0
+    if parts.len() == 1 || parts[0] != "" { n = number(parts[0])?; if parts[0].len() > 6 { return .None }; n *= 1_000_000 }
+    if parts.len() == 2 { let part = parts[1].clone(); while part.len() < 6 { part.push("0") }; n += number(part)? }
+    if t.ends_with("m") { n *= 60 }
+    if n > 0 && n < 3_600_000_000 { .Some((n + 999) / 1_000) } else { .None }
 }
 
 /// Programs that come to an end by themselves, however little of their output is wanted.
@@ -434,6 +439,14 @@ priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
     for w in s.words[1..] { if (fixed(w) ?? "").starts_with("--c") && name == "sort" { return false } }
     let exe = find_exe(ctx.sh, name, ctx.cwd) ?? return false
     of_git(ctx.sh, exe)
+}
+
+/// Whether it is a `sed` or `awk` of Git's for input that is too much for ours.
+priv fn may_stream(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
+    if !ctx.sh.big || s.real || !(s.act is .Plain) || s.call || s.words.len() < 2 || s.input.len() > 0 { return false }
+    let name = fixed(s.words[0]) ?? return false
+    if name != "sed" && name != "awk" && name != "gawk" { return false }
+    of_git(ctx.sh, find_exe(ctx.sh, name, ctx.cwd) ?? return false)
 }
 
 /// Whether the command is in a variable, as in `$cmd x` and `"$${cmd[@]}"`: what it is shows when it runs.
@@ -1206,7 +1219,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             flush_early(mut own, mut made)
             if s.input.len() > 0 && !s.here { let f = one(here, s.input[0].bits, mut own, tag)?; if f != "/dev/null" { let _ = read(here, f)? } }
             // Where the output goes counts for nothing: it has none.
-            grumble(complaint(here, own, s, l.0)?, s, mut own, mut made)?
+            grumble(if l.0.starts_with("\u{1}") { "${l.0[1..]}\n" } else { complaint(here, own, s, l.0)? }, s, mut own, mut made)?
             own.code = l.1
         } else if starts(s) || writer(s) || tees(s) {
             // Another program starts long after that was said, so it stays in front.
@@ -1317,6 +1330,15 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 if later != "" { speak(later, mut st, mut out); g.mark = out.len() }
                 g.errs = st.errs.clone()
             }
+        } else if k == 0 && may_stream(here, s) && input.feed is .None && !input.shut {
+            // Both could start programs themselves, and Bash for that. What ours understands does not: it has a look
+            // at it with nothing to read.
+            let peek = own.clone()
+            let none = Input { data: std.bytes.Bytes.new(), feed: .Pipe }
+            let shown = std.bytes.Bytes.new()
+            run_act(here, s, mut peek, mut none, false, "$tag-l", mut shown)?
+            p.steps[k].real = true
+            continue
         } else if has_real(here, s) {
             // Nothing has changed when ours can't do it: then Git's own program does.
             let pos = input.pos
@@ -1387,9 +1409,32 @@ priv fn as_gzip(sh: Shell, words: Vec<Word>) -> Vec<Word> needs { std.sys.Fs } {
     words.clone()
 }
 
+/// How GNU programs quote a name: that depends on the language.
+priv fn quotes_of(ctx: Ctx) -> Option<(str, str)> {
+    for w in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let v = std.text.ascii_upper_str(of_vars(ctx.sh.direct, w) ?? "")
+        if v == "" { continue }
+        if v == "C" || v == "POSIX" { return .Some(("'", "'")) }
+        // Another language may have words of its own.
+        return if v.starts_with("EN") && (v.contains("UTF-8") || v.contains("UTF8")) { .Some(("\u{2018}", "\u{2019}")) } else { .None }
+    }
+    .Some(("'", "'"))
+}
+
 /// What Bash says of a program that is not there, and `$?`. None when there is one, or it is not certain.
 priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs } fails { Skip } {
     let name = fixed(s.words[0]) ?? return .None
+    if name == "timeout" && s.words.len() > 2 && time_of(s) is .Some(_) {
+        // Only a plain name: `./x` may be there and be no program.
+        let what = fixed(s.words[2]) ?? return .None
+        let (open, close) = quotes_of(ctx) ?? return .None
+        let bare = s.clone()
+        bare.words = s.words[2..].to_vec()
+        let plain_name = what.len() > 0
+        for c in std.bytes.of_str(what) { if !letter(c) && !(c >= '0' && c <= '9') && c != '-' && c != '_' && c != '.' { plain_name = false } }
+        if !plain_name || !(missing(ctx, st, bare)? is .Some(_)) { return .None }
+        return .Some(("\u{1}timeout: failed to run command $open$what$close: No such file or directory", 127))
+    }
     if name == "timeout" || name == "git" || name.contains("\\") { return .None }
     for f in st.funcs { if f.name == "command_not_found_handle" { return .None } }
     if name.contains("/") {
@@ -1588,8 +1633,8 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
     let all = ctx.until - now
-    let short = own > 0 && own * 1_000_000_000 < all
-    c.timeout_ns = if short { own * 1_000_000_000 } else { all }
+    let short = own > 0 && own * MS < all
+    c.timeout_ns = if short { own * MS } else { all }
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
     let apart = piped && !s.merge
     c.stdout = if s.silent { .Null } else { .File { path: "$log.out" } }

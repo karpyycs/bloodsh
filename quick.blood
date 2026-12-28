@@ -168,7 +168,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
     if reads && sh.client != 0 {
         // Where one of ours can't do it, Git's own may: that is for the other way.
         let real = false
-        for c in list { for p in c.pipes { for s in p.steps { if has_real(ctx, s) { real = true } } } }
+        for c in list { for p in c.pipes { for s in p.steps { if has_real(ctx, s) || may_stream(ctx, s) { real = true } } } }
         if real {
             let again = Input { data: input.data.clone(), pos: input.pos, feed: input.feed.clone(), shared: input.shared, shut: input.shut }
             let before = st.clone()
@@ -306,7 +306,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
                 for t in tests { uses(t.list, mut reads, mut sets) }
                 for t in bodies { uses(t.list, mut reads, mut sets) }
             },
-            .Test { conds } => for c in conds { for w in c.words { uses_bits(w.bits, mut reads, mut sets) } },
+            .Test { conds } => for c in conds { if by_rule(c.words) { sets.push("BASH_REMATCH") }; for w in c.words { uses_bits(w.bits, mut reads, mut sets) } },
             .Case { word, arms } => {
                 uses_bits(word.bits, mut reads, mut sets)
                 for a in arms { for w in a.pats { uses_bits(w.bits, mut reads, mut sets) }; uses(a.body, mut reads, mut sets) }
@@ -673,7 +673,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
             let code: u64 = 0
             for c in conds {
                 let go = match c.link { .First => true, .And => code == 0, .Or => code != 0 }
-                if go { let own = st.clone(); code = if judge(ctx, c.words, mut own, tag)? { 0 } else { 1 } }
+                if go { let own = st.clone(); code = if judge(ctx, c.words, mut own, tag)? { 0 } else { 1 }; if by_rule(c.words) { set_raw(mut st, "BASH_REMATCH", raw_value(own, "BASH_REMATCH") ?? "") } }
             }
             st.code = code
         },
@@ -802,12 +802,25 @@ priv fn home(ctx: Ctx) -> str fails { Skip } {
     fail Skip {}
 }
 
+/// Whether it is `[[ x =~ y ]]`.
+pub fn by_rule(words: Vec<Word>) -> bool { words.len() > 2 && (fixed(words[words.len() - 2]) ?? "") == "=~" }
+
 /// One condition of `[[ ]]`: nothing in it is split or turned into file names.
 priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let n = words.len()
     let op = if n > 2 { fixed(words[n - 2]) ?? "" } else { "" }
     let args: Vec<str> = ["test"]
     for i in 0..n - 1 { args.push(one(ctx, words[i].bits, mut st, "$tag-c$i")?) }
+    if op == "=~" {
+        if n == 4 && args[1] != "!" { fail Skip { why: "[[ ]] with 4 words" } }
+        let p = std.bytes.Bytes.new()
+        let live: Vec<bool> = []
+        let bits = words[n - 1].bits
+        for i in 0..bits.len() { for c in std.bytes.of_str(fill(ctx, bits[i], mut st, "$tag-c-$i")?) { p.push_byte(c); live.push(is_live(bits[i])) } }
+        let got = regular(p.view_of(), live, args[n - 2])?
+        set_raw(mut st, "BASH_REMATCH", list_of_items(got ?? []))
+        return (got is .Some(_)) != (n == 4)
+    }
     if op != "=" && op != "==" && op != "!=" {
         args.push(one(ctx, words[n - 1].bits, mut st, "$tag-c")?)
         return check(ctx, args)?
@@ -837,6 +850,10 @@ priv fn fits(ctx: Ctx, bits: Vec<Bit>, text: str, mut st: State, tag: str) -> bo
     let wide = !std.bytes.is_ascii(left) || !std.bytes.is_ascii(p.view_of())
     // What counts as one letter depends on Bash's locale.
     if wide { for x in pats { if x is .Any || x is .Set { .. } { fail Skip { why: "`?` or [...] and letters beyond ASCII" } } } }
+    all_fit(pats, left)
+}
+
+priv fn all_fit(pats: Vec<Pat>, left: [u8]) -> bool {
     let i: u64 = 0
     let j: u64 = 0
     let star: Option<u64> = .None
@@ -847,6 +864,15 @@ priv fn fits(ctx: Ctx, bits: Vec<Bit>, text: str, mut st: State, tag: str) -> bo
     }
     while i < pats.len() && pats[i] is .Star { i += 1 }
     i == pats.len()
+}
+
+/// Whether a name beyond ASCII might fit, with each such letter as one or as several, and in any set or none.
+priv fn could_fit(pats: Vec<Pat>, name: [u8]) -> bool {
+    let any: Vec<Pat> = []
+    for x in pats { any.push(if x is .Set { .. } { Pat.Any } else { x.clone() }) }
+    let short: Vec<u8> = []
+    for c in name { if (c & 0xC0u8) != 0x80u8 { short.push(c) } }
+    all_fit(any, name) || all_fit(any, short)
 }
 
 priv fn takes(p: Pat, c: u8) -> bool {
@@ -878,7 +904,17 @@ priv fn pattern_of(p: [u8], live: Vec<bool>) -> Vec<Pat> fails { Skip } {
         let first = k
         // The first `]` is one of the letters.
         while k < p.len() && !(p[k] == ']' && live[k] && k > first) {
-            if p[k] == '[' && live[k] && k + 1 < p.len() && (p[k + 1] == ':' || p[k + 1] == '=' || p[k + 1] == '.') { fail Skip { why: "[[:class:]] in a pattern" } }
+            if p[k] == '[' && live[k] && k + 1 < p.len() && (p[k + 1] == ':' || p[k + 1] == '=' || p[k + 1] == '.') {
+                let e = k + 2
+                while e < p.len() && live[e] && letter(p[e]) { e += 1 }
+                let some: [u8] = if p[k + 1] == ':' && e + 1 < p.len() && p[e] == ':' && p[e + 1] == ']' && live[k + 1] && live[e] && live[e + 1] { class_of(std.bytes.to_str(p[k + 2..e]) catch { _ => "" }) } else { b"" }
+                if some.len() == 0 { fail Skip { why: "a class of this kind in [...]" } }
+                for n in 0..some.len() / 2 { from.push(some[2 * n]); to.push(some[2 * n + 1]) }
+                k = e + 2
+                // `[[:x:]-z]`
+                if k + 1 < p.len() && p[k] == '-' && !(p[k + 1] == ']' && live[k + 1]) { fail Skip { why: "an odd range in [...]" } }
+                continue
+            }
             from.push(p[k])
             if k + 2 < p.len() && p[k + 1] == '-' && live[k + 1] && !(p[k + 2] == ']' && live[k + 2]) {
                 // `[a-[:x:]]` and the other way round are nobody's to guess.
@@ -1361,6 +1397,7 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         if v is .Some(x) { if !is_ours(x) { return v } }
         return .Some("/usr/bin/bash")
     }
+    if name == "BASH_REMATCH" { return .None }
     if !may_set(name) { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
@@ -1622,11 +1659,15 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
     let b = std.bytes.of_str(text)
     let drive: u64 = if b.len() > 3 && b[2] == '/' && ((b[0] == '/' && letter(b[1])) || (letter(b[0]) && b[1] == ':')) { 3 } else if text.starts_with("/tmp/") { 5 } else { 0 }
     let rest = text[drive..].clone()
-    if rest.starts_with("/") || rest.contains(":") || rest.contains("//") { fail Skip {} }
+    if rest.starts_with("/") || rest.replace("[:", "").replace(":]", "").contains(":") || rest.contains("//") { fail Skip {} }
     let found: Vec<str> = [text[..drive].clone()]
     let parts = rest.split("/")
     for k in 0..parts.len() {
         let last = k + 1 == parts.len()
+        let sets = parts[k].contains("[")
+        let all: Vec<bool> = []
+        for _ in 0..parts[k].len() { all.push(true) }
+        let pats: Vec<Pat> = if sets { pattern_of(std.bytes.of_str(parts[k]), all)? } else { [] }
         let more: Vec<str> = []
         for base in found {
             if !wild(parts[k]) {
@@ -1638,7 +1679,13 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
             let dir = if base.len() == 0 { ctx.cwd.clone() } else if base == "/tmp/" { folder(ctx.sh.tmp) } else { winpath(ctx, base)? }
             for e in std.sys.Fs.list(dir) catch { _ => continue } {
                 if e.name.starts_with(".") && !parts[k].starts_with(".") { continue }
-                if !matches(std.bytes.of_str(parts[k]), std.bytes.of_str(e.name)) { continue }
+                let name = std.bytes.of_str(e.name)
+                if sets && !std.bytes.is_ascii(name) {
+                    // What a set takes there depends on Bash's locale. Most names fit in no way at all.
+                    if !std.bytes.is_ascii(std.bytes.of_str(parts[k])) || could_fit(pats, name) { fail Skip { why: "[...] and file names beyond ASCII" } }
+                    continue
+                }
+                if !(if sets { all_fit(pats, name) } else { matches(std.bytes.of_str(parts[k]), name) }) { continue }
                 if last { more.push("$base${e.name}") } else if e.kind is .Dir { more.push("$base${e.name}/") }
             }
         }
@@ -1721,7 +1768,7 @@ pub fn unix(move data: std.bytes.Bytes) -> std.bytes.Bytes {
     out
 }
 
-priv fn wild(s: str) -> bool { s.contains("*") || s.contains("?") }
+priv fn wild(s: str) -> bool { s.contains("*") || s.contains("?") || s.contains("[") }
 
 /// Whether `s` fits a pattern of plain bytes, `*` and `?`.
 pub fn matches(p: [u8], s: [u8]) -> bool {

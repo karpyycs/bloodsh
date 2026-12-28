@@ -664,6 +664,10 @@ priv fn conds_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Cond> fails { Skip } {
             blanks(b, mut p)
             let c = byte(b, p.i)
             if word_here(b, p.i, "]]") || c == '&' || c == '|' { break }
+            if (words.len() == 2 || words.len() == 3) && (fixed(words[words.len() - 1]) ?? "") == "=~" {
+                words.push(rule_word(b, mut p, depth)?)
+                continue
+            }
             if ends_word(b, p.i) { fail Skip {} }
             p.pattern = true
             let w = word_of(b, mut p, depth)?
@@ -682,6 +686,63 @@ priv fn conds_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Cond> fails { Skip } {
     }
 }
 
+/// What stands behind `=~`: `(`, `|` and the like belong to it, and so does a space between `(` and `)`.
+priv fn rule_word(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
+    let w = Word { bits: [] }
+    let open: u64 = 0
+    if byte(b, p.i) == '~' { fail Skip { why: "~ behind =~" } }
+    while p.i < b.len() {
+        let c = b[p.i]
+        let next = byte(b, p.i + 1)
+        if open == 0 && (c == ' ' || c == '\t' || c == '\n') { break }
+        if c == '\n' || c == '\r' || c == '&' || c == ';' || c == '<' || c == '>' || c == '`' || (c == '|' && next == '|') || (c == ')' && open == 0) { fail Skip { why: "a regular expression with `${here_is(b, p.i)}`" } }
+        if c == '(' { open += 1 } else if c == ')' { open -= 1 }
+        if c == '$' && !(letter(next) || next == '_' || next == '{' || next == '(' || next == '?' || next == '#' || next == '@' || next == '*' || next == '$' || next == '!' || next == '-' || next == '\'' || next == '"' || (next >= '0' && next <= '9')) || has_byte("(){}[]| \t", c) {
+            put(mut w, b[p.i..p.i + 1], true)?
+            p.i += 1
+            continue
+        }
+        // One piece as in any other word: up to there it has nothing of the above.
+        let end = p.i
+        while end < b.len() && plain(b[end]) { end += 1 }
+        if end > p.i { put(mut w, b[p.i..end], true)?; p.i = end; continue }
+        if c == '\\' {
+            if p.i + 1 >= b.len() || next < ' ' { fail Skip {} }
+            put(mut w, b[p.i + 1..p.i + 2], false)?
+            p.i += 2
+        } else if c == '\'' {
+            let e = std.bytes.find_byte(b, p.i + 1, b.len(), '\'')
+            if e >= b.len() { fail Skip { why: "syntax error: no closing '" } }
+            put(mut w, b[p.i + 1..e], false)?
+            p.i = e + 1
+        } else if c == '"' { p.i += 1; quoted_bits(b, mut p, mut w, false, depth)? } else { dollar(b, mut p, mut w, true, depth)? }
+    }
+    if open > 0 || w.bits.len() == 0 { fail Skip { why: "a regular expression of this kind" } }
+    w
+}
+
+/// Where the `[...]` at `i` ends, if it is one for file names with nothing in it that needs more than a look.
+priv fn set_end(b: [u8], i: u64) -> Option<u64> {
+    let k = i + 1
+    if byte(b, k) == '!' || byte(b, k) == '^' { k += 1 }
+    let first = k
+    while k < b.len() {
+        if b[k] == ']' && k > first { return .Some(k + 1) }
+        if b[k] == '[' && byte(b, k + 1) == ':' {
+            k += 2
+            while k < b.len() && letter(b[k]) { k += 1 }
+            if byte(b, k) != ':' || byte(b, k + 1) != ']' { return .None }
+            k += 2
+            continue
+        }
+        if (!plain(b[k]) && b[k] != ']') || b[k] == '/' || b[k] == ',' || b[k] >= 0x80u8 { return .None }
+        k += 1
+    }
+    .None
+}
+
+priv fn has_set(w: Word) -> bool { for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("[") { return true } } }; false }
+
 /// `2>/dev/null`, `>/dev/null`, `2>&1`, `< file`, `<<END` and `<<< text`. And `> file`.
 priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { Skip } {
     let i = p.i
@@ -697,7 +758,7 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         if ends_word(b, p.i) { fail Skip {} }
         p.saw = false
         let w = word_of(b, mut p, depth)?
-        if p.saw { fail Skip {} }
+        if p.saw || (!text && has_set(w)) { fail Skip {} }
         if text { w.bits.push(.Text { s: "\n", live: false }) } else if w.bits.len() == 1 && w.bits[0] is .Text { .. } && !(fixed(w) is .Some(_)) { fail Skip {} }
         s.here = text
         s.input.push(w)
@@ -728,6 +789,7 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
             if s.merge || s.both || ends_word(b, p.i) || (which != '2' && (s.write.len() > 0 || s.silent)) || (which != '1' && (s.errs.len() > 0 || s.quiet)) { fail Skip { why: "several redirects of one output" } }
             p.saw = false
             let w = word_of(b, mut p, depth)?
+            if has_set(w) { fail Skip { why: "file names with [...]" } }
             if p.saw { fail Skip {} }
             if which == '2' { s.errs.push(w); s.errs_more = more } else { s.write.push(w); s.append = more; s.both = which == '&' }
             return true
@@ -799,7 +861,7 @@ pub fn name_at(b: [u8], i: u64) -> str {
 pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" }
 
 /// Arrays that Bash fills itself.
-pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" }
+pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" || name == "BASH_REMATCH" }
 
 /// Names that mean nothing special to Bash or the programs it starts.
 pub fn may_set(name: str) -> bool {
@@ -853,7 +915,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             let from = p.i
             while p.i < n && plain(b[p.i]) { p.i += 1 }
             put(mut w, b[from..p.i], true)?
-        } else if c == '[' && p.pattern { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 } else {
+        } else if c == '[' && p.pattern { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 }  else if c == '[' && set_end(b, p.i) is .Some(e) { put(mut w, b[p.i..e], true)?; p.i = e } else {
             fail Skip { why: match c { '`' => "`...`", '(' => if p.i > 0 && std.bytes.find_byte(std.bytes.of_str("@!+*?"), 0, 5, b[p.i - 1]) < 5 { "extglob patterns" } else { "syntax near `(`" }, '[' => "file names with [...]", '\r' => "Windows line ends in the command", _ => "syntax near `${here_is(b, p.i)}`" } }
         }
     }
