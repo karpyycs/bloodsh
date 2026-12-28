@@ -21,7 +21,8 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
   --help, -h             this text
   --stats [24h|7d|all]   what it did and how much output it saved
   --quick                skips extra Bash compatibility checks for speed
-  --strict-nobash        never starts Git Bash; what only Bash can do is an error
+  --strict-nobash        never starts Git Bash; what only Bash can do is an error:
+                         declare -A, trap, <(...), background &, getopts
   -c "command"           runs one command like bash.exe -c (bloodsh-sh.exe starts faster);
                          --compact, --quick and --strict-nobash go in front of it
   --compact              with -c: shorter lists of files and matches
@@ -110,10 +111,9 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { work(sh, stats, queue, out) }) }
-        // Those may want Bash, so without it another does that.
-        if !sh.nobash && Door.host(0, 1) != 0 {
+        if Door.host(0, 1) != 0 {
             workers.push_linear(fork { hear_calls(calls) })
-            for _ in 0..WORKERS { workers.push_linear(fork { work_calls(calls, shared) }) }
+            for _ in 0..WORKERS { workers.push_linear(fork { work_calls(calls, shared, sh.nobash) }) }
         }
         read_requests(queue)
         // Shells that still wait for an answer get it.

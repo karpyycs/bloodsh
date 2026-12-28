@@ -81,8 +81,9 @@ Good to know:
 
 - Scripts for `sh` or `bash` up to 256 KB run in bloodsh too: `bash.exe build.sh a b`.
 - What bloodsh can't do goes to real Git Bash, often to one that's already waiting. So does anything else you could give `bash.exe`, like `-i` or `-e -c`, and everything if bloodsh can't be reached.
+- opencode's Code Mode, `"experimental": { "full_codemode": true }` in `opencode.json`, works with `sh\bash.exe` too: a script can start many commands at once with `Promise.all` and `tools.shell(...)`. Leave Compact shell output off with it, because scripts read that output.
 - Don't want Bash at all? See [No Bash at all](#no-bash-at-all).
-- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or turn it on in the Settings tab (that puts a file named `compact` beside `bloodsh-sh.exe`). Leave it off if scripts read the output, like opencode's Code Mode does. `BLOODSH_COMPACT=0` always wins.
+- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or turn it on in the Settings tab (that puts a file named `compact` beside `bloodsh-sh.exe`). Leave it off if scripts read the output. `BLOODSH_COMPACT=0` always wins.
 - Quick mode skips the extra checks, like `--quick`. Turn it on in the Settings tab (that puts a file named `quick` beside `bloodsh.exe`, usually `~/.bloodsh/quick`) or set `BLOODSH_QUICK=1`.
 - The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that). [You can start and stop it yourself.](#starting-and-stopping-it)
 - opencode ends everything a failed command started. If that command had just started the background program, commands running at that moment lose it: most are run again by themselves, but one that may have changed something ends with `lost the connection` and exit code 255. Run that one again if it's safe to.
@@ -113,9 +114,11 @@ bloodsh (--strict-nobash): associative arrays (set BLOODSH_NOBASH=0 to allow Git
 
 It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Settings tab. `BLOODSH_NOBASH=0` beats all of them.
 
-- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, arrays like `a=(one two)`, `sleep`, `timeout`, `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
+- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
+- Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`.
 - Tools that come with Git, like `tar`, `gzip`, `perl`, `diff` and `ssh`, are started directly.
-- Not there: associative arrays, `${a[@]:1}`, `trap`, `<(...)`, `(( ))`, background jobs, `getopts`, `[[ =~ ]]`, and starting `bash` or `sh`.
+- Only real Bash can: associative arrays (`declare -A`), `trap`, `<(...)`, background jobs with `&`, `getopts`, and starting `bash` or `sh`. Regular expressions and `[...]` on text beyond ASCII need it too.
+- Piped input can be any size when a program reads it, like `sed`, `awk`, `grep`, `sort` or `python`. For `read` and `$(...)` it's 4 MB at most.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
 - You still need Git for Windows: some of its tools are used directly.
@@ -159,6 +162,8 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 | `--install [app]`, `--uninstall [app]` | adds or removes the MCP server |
 | `--shell-list` | apps it found for the shell |
 | `--shell-install [app]`, `--shell-remove [app]` | makes bloodsh their shell, or puts the old one back |
+| `--shell-path` | Copy path: prints the path to give any other app, and keeps that shell when you remove bloodsh from your apps |
+| `--shell-clear-manual` | takes that back, once no other app uses the path |
 | `--shell-quick on\|off` | Quick mode for MCP and every shell |
 | `--shell-compact on\|off` | shorter lists for every shell |
 | `--shell-nobash on\|off` | No-Bash mode for every shell |

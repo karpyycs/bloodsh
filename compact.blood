@@ -69,8 +69,8 @@ priv fn lists(list: Vec<Chain>, mut seen: Printed) -> bool {
 priv fn step_lists(s: Step, mut seen: Printed) -> bool {
     match s.act {
         .Plain => {},
-        .Test { .. } => return true,
-        .Group { body, .. } | .For { body, .. } => return lists(body, mut seen),
+        .Test { .. } | .Math { .. } => return true,
+        .Group { body, .. } | .For { body, .. } | .Rounds { body, .. } => return lists(body, mut seen),
         .While { body, .. } => return lists(body, mut seen),
         .Case { .. } | .Def { .. } => return false,
         .If { bodies, .. } => { for b in bodies { if !lists(b.list, mut seen) { return false } }; return true },

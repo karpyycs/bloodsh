@@ -127,6 +127,8 @@ fn shell_used() -> bool needs { std.sys.Env, std.sys.Fs } {
         let c = std.json.Cursor.new(b)
         while c.next_field()? is .Some(f) { files.push(text_of(f.key_raw)); let _ = f.value.raw()? }
     } catch { _ => return true }
+    // Its path was copied for an app that is not in the list, and nobody can say if that still has it.
+    if is_on(MANUAL) { return true }
     for f in files {
         let text = read_text(f) catch { _ => continue }
         let t = std.text.ascii_lower_str(text.replace("\\\\", "/").replace("\\", "/"))
@@ -151,8 +153,25 @@ pub fn set_daemon(on: bool) needs { Win, std.sys.Env } fails { Oops } {
     if Win.life(std.bytes.of_str("${target()}\\bloodsh.exe"), if on { 1 } else { 0 }) != 1 { fail Oops { why: if on { "Couldn't start it." } else { "Couldn't stop it. Try: bloodsh --stop" } } }
 }
 
+/// An empty file of this name says that an app we don't know may use the shell.
+const MANUAL: str = "manual"
+
+/// The path of the shell for an app that is not in the list. The programs are there from then on, until `clear_manual`.
+pub fn manual_path(p: Pack) -> str needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
+    if !exists(shell_exe()) { put_files(p)? }
+    if !is_on(MANUAL) { set_on(MANUAL, true)? }
+    shell_exe()
+}
+
+/// No such app uses it any more. When no other does either, the programs go.
+pub fn clear_manual() needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
+    if !is_on(MANUAL) { return }
+    set_on(MANUAL, false)?
+    clean_up()
+}
+
 /// Puts the path of the shell on the clipboard, and the program there if it isn't yet.
 pub fn copy_path(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
-    if !exists(shell_exe()) { put_files(p)? }
+    let _ = manual_path(p)?
     if Win.copy(std.bytes.of_str(shell_exe())) != 1 { fail Oops { why: "Couldn't copy it. Try again." } }
 }

@@ -272,6 +272,15 @@ run(moved, '--shell-install', 'pi'); check('shell: Pi elsewhere', load(at(r'else
 run(env, '--install', 'pi'); run(env, '--uninstall', 'pi'); check('shell: the moved one keeps the programs', os.path.exists(SH))
 run(moved, '--shell-remove', 'pi'); check('shell: back there too', load(at(r'elsewhere\pi\settings.json')) == {'shellPath': 'x'} and not os.path.exists(at('.bloodsh')))
 
+# Copy path is for an app that is not in the list: then nothing here can know when the programs may go.
+code, out = run(env, '--shell-path'); check('shell: a path for any app', (code, out.strip()) == (0, SH) and os.path.exists(SH) and os.path.exists(at(r'.bloodsh\manual')), out)
+run(env, '--shell-install', 'opencode'); run(env, '--shell-remove', 'opencode'); check('shell: it stays when the last app is out', os.path.exists(SH) and os.path.exists(at(r'.bloodsh\bloodsh.exe')))
+run(env, '--install', 'pi'); code, out = run(env, '--uninstall'); check('shell: and when all are', code == 0 and os.path.exists(SH), out)
+run(env, '--shell-install', 'opencode'); code, out = run(env, '--shell-clear-manual'); check('shell: no other app uses it, but one of ours does', code == 0 and os.path.exists(SH) and not os.path.exists(at(r'.bloodsh\manual')), out)
+run(env, '--shell-remove', 'opencode'); check('shell: then it goes', not os.path.exists(at('.bloodsh')))
+run(env, '--shell-path'); code, out = run(env, '--shell-clear-manual'); check('shell: and at once when nobody has it', code == 0 and not os.path.exists(at('.bloodsh')), out)
+check('shell: nothing to clear', run(env, '--shell-clear-manual')[0] == 0)
+
 # The window, drawn without showing it. A PC without a graphics card may not be able to.
 os.makedirs(at('.cursor'), exist_ok=True)
 for tab in ('mcp', 'shell', 'settings'):

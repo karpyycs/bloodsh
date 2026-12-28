@@ -20,6 +20,7 @@ enum {
     ASK_NOBASH = 256, // --strict-nobash
     ASK_SCRIPT = 512, // `words` are there
     ASK_STOP = 2048,  // no command: end once those that are here have their answer. Says SAY_CODE with one of the two below
+    ASK_BIG = 4096,   // it has more to read than it could send: only programs that the caller starts can have that
     ASK_FED = 1024,   // `input` is all that it has to read
 };
 // What comes back: a byte for the kind, four for the size, and that many more.
@@ -34,7 +35,7 @@ enum {
 };
 // Behind it, each with a zero at its end: the program, its command line, the folder; then its variables.
 typedef struct { uint32_t how, exe, line, dir, vars; } Run;
-enum { RUN_QUIET = 1, RUN_MERGED = 2, RUN_SILENT = 4 }; // 2>/dev/null, 2>&1, >/dev/null
+enum { RUN_QUIET = 1, RUN_MERGED = 2, RUN_SILENT = 4, RUN_EACH = 8 }; // 2>/dev/null, 2>&1, >/dev/null
 #define NOT_STARTED 0xBAD0BAD0u
 #define WILL_END 0x53544F50u  // the whole program ends
 #define WILL_STAY 0x53544159u // an MCP server: it only stops answering shells

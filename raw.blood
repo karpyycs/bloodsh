@@ -88,7 +88,8 @@ priv fn never_reads(list: Vec<Chain>) -> bool {
         if k > 0 || s.input.len() > 0 { continue }
         let ok = match s.act {
             .Plain => s.words.len() == 0 || (!s.call && has(["source", ".", "shopt", "alias", "unalias", "unset", "set", "hash", "typeset", "pwd", "true", "false", ":", "echo", "printf", "cd", "[", "test", "exit", "ls", "date", "which", "basename", "dirname", "mkdir", "touch", "sleep"], fixed(s.words[0]) ?? "")),
-            .Test { .. } | .Def { .. } => true,
+            .Test { .. } | .Math { .. } | .Def { .. } => true,
+            .Rounds { body, .. } => never_reads(body),
             .Group { body, .. } => never_reads(body),
             .For { words, body, .. } => { let none = true; for w in words { if has_run(w.bits) { none = false } }; none && never_reads(body) },
             .While { cond, body, .. } => never_reads(cond) && never_reads(body),
