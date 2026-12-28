@@ -152,3 +152,38 @@ int32_t setup_restart(const uint8_t *exe, size_t len) {
     CloseHandle(p.hProcess);
     return code == 0;
 }
+
+// The process that answers shells right now, or 0. It looks once a second, so it only calls when there is somebody new:
+// each call would tell a daemon that it is still needed.
+#include "../wire.c"
+uint32_t setup_daemon(void) {
+    static HANDLE known;
+    static ULONG id;
+    wchar_t name[256];
+    if (known) {
+        if (WaitForSingleObject(known, 0) != WAIT_OBJECT_0 && pipe_name(name, 256) && (WaitNamedPipeW(name, 1) || GetLastError() == ERROR_SEM_TIMEOUT)) return id;
+        CloseHandle(known), known = NULL;
+    }
+    if (!pipe_name(name, 256)) return 0;
+    HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+    if (pipe == INVALID_HANDLE_VALUE) return 0;
+    if (GetNamedPipeServerProcessId(pipe, &id)) known = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    CloseHandle(pipe);
+    return known ? id : 0;
+}
+
+// Runs `<exe> --start` or `--stop` and waits for it. Returns 1 if that went well.
+int32_t setup_life(const uint8_t *exe, size_t len, int32_t start) {
+    wchar_t *path = widen(exe, len), line[1200];
+    int ok = path && len < 1000 && swprintf(line, 1200, L"\"%ls\" --%ls", path, start ? L"start" : L"stop") > 0;
+    STARTUPINFOW s = {.cb = sizeof s};
+    PROCESS_INFORMATION p;
+    ok = ok && CreateProcessW(path, line, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &s, &p);
+    free(path);
+    if (!ok) return 0;
+    DWORD code = 1;
+    if (WaitForSingleObject(p.hProcess, 20000) == WAIT_OBJECT_0) GetExitCodeProcess(p.hProcess, &code);
+    CloseHandle(p.hThread);
+    CloseHandle(p.hProcess);
+    return code == 0;
+}

@@ -135,24 +135,20 @@ fn shell_used() -> bool needs { std.sys.Env, std.sys.Fs } {
     false
 }
 
-/// With this file beside bloodsh.exe, the shell gives shorter output.
-fn compact_file() -> str needs { std.sys.Env } { "${target()}\\compact" }
-pub fn is_compact() -> bool needs { std.sys.Env, std.sys.Fs } { exists(compact_file()) }
+/// A setting is a file of this name beside bloodsh.exe: `quick`, `compact` or `nobash`.
+fn setting_file(name: str) -> str needs { std.sys.Env } { "${target()}\\$name" }
+pub fn is_on(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { exists(setting_file(name)) }
 
-pub fn set_compact(on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
-    if !on { if exists(compact_file()) { std.sys.Fs.remove(compact_file()) catch { _ => fail Oops { why: "Can't delete ${compact_file()}." } } }; return }
+pub fn set_on(name: str, on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let file = setting_file(name)
+    if !on { if exists(file) { std.sys.Fs.remove(file) catch { _ => fail Oops { why: "Can't delete $file." } } }; return }
     if !exists(shell_exe()) { fail Oops { why: "Install it in an app first." } }
-    write(compact_file(), [])?
+    write(file, [])?
 }
 
-/// With this one, Git Bash never starts.
-fn nobash_file() -> str needs { std.sys.Env } { "${target()}\\nobash" }
-pub fn is_nobash() -> bool needs { std.sys.Env, std.sys.Fs } { exists(nobash_file()) }
-
-pub fn set_nobash(on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
-    if !on { if exists(nobash_file()) { std.sys.Fs.remove(nobash_file()) catch { _ => fail Oops { why: "Can't delete ${nobash_file()}." } } }; return }
-    if !exists(shell_exe()) { fail Oops { why: "Install it in an app first." } }
-    write(nobash_file(), [])?
+/// Starts or ends the daemon, as `bloodsh --start` and `--stop` do.
+pub fn set_daemon(on: bool) needs { Win, std.sys.Env } fails { Oops } {
+    if Win.life(std.bytes.of_str("${target()}\\bloodsh.exe"), if on { 1 } else { 0 }) != 1 { fail Oops { why: if on { "Couldn't start it." } else { "Couldn't stop it. Try: bloodsh --stop" } } }
 }
 
 /// Puts the path of the shell on the clipboard, and the program there if it isn't yet.
