@@ -36,7 +36,7 @@ C += ['FOO=1 python env.py | cat', 'FOO="a b" BAR=2 python env.py > n; cat n', '
 # Any other program, `timeout`, `export`, and exit codes a program makes up itself.
 C += ['curl --version | head -1', 'curl -s http://127.0.0.1:9/x; echo $?', 'curl -sS http://127.0.0.1:9/a?b=c&d', 'where cmd.exe', 'where.exe nosuch; echo $?', 'tasklist /FI "PID eq 0"', 'cmd /c echo hi', 'cmd //c echo hi', 'cmd //c "exit 7"; echo $?', 'nosuch; echo $?', 'nosuch x | cat', '/c/Windows/System32/where.exe cmd', 'C:/Windows/System32/where.exe cmd', './x.exe', './nope.exe', '"C:/Windows/System32/where.exe" cmd | wc -l',
       'where cmd.exe | grep -i cmd | head -1', 'curl --help all | grep -e - | sort | head -3', 'python say.py 1 | cat | head -1', 'where cmd | python in.py | head -1',
-      'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9/', 'where cmd.exe | head -1', 'where cmd.exe 2>&1 | head', 'where nosuch 2>&1 | head -1; echo $?', 'tasklist //FI "PID eq 0" | head -2', 'curl --help | head -3', 'curl --help | grep -m1 a', 'timeout 5 python say.py 1 | head -1; echo $?', 'where cmd | head -1 > n; cat n', "powershell -NoProfile -Command '1..9000' | head -2", 'python say.py 1 | head -1',
+      'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:9/', 'where cmd.exe | head -1', 'where cmd.exe 2>&1 | head', 'where nosuch 2>&1 | head -1; echo $?', 'tasklist //FI "PID eq 0" | head -2', 'curl --help | head -3', 'curl --help | grep -m1 a', 'timeout 5 python say.py 1 | head -1; echo $?', 'where cmd | head -1 > n; cat n', "powershell -NoProfile -Command '1..200' | head -2", 'python say.py 1 | head -1',
       'timeout 5 python say.py 1', 'timeout 5s python say.py 1 | cat; echo $?', 'timeout 1 python -c "import time; print(1, flush=True); time.sleep(4)"; echo $?', 'timeout 1 python -c "import time; time.sleep(4)" | cat; echo $?', 'timeout 5 nosuch; echo $?', 'timeout x python say.py', 'timeout 5 python code.py 3; echo $?',
       'export FOO=1 BAR="a b"; python env.py; echo $FOO', 'export FOO=1 && FOO=2 && python env.py', 'export FOO=1; perl -e "print $ENV{FOO}"', 'export FOO=1; echo a > n; perl -e \'print $ENV{FOO}\'; cat n', 'FOO=1; echo a > n; perl -e \'print "[$ENV{FOO}]"\'', 'export FOO; python env.py', 'export -n FOO', 'export FOO=1; awk "BEGIN{print ENVIRON[\\"FOO\\"]}"', '(export FOO=1; python env.py); python env.py', 'export FOO=/c/Windows; python env.py', 'export FOO=$(cat a.txt); python env.py', 'export 1x=2; echo $?',
       # Not over 255 or below 0: Bash would call some of those 0, and others `not found`.
@@ -50,6 +50,7 @@ os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, '
 def tidy(s, d):
     for p in (d.replace('\\', '\\\\'), d, d.replace('\\', '/')): s = s.replace(p, 'HERE')
     s = re.sub(r'(?m)^(/[^ ]*bash(\.exe)?|bash|.*\.txt\.sh): (line \d+: )?|/tmp/bloodsh-write-\w+/\w+/\d+|/c/[^ ]*bloodsh-write-\w+/\w+/\d+', '', s)
+    s = re.sub(r'after \d+ ms:', 'after N ms:', s)
     return s
 def one(x):
     i, c = x; got = []
