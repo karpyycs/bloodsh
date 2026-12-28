@@ -8,7 +8,8 @@ pub enum Bit {
     Size { name: str },
     /// `at..to` is where it stands in the text, with its `$(` and `)`.
     Run { list: Vec<Chain>, live: bool, at: u64, to: u64 },
-    /// `${name%text}` and its relatives; `to` is the new text of `${name/text/to}`.
+    /// `${name%text}` and its relatives; `to` is the new text of `${name/text/to}`. For `${name:from:count}` the two are
+    /// sums, and `to` is empty without a count.
     Cut { name: str, op: str, text: str, to: str, live: bool },
     Sum { expr: str },
     /// `$@`: a word for each. Quoted ones are never split.
@@ -41,6 +42,10 @@ pub enum Act {
     /// `[[ a == b && -f c ]]`
     Test { conds: Vec<Cond> },
     Case { word: Word, arms: Vec<Arm> },
+    /// `(( expr ))`
+    Math { expr: str },
+    /// `for ((init; goes; step))`, each a sum or empty.
+    Rounds { init: str, goes: str, step: str, body: Vec<Chain> },
     /// `name() { ...; }`, and how it was written. `odd` says what in it is not understood: it can be made, not called.
     Def { name: str, body: Vec<Chain>, src: str, odd: str },
 }
@@ -92,29 +97,30 @@ pub struct Step {
 
 pub enum Link { First, And, Or }
 
-/// `flip` is a `!` in front.
-pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0, to: u64 = 0 }
+/// `flip` is a `!` in front. `tells`: the exit code of each step counts, not only that of the last.
+pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0, to: u64 = 0, tells: bool = false }
 
 /// Pipelines joined by `&&` and `||`. `to` is where the next one starts, or what ends the list; 0 when the text of a
 /// `<<` in it stands further down.
 pub struct Chain { pipes: Vec<Pipe>, to: u64 = 0 }
 
 /// Where the reader is, and where to continue after the text of a `<<`. `fns` are the functions the line
-/// makes, `saw` that a word had a `{` in it, and `pattern` that a word may have a `[a-z]` in it.
-struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false, pattern: bool = false }
+/// makes, `saw` that a word had a `{` in it, `pattern` that a word may have a `[a-z]` in it, and `tells` that somewhere
+/// it says `PIPESTATUS`.
+struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false, pattern: bool = false, tells: bool = false }
 
 pub fn parse(cmd: str) -> Vec<Chain> fails { Skip } { parse_with(cmd, [])? }
 
 /// The same where the functions `known` are there already.
 pub fn parse_with(cmd: str, known: Vec<str>) -> Vec<Chain> fails { Skip } {
     let b = std.bytes.of_str(cmd)
-    let p = Pos { i: 0, fns: known.clone() }
+    let p = Pos { i: 0, fns: known.clone(), tells: cmd.contains("PIPESTATUS") }
     let list = list_of(b, mut p, 0)?
     if p.i < b.len() { fail Skip { why: "syntax error near `${here_is(b, p.i)}`" } }
     if p.to > 0 { fail Skip { why: "the text of a << in an odd place" } }
     if p.fns.len() > known.len() {
         // Once more, now that the names are known.
-        let q = Pos { i: 0, fns: p.fns.clone() }
+        let q = Pos { i: 0, fns: p.fns.clone(), tells: p.tells }
         list = list_of(b, mut q, 0)?
     }
     list
@@ -212,7 +218,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
                 p.i += 1
                 lines(b, mut p)
             }
-            pipes.push(Pipe { link, steps, flip, at, to: p.i })
+            pipes.push(Pipe { link, steps, flip, at, to: p.i, tells: p.tells })
             let c = byte(b, p.i)
             if c == '&' && byte(b, p.i + 1) != c { fail Skip { why: "a command in the background (&)" } }
             if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
@@ -243,8 +249,14 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     blanks(b, mut p)
     let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false, write: [], at: p.i }
     let plain_step = false
-    if byte(b, p.i) == '(' {
-        if byte(b, p.i + 1) == '(' { fail Skip { why: "(( ... ))" } }
+    if byte(b, p.i) == '(' && byte(b, p.i + 1) == '(' {
+        let end = sum_end(b, p.i + 2) ?? fail Skip { why: "(( without its ))" }
+        let expr = std.bytes.to_str(b[p.i + 2..end]) catch { _ => fail Skip {} }
+        if std.text.trim(expr) == "" { fail Skip { why: "(( )) with nothing in it" } }
+        check_sum(expr)?
+        s.act = .Math { expr }
+        p.i = end + 2
+    } else if byte(b, p.i) == '(' {
         p.i += 1
         let body = some_list(b, mut p, depth)?
         if byte(b, p.i) != ')' { fail Skip { why: "syntax error: no `)`" } }
@@ -332,7 +344,26 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     } else if word_here(b, p.i, "for") {
         p.i += 3
         blanks(b, mut p)
-        if byte(b, p.i) == '(' { fail Skip { why: "for (( ... ))" } }
+        if byte(b, p.i) == '(' && byte(b, p.i + 1) == '(' {
+            let end = sum_end(b, p.i + 2) ?? fail Skip { why: "for (( without its ))" }
+            let three = (std.bytes.to_str(b[p.i + 2..end]) catch { _ => fail Skip {} }).split(";")
+            if three.len() != 3 { fail Skip { why: "for (( )) without two ;" } }
+            for x in three { if std.text.trim(x) != "" { check_sum(x)? } }
+            p.i = end + 2
+            blanks(b, mut p)
+            if byte(b, p.i) == ';' { p.i += 1 }
+            must(b, mut p, "do")?
+            let body = some_list(b, mut p, depth)?
+            must(b, mut p, "done")?
+            s.act = .Rounds { init: std.text.trim(three[0]), goes: std.text.trim(three[1]), step: std.text.trim(three[2]), body }
+            s.end = p.i
+            loop {
+                blanks(b, mut p)
+                let c = byte(b, p.i)
+                if p.i >= b.len() || c == '\n' || c == ';' || c == '|' || c == ')' || c == '&' && byte(b, p.i + 1) != '>' { return s }
+                if !redirect(b, mut p, mut s, depth)? { fail Skip { why: "syntax near `${here_is(b, p.i)}`" } }
+            }
+        }
         let name = name_at(b, p.i)
         if !may_set(name) { fail Skip { why: "`$name` as the name of a loop" } }
         p.i += name.len()
@@ -453,6 +484,19 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     s
 }
 
+/// Where the `))` is that ends the sum which begins at `from`. None when the brackets close another way: then `((` are two.
+priv fn sum_end(b: [u8], from: u64) -> Option<u64> {
+    let open: u64 = 0
+    let i = from
+    while i < b.len() {
+        if b[i] == '\'' || b[i] == '\\' || b[i] == '`' { return .None }
+        if b[i] == '(' { open += 1 }
+        if b[i] == ')' { if open == 0 { return if byte(b, i + 1) == ')' { .Some(i) } else { .None } }; open -= 1 }
+        i += 1
+    }
+    .None
+}
+
 /// Past the `-a` of `local -a` and `declare -a`: whether there was one.
 priv fn lists_only(b: [u8], mut p: Pos) -> bool fails { Skip } {
     if byte(b, p.i) != '-' { return false }
@@ -480,12 +524,11 @@ priv fn index_end(b: [u8], from: u64) -> u64 {
 /// What stands between `[` and `]`: a sum, as `sum` reads it.
 priv fn index_of(b: [u8], from: u64, end: u64) -> str fails { Skip } {
     if end >= b.len() || end == from { fail Skip { why: "an array index of this kind" } }
-    for c in b[from..end] {
-        if c == '"' || c == '\'' { fail Skip { why: "associative arrays" } }
-        if !(letter(c) || (c >= '0' && c <= '9') || has_byte("_ +-*%$${}#@[]", c)) { fail Skip { why: "an array index of this kind" } }
-    }
+    for c in b[from..end] { if c == '"' || c == '\'' { fail Skip { why: "associative arrays" } } }
     if b[from] == '-' { fail Skip { why: "array slicing" } }
-    std.bytes.to_str(b[from..end]) catch { _ => fail Skip {} }
+    let s = std.bytes.to_str(b[from..end]) catch { _ => fail Skip {} }
+    check_sum(s)?
+    s
 }
 
 priv fn has_byte(s: str, c: u8) -> bool { for x in std.bytes.of_str(s) { if x == c { return true } }; false }
@@ -713,7 +756,7 @@ priv fn here(b: [u8], mut p: Pos, mut s: Step, depth: u64) fails { Skip } {
             let body = kept.view_of()
             let w = Word { bits: [] }
             if quoted { w.bits.push(.Text { s: std.bytes.to_str(body) catch { _ => fail Skip {} }, live: false }) } else {
-                let q = Pos { i: 0, fns: p.fns.clone() }
+                let q = Pos { i: 0, fns: p.fns.clone(), tells: p.tells }
                 quoted_bits(body, mut q, mut w, true, depth)?
             }
             s.here = true
@@ -742,6 +785,9 @@ pub fn name_at(b: [u8], i: u64) -> str {
 
 /// Special ones that `export` may set: only the programs after it notice.
 pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" }
+
+/// Arrays that Bash fills itself.
+pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" }
 
 /// Names that mean nothing special to Bash or the programs it starts.
 pub fn may_set(name: str) -> bool {
@@ -821,7 +867,7 @@ priv fn words_of(b: [u8], mut p: Pos, mut out: Vec<Word>, depth: u64) fails { Sk
     for t in braces(raw, 0)? {
         // `{,a}`: nothing is no word.
         if t.len() == 0 { continue }
-        let q = Pos { i: 0, fns: p.fns.clone() }
+        let q = Pos { i: 0, fns: p.fns.clone(), tells: p.tells }
         out.push(word_of(t, mut q, depth)?)
         if q.i < t.len() { fail Skip {} }
     }
@@ -980,7 +1026,6 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
     let c = byte(b, p.i + 1)
     if letter(c) || c == '_' {
         let name = name_at(b, p.i + 1)
-        if name == "PIPESTATUS" { fail Skip { why: "PIPESTATUS" } }
         p.i += 1 + name.len()
         w.bits.push(.Var { name, live })
     } else if c == '?' {
@@ -1015,10 +1060,8 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         }
         p.i += name.len() + if size { 3 } else { 2 }
         if name.len() == 0 { fail Skip { why: "$${${here_is(b, at)}" } }
-        // What ran before is in it, and that may not have been Bash.
-        if name == "PIPESTATUS" { fail Skip { why: "PIPESTATUS" } }
         if byte(b, p.i) == '[' {
-            if !may_set(name) && name != "BASH_VERSINFO" { fail Skip { why: "the variable $name" } }
+            if !may_set(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
             let c = byte(b, p.i + 1)
             if (c == '@' || c == '*') && byte(b, p.i + 2) == ']' {
                 let end = byte(b, p.i + 3)
@@ -1051,18 +1094,9 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.i += 1
         w.bits.push(if size { .Size { name } } else { .Var { name, live } })
     } else if c == '(' && byte(b, p.i + 2) == '(' {
-        let from = p.i + 3
-        let i = from
-        let open: u64 = 0
-        loop {
-            if i >= b.len() { fail Skip {} }
-            if b[i] == '(' { open += 1 }
-            if b[i] == ')' { if open == 0 { break }; open -= 1 }
-            i += 1
-        }
-        if byte(b, i + 1) != ')' { fail Skip {} }
-        w.bits.push(.Sum { expr: std.bytes.to_str(b[from..i]) catch { _ => fail Skip {} } })
-        p.i = i + 2
+        let end = sum_end(b, p.i + 3) ?? fail Skip { why: "$$((...)) with an odd end" }
+        w.bits.push(.Sum { expr: std.bytes.to_str(b[p.i + 3..end]) catch { _ => fail Skip {} } })
+        p.i = end + 2
     } else if c == '(' {
         let from = p.i
         p.i += 2
@@ -1102,11 +1136,15 @@ priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip }
     }
     // `${v-}`
     if op.len() == 0 && (byte(b, p.i) == '-' || byte(b, p.i) == '+') && byte(b, p.i + 1) == '}' { op = std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => "" } }
+    if op.len() == 0 && byte(b, p.i) == ':' && byte(b, p.i + 1) != '=' && byte(b, p.i + 1) != '?' {
+        // `${name:from}` and `${name:from:count}`
+        let (from, count) = piece_of(b, mut p)?
+        return .Cut { name: name.clone(), op: ":", text: from, to: count, live }
+    }
     if op.len() == 0 { fail Skip { why: "$${$name${here_is(b, p.i)}" } }
     p.i += op.len()
     let end = std.bytes.find_byte(b, p.i, b.len(), '}')
     if end >= b.len() { fail Skip {} }
-    for i in p.i..end { if b[i] == '(' && i > p.i && std.bytes.find_byte(std.bytes.of_str("@!+*?"), 0, 5, b[i - 1]) < 5 { fail Skip { why: "extglob patterns" } } }
     for c in b[p.i..end] { match c { '$' | '`' | '"' | '\'' | '\\' | '[' | '{' | '~' | '\n' | '\r' => fail Skip { why: "$${$name$op...} with more than plain text" }, _ => {} } }
     let text = std.bytes.to_str(b[p.i..end]) catch { _ => fail Skip {} }
     let to = ""
@@ -1120,8 +1158,34 @@ priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip }
     .Cut { name: name.clone(), op, text, to, live }
 }
 
-// Sums: whole numbers, names, + - * / %, comparisons and brackets.
+/// `:from:count}`, two sums, up to and with its end. Without a count that is empty.
+priv fn piece_of(b: [u8], mut p: Pos) -> (str, str) fails { Skip } {
+    let i = p.i + 1
+    let cut: u64 = 0
+    let open: u64 = 0
+    loop {
+        if i >= b.len() || b[i] == '\n' { fail Skip { why: "$${...:...} without its end" } }
+        match b[i] {
+            '(' | '{' | '[' => { open += 1 },
+            ')' | ']' => { if open > 0 { open -= 1 } },
+            '}' => { if open == 0 { break }; open -= 1 },
+            ':' => if open == 0 { if cut > 0 { fail Skip { why: "$${...:...} with one : more" } }; cut = i },
+            '?' | '"' | '\'' | '\\' | '`' => fail Skip { why: "$${...:...} with more than a sum" },
+            _ => {},
+        }
+        i += 1
+    }
+    let from = std.text.trim(std.bytes.to_str(b[p.i + 1..if cut > 0 { cut } else { i }]) catch { _ => fail Skip {} })
+    let count = if cut > 0 { std.text.trim(std.bytes.to_str(b[cut + 1..i]) catch { _ => fail Skip {} }) } else { "" }
+    if from == "" { if cut == 0 { fail Skip { why: "$${...:} with nothing" } }; from = "0" }
+    if cut > 0 && count == "" { count = "0" }
+    check_sum(from)?
+    if count != "" { check_sum(count)? }
+    p.i = i + 1
+    (from, count)
+}
 
+/// Every name in a sum.
 pub fn names_in(expr: str) -> Vec<str> {
     let b = std.bytes.of_str(expr)
     let out: Vec<str> = []
@@ -1131,112 +1195,6 @@ pub fn names_in(expr: str) -> Vec<str> {
         if n.len() > 0 { i += n.len(); out.push(n) } else { i += 1 }
     }
     out
-}
-
-pub fn sum(expr: str, st: State) -> i64 fails { Skip } {
-    let b = std.bytes.of_str(expr)
-    let p = Pos { i: 0 }
-    let v = level(b, mut p, 0, st)?
-    while byte(b, p.i) == ' ' { p.i += 1 }
-    if p.i < b.len() { fail Skip {} }
-    v
-}
-
-priv fn level(b: [u8], mut p: Pos, at: u64, st: State) -> i64 fails { Skip } {
-    if at == 4 { return atom(b, mut p, st)? }
-    let v = level(b, mut p, at + 1, st)?
-    loop {
-        while byte(b, p.i) == ' ' { p.i += 1 }
-        let c = byte(b, p.i)
-        let d = byte(b, p.i + 1)
-        let op = match at {
-            0 => if (c == '=' || c == '!') && d == '=' { c } else { 0u8 },
-            1 => if c == '<' && d != '<' { if d == '=' { 'l' } else { '<' } } else if c == '>' && d != '>' { if d == '=' { 'g' } else { '>' } } else { 0u8 },
-            2 => if (c == '+' || c == '-') && d != c && d != '=' { c } else { 0u8 },
-            _ => if (c == '*' || c == '/' || c == '%') && d != c && d != '=' { c } else { 0u8 },
-        }
-        if op == 0u8 { return v }
-        p.i += if at == 0 || op == 'l' || op == 'g' { 2 } else { 1 }
-        let r = level(b, mut p, at + 1, st)?
-        // Small numbers only: nothing here can run over.
-        if v > 1_000_000_000 || v < -1_000_000_000 || r > 1_000_000_000 || r < -1_000_000_000 { fail Skip {} }
-        v = match op {
-            '+' => v + r,
-            '-' => v - r,
-            '*' => v * r,
-            '/' | '%' => {
-                if r == 0 { fail Skip {} }
-                // Toward zero, as in C.
-                let q = v.abs() / r.abs()
-                if (v < 0) != (r < 0) { q = -q }
-                if op == '/' { q } else { v - q * r }
-            },
-            _ => {
-                let yes = match op { '=' => v == r, '!' => v != r, '<' => v < r, '>' => v > r, 'l' => v <= r, _ => v >= r }
-                if yes { 1 } else { 0 }
-            },
-        }
-    }
-}
-
-priv fn atom(b: [u8], mut p: Pos, st: State) -> i64 fails { Skip } {
-    while byte(b, p.i) == ' ' { p.i += 1 }
-    let c = byte(b, p.i)
-    if c == '-' && byte(b, p.i + 1) != '-' { p.i += 1; return 0 - atom(b, mut p, st)? }
-    if c == '(' {
-        p.i += 1
-        let v = level(b, mut p, 0, st)?
-        while byte(b, p.i) == ' ' { p.i += 1 }
-        if byte(b, p.i) != ')' { fail Skip {} }
-        p.i += 1
-        return v
-    }
-    let d = byte(b, p.i + 1)
-    let place = c == '$' && ((d >= '0' && d <= '9') || d == '#')
-    if c == '$' && d == '{' {
-        // `${i}`, `${a[i]}` and `${#a[@]}`
-        let size = byte(b, p.i + 2) == '#'
-        p.i += if size { 3 } else { 2 }
-        let name = name_at(b, p.i)
-        if !may_set(name) { fail Skip {} }
-        p.i += name.len()
-        let v: i64 = 0
-        if size {
-            if !((byte(b, p.i + 1) == '@' || byte(b, p.i + 1) == '*') && byte(b, p.i) == '[' && byte(b, p.i + 2) == ']') { fail Skip {} }
-            p.i += 3
-            let had = raw_value(st, name) ?? fail Skip {}
-            if !is_list(had) { fail Skip {} }
-            v = items_in(had).len().to_i64()
-        } else if byte(b, p.i) == '[' { v = item_of(b, mut p, name, st)? } else { v = whole(value(st, name) ?? fail Skip {}) ?? fail Skip {} }
-        if byte(b, p.i) != '}' { fail Skip {} }
-        p.i += 1
-        return v
-    }
-    if c == '$' && !letter(d) && !place { fail Skip {} }
-    if c == '$' { p.i += 1 }
-    let name = if place { std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => fail Skip {} } } else { name_at(b, p.i) }
-    if name.len() > 0 {
-        p.i += name.len()
-        if c != '$' && byte(b, p.i) == '[' { return item_of(b, mut p, name, st)? }
-        let .Some(v) = value(st, name) else { fail Skip {} }
-        return whole(v) ?? fail Skip {}
-    }
-    let from = p.i
-    while byte(b, p.i) >= '0' && byte(b, p.i) <= '9' { p.i += 1 }
-    whole(std.bytes.to_str(b[from..p.i]) catch { _ => "" }) ?? fail Skip {}
-}
-
-/// `[i]` behind the name of an array, in a sum.
-priv fn item_of(b: [u8], mut p: Pos, name: str, st: State) -> i64 fails { Skip } {
-    p.i += 1
-    let i = level(b, mut p, 0, st)?
-    while byte(b, p.i) == ' ' { p.i += 1 }
-    let had = raw_value(st, name) ?? fail Skip {}
-    if byte(b, p.i) != ']' || !is_list(had) || i < 0 { fail Skip {} }
-    p.i += 1
-    let all = items_in(had)
-    if i.to_u64() >= all.len() { fail Skip {} }
-    whole(all[i.to_u64()]) ?? fail Skip {}
 }
 
 /// A plain decimal number. A leading 0 would mean octal to Bash.

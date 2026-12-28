@@ -1,0 +1,416 @@
+/// Bash's sums: what stands in `$((...))`, `((...))`, `a[...]` and `$${x:...:...}`.
+///
+/// First the text becomes a tree, which says early whether it can be done here at all. Then that is worked out, and only
+/// when all of it went well are the variables set that it changes: what fails has changed nothing.
+namespace bloodsh
+
+/// `op` is the sign, or `n` a number, `v` a variable, `i` an item of an array, and for what the text itself holds, put in
+/// before Bash looks at it: `$$v`, `$$i`, `$$c` for `$${#a[@]}` and `$$s` for `$${#a}`. `x+` and `x-` are `x++` and `x--`, `+x`
+/// and `-x` the other way round, `u-`, `u+`, `!` and `~` stand in front of one, `=` sets, `text` says with which sign, and
+/// `#` is `10#$$x`. `near` says that a `-` stands right between a name and it, where a second one would mean `--`.
+struct Tree { op: str, text: str = "", kids: Vec<Tree> = [], near: bool = false }
+
+/// Nothing gets beyond this, so nothing runs over.
+const SUM_MOST: i64 = 4_000_000_000_000_000_000
+
+/// Whether it sets a variable, or might.
+pub fn sum_sets(expr: str) -> bool {
+    if expr.contains("++") || expr.contains("--") { return true }
+    let b = std.bytes.of_str(expr)
+    for i in 0..b.len() {
+        if b[i] != '=' || byte(b, i + 1) == '=' || (i > 0 && (b[i - 1] == '=' || b[i - 1] == '!')) { continue }
+        // `<=`, but `<<=`
+        if i > 0 && (b[i - 1] == '<' || b[i - 1] == '>') && !(i > 1 && b[i - 2] == b[i - 1]) { continue }
+        return true
+    }
+    false
+}
+
+/// The variables that a sum reads and sets, for `uses`.
+priv fn uses_sum(expr: str, mut reads: Vec<str>, mut sets: Vec<str>) {
+    let all = sum_sets(expr)
+    for n in names_in(expr) { reads.push(if n == "PIPESTATUS" { "?" } else { n.clone() }); if all { sets.push(n.clone()) } }
+    if expr.contains("$$?") { reads.push("?") }
+}
+
+/// Fails when it is not one for here.
+pub fn check_sum(expr: str) fails { Skip } { let _ = tree_of(expr)? }
+
+priv fn tree_of(expr: str) -> Tree fails { Skip } {
+    // Quotes in there mean nothing.
+    let b = std.bytes.of_str(expr.replace("\"", ""))
+    if b.len() > 2_000 { fail Skip { why: "a sum this long" } }
+    let i: u64 = 0
+    let t = tree_list(b, mut i, 0)?
+    if i < b.len() { fail Skip { why: "`$expr` as a sum" } }
+    t
+}
+
+priv fn gap(b: [u8], mut i: u64) { while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n') { i += 1 } }
+
+priv fn tree_list(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    if deep > 20 { fail Skip { why: "a sum this deep" } }
+    let t = tree_set(b, mut i, deep)?
+    loop {
+        gap(b, mut i)
+        if byte(b, i) != ',' { return t }
+        i += 1
+        t = Tree { op: ",", kids: [t.clone(), tree_set(b, mut i, deep)?] }
+    }
+}
+
+priv fn tree_set(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    let t = tree_if(b, mut i, deep)?
+    gap(b, mut i)
+    if t.op != "v" && t.op != "i" { return t }
+    for s in ["<<", ">>", "+", "-", "*", "/", "%", "&", "^", "|", ""] {
+        let n = s.len()
+        if i + n < b.len() && std.bytes.eq(b[i..i + n], std.bytes.of_str(s)) && b[i + n] == '=' && byte(b, i + n + 1) != '=' {
+            i += n + 1
+            return Tree { op: "=", text: s.clone(), kids: [t.clone(), tree_set(b, mut i, deep + 1)?] }
+        }
+    }
+    t
+}
+
+priv fn tree_if(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    if deep > 20 { fail Skip { why: "a sum this deep" } }
+    let t = tree_two(b, mut i, 0, deep)?
+    gap(b, mut i)
+    if byte(b, i) != '?' { return t }
+    i += 1
+    let yes = tree_list(b, mut i, deep + 1)?
+    gap(b, mut i)
+    if byte(b, i) != ':' { fail Skip { why: "? without : in a sum" } }
+    i += 1
+    let no = tree_if(b, mut i, deep + 1)?
+    Tree { op: "?", kids: [t, yes, no] }
+}
+
+/// The signs between two, the weakest first. A longer one stands before what it begins with.
+const SIGNS: [str; 19] = ["||", "&&", "|", "^", "&", "==", "!=", "<=", ">=", "<", ">", "<<", ">>", "+", "-", "*", "/", "%", "**"]
+
+priv fn rank(sign: str) -> u64 {
+    match sign { "||" => 0, "&&" => 1, "|" => 2, "^" => 3, "&" => 4, "==" | "!=" => 5, "<=" | ">=" | "<" | ">" => 6, "<<" | ">>" => 7, "+" | "-" => 8, "*" | "/" | "%" => 9, _ => 10 }
+}
+
+/// The sign at `i`, unless it sets something or is a `++`.
+priv fn sign_at(b: [u8], i: u64) -> str {
+    let c = byte(b, i)
+    let d = byte(b, i + 1)
+    let two = ""
+    if i + 2 <= b.len() { for s in SIGNS { if s.len() == 2 && s.byte(0) == c && s.byte(1) == d { two = s.clone() } } }
+    if two != "" { return if (two == "<<" || two == ">>") && byte(b, i + 2) == '=' { "" } else { two } }
+    if d == '=' || ((c == '+' || c == '-') && d == c) { return "" }
+    for s in SIGNS { if s.len() == 1 && s.byte(0) == c { return s.clone() } }
+    ""
+}
+
+priv fn tree_two(b: [u8], mut i: u64, least: u64, deep: u64) -> Tree fails { Skip } {
+    let t = tree_one(b, mut i, deep)?
+    loop {
+        gap(b, mut i)
+        let s = sign_at(b, i)
+        if s == "" || rank(s) < least { return t }
+        i += s.len()
+        // `2**3**2` is `2**9`.
+        let r = tree_two(b, mut i, if s == "**" { rank(s) } else { rank(s) + 1 }, deep)?
+        t = Tree { op: s, kids: [t.clone(), r] }
+    }
+}
+
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// `[...]` behind a name: what is in it.
+priv fn tree_index(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    i += 1
+    let t = tree_list(b, mut i, deep + 1)?
+    gap(b, mut i)
+    if byte(b, i) != ']' { fail Skip { why: "an array index of this kind" } }
+    i += 1
+    t
+}
+
+priv fn tree_one(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    if deep > 20 { fail Skip { why: "a sum this deep" } }
+    gap(b, mut i)
+    let c = byte(b, i)
+    let d = byte(b, i + 1)
+    if (c == '+' || c == '-') && d == c {
+        i += 2
+        gap(b, mut i)
+        let t = tree_one(b, mut i, deep + 1)?
+        if t.op != "v" && t.op != "i" { fail Skip { why: "`${if c == '+' { "++" } else { "--" }}` of no variable" } }
+        return Tree { op: if c == '+' { "+x" } else { "-x" }, kids: [t] }
+    }
+    if c == '-' || c == '+' || c == '!' || c == '~' {
+        i += 1
+        return Tree { op: match c { '-' => "u-", '+' => "u+", '!' => "!", _ => "~" }, kids: [tree_one(b, mut i, deep + 1)?] }
+    }
+    if c == '(' {
+        i += 1
+        let t = tree_list(b, mut i, deep + 1)?
+        gap(b, mut i)
+        if byte(b, i) != ')' { fail Skip { why: "( without ) in a sum" } }
+        i += 1
+        // `(x)++` is nothing, and neither is `(x) = 1`.
+        return Tree { op: "(", kids: [t] }
+    }
+    if c == '$' { return tree_text(b, mut i, deep)? }
+    let name = name_at(b, i)
+    if name.len() > 0 {
+        i += name.len()
+        let t = Tree { op: "v", text: name.clone() }
+        if byte(b, i) == '[' { t = Tree { op: "i", text: name, kids: [tree_index(b, mut i, deep)?] } }
+        let k = i
+        gap(b, mut k)
+        if (byte(b, k) == '+' || byte(b, k) == '-') && byte(b, k + 1) == byte(b, k) {
+            i = k + 2
+            return Tree { op: if b[k] == '+' { "x+" } else { "x-" }, kids: [t] }
+        }
+        return t
+    }
+    let from = i
+    while digit(byte(b, i)) || letter(byte(b, i)) { i += 1 }
+    let text = std.bytes.to_str(b[from..i]) catch { _ => "" }
+    if text == "" { fail Skip { why: "a sum with nothing where a number has to be" } }
+    if byte(b, i) == '#' {
+        // `10#08` and `10#$$x`
+        let base = whole(text) ?? 0
+        if base < 2 || base > 36 { fail Skip { why: "a number of this kind" } }
+        i += 1
+        if byte(b, i) == '$' { return Tree { op: "#", text, kids: [tree_text(b, mut i, deep)?] } }
+        let start = i
+        while digit(byte(b, i)) || letter(byte(b, i)) { i += 1 }
+        let t = std.bytes.to_str(b[start..i]) catch { _ => "" }
+        if in_base(t, base) is .None { fail Skip { why: "a number of this kind" } }
+        return Tree { op: "#", text, kids: [Tree { op: "n", text: t }] }
+    }
+    if number_of(text) is .None { fail Skip { why: "`$text` as a number" } }
+    Tree { op: "n", text }
+}
+
+/// `$$x`, `$$1`, `$${x}`, `$${a[i]}`, `$${#a[@]}` and `$${#x}`
+priv fn tree_text(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
+    // `a-$$x` with -3 in it is `a--3` to Bash.
+    let near = false
+    if i > 1 && b[i - 1] == '-' {
+        let k = i - 1
+        while k > 0 && (b[k - 1] == ' ' || b[k - 1] == '\t') { k -= 1 }
+        if k > 0 && b[k - 1] == ']' { near = true } else {
+            let e = k
+            while k > 0 && (letter(b[k - 1]) || b[k - 1] == '_' || digit(b[k - 1])) { k -= 1 }
+            near = k < e && !digit(b[k]) && !(k > 0 && (b[k - 1] == '$' || b[k - 1] == '{'))
+        }
+    }
+    i += 1
+    let c = byte(b, i)
+    if digit(c) || c == '#' || c == '?' { i += 1; return Tree { op: "$$v", text: std.bytes.to_str(b[i - 1..i]) catch { _ => "" }, near } }
+    if c == '(' { fail Skip { why: "$$(...) in a sum" } }
+    if c != '{' {
+        let name = name_at(b, i)
+        if name == "" { fail Skip { why: "a sum with an odd $$" } }
+        i += name.len()
+        // `$$a[1]` is `$$a` and then `[1]`: Bash puts them together to something odd.
+        if byte(b, i) == '[' { fail Skip { why: "a sum with an odd $$" } }
+        return Tree { op: "$$v", text: name, near }
+    }
+    i += 1
+    let size = byte(b, i) == '#'
+    if size { i += 1 }
+    let from = i
+    while digit(byte(b, i)) { i += 1 }
+    let name = if i > from { std.bytes.to_str(b[from..i]) catch { _ => "" } } else { name_at(b, i) }
+    if i == from { i += name.len() }
+    if name == "" { fail Skip { why: "a sum with an odd $${" } }
+    let t = Tree { op: if size { "$$s" } else { "$$v" }, text: name.clone(), near }
+    if byte(b, i) == '[' {
+        if size && (byte(b, i + 1) == '@' || byte(b, i + 1) == '*') && byte(b, i + 2) == ']' { t.op = "$$c"; i += 3 } else {
+            if size { fail Skip { why: "a sum with an odd $${" } }
+            t = Tree { op: "$$i", text: name, kids: [tree_index(b, mut i, deep)?], near }
+        }
+    }
+    if byte(b, i) != '}' { fail Skip { why: "a sum with an odd $${" } }
+    i += 1
+    t
+}
+
+/// A number as Bash writes them: `12`, `0x1f` and `017`. Without a sign.
+priv fn number_of(s: str) -> Option<i64> {
+    if s == "" { return .None }
+    if s.len() > 2 && (s.starts_with("0x") || s.starts_with("0X")) { return in_base(s[2..].clone(), 16) }
+    if s.len() > 1 && s.starts_with("0") { return in_base(s, 8) }
+    in_base(s, 10)
+}
+
+priv fn in_base(s: str, base: i64) -> Option<i64> {
+    let v: i64 = 0
+    if s == "" { return .None }
+    for c in std.bytes.of_str(std.text.ascii_lower_str(s)) {
+        let n = if digit(c) { (c - '0').to_i64() } else if letter(c) { (c - 'a').to_i64() + 10 } else { return .None }
+        if n >= base || v > SUM_MOST / base - 1 { return .None }
+        v = v * base + n
+    }
+    .Some(v)
+}
+
+/// What a sum has set so far: whole variables, arrays as they are kept.
+struct Work { sets: Vec<(str, str)>, deep: u64 = 0 }
+
+/// Works out a sum and sets what it changes.
+pub fn sum(ctx: Ctx, expr: str, mut st: State) -> i64 needs { std.sys.Fs, Info } fails { Skip } {
+    // Most are a number or a name.
+    if number_of(expr) is .Some(n) { return n }
+    let w = Work { sets: [] }
+    let v = worth(ctx, tree_of(expr)?, st, mut w)?
+    for s in w.sets {
+        if !may_set(s.0) { fail Skip { why: "a change of ${s.0}" } }
+        if has(st.gone, s.0) && from_outside(ctx, s.0) { fail Skip { why: "${s.0} set again after unset" } }
+        if is_list(s.1) && (has(st.shared, s.0) || from_outside(ctx, s.0)) { fail Skip { why: "an exported array" } }
+    }
+    for s in w.sets { set_raw(mut st, s.0, s.1.clone()) }
+    v
+}
+
+/// The text of a variable or of one item, as the sum left it.
+priv fn text_in(ctx: Ctx, name: str, at: Option<i64>, st: State, w: Work) -> Option<str> needs { std.sys.Fs, Info } fails { Skip } {
+    let raw: Option<str> = .None
+    for s in w.sets { if s.0 == name { raw = .Some(s.1.clone()) } }
+    if raw is .Some(v) {
+        if !is_list(v) { return if (at ?? 0) == 0 { .Some(v) } else { .None } }
+        return item_at(items_in(v), at ?? 0)?
+    }
+    if at is .Some(n) { return item_at(items_now(ctx, st, name)? ?? [], n)? }
+    look(ctx, st, name)?
+}
+
+priv fn worth(ctx: Ctx, t: Tree, st: State, mut w: Work) -> i64 needs { std.sys.Fs, Info } fails { Skip } {
+    match t.op {
+        "n" => return number_of(t.text) ?? fail Skip { why: "`${t.text}` as a number" },
+        "(" | "u+" => return worth(ctx, t.kids[0], st, mut w)?,
+        "u-" => return 0 - worth(ctx, t.kids[0], st, mut w)?,
+        "!" => return if worth(ctx, t.kids[0], st, mut w)? == 0 { 1 } else { 0 },
+        "~" => return 0 - worth(ctx, t.kids[0], st, mut w)? - 1,
+        "," => { let _ = worth(ctx, t.kids[0], st, mut w)?; return worth(ctx, t.kids[1], st, mut w)? },
+        "?" => return if worth(ctx, t.kids[0], st, mut w)? != 0 { worth(ctx, t.kids[1], st, mut w)? } else { worth(ctx, t.kids[2], st, mut w)? },
+        "&&" => { if worth(ctx, t.kids[0], st, mut w)? == 0 { return 0 }; return if worth(ctx, t.kids[1], st, mut w)? == 0 { 0 } else { 1 } },
+        "||" => { if worth(ctx, t.kids[0], st, mut w)? != 0 { return 1 }; return if worth(ctx, t.kids[1], st, mut w)? == 0 { 0 } else { 1 } },
+        "v" | "i" => {
+            let at: Option<i64> = if t.op == "i" { .Some(worth(ctx, t.kids[0], st, mut w)?) } else { .None }
+            return named(ctx, t.text, at, st, mut w)?
+        },
+        "$$v" | "$$i" => {
+            let v = shown_text(ctx, t, st, mut w)?
+            if v.starts_with("-") && t.near { fail Skip { why: "a sum with -- in it" } }
+            v = std.text.trim(v)
+            let neg = v.starts_with("-")
+            let n = number_of(if neg { v[1..].clone() } else { v.clone() }) ?? fail Skip { why: "`$v` in a sum" }
+            return if neg { -n } else { n }
+        },
+        "$$c" | "$$s" => {
+            if t.op == "$$s" { let v = text_in(ctx, t.text, .None, st, w)? ?? ""; if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }; return v.len().to_i64() }
+            for s in w.sets { if s.0 == t.text { return if is_list(s.1) { those_there(items_in(s.1)).len().to_i64() } else { 1 } } }
+            return those_there(items_now(ctx, st, t.text)? ?? []).len().to_i64()
+        },
+        "#" => {
+            let v = if t.kids[0].op == "n" { t.kids[0].text.clone() } else { shown_text(ctx, t.kids[0], st, mut w)? }
+            return in_base(v, whole(t.text) ?? 10) ?? fail Skip { why: "`$v` in a sum" }
+        },
+        "x+" | "x-" | "+x" | "-x" | "=" => {
+            let to = t.kids[0]
+            let at: Option<i64> = if to.op == "i" { .Some(worth(ctx, to.kids[0], st, mut w)?) } else { .None }
+            if t.op == "=" {
+                let had: i64 = if t.text == "" { 0 } else { named(ctx, to.text, at, st, mut w)? }
+                let r = worth(ctx, t.kids[1], st, mut w)?
+                let v = if t.text == "" { r } else { two_of(t.text, had, r)? }
+                keep(ctx, to.text, at, v, st, mut w)?
+                return v
+            }
+            let had = named(ctx, to.text, at, st, mut w)?
+            let v = two_of(if t.op.contains("+") { "+" } else { "-" }, had, 1)?
+            keep(ctx, to.text, at, v, st, mut w)?
+            return if t.op.starts_with("x") { had } else { v }
+        },
+        _ => {},
+    }
+    let a = worth(ctx, t.kids[0], st, mut w)?
+    let b = worth(ctx, t.kids[1], st, mut w)?
+    two_of(t.op, a, b)?
+}
+
+/// What Bash puts in the text for `$$x` or `$${a[1]}`.
+priv fn shown_text(ctx: Ctx, t: Tree, st: State, mut w: Work) -> str needs { std.sys.Fs, Info } fails { Skip } {
+    // All of those are filled in before any of the sum is done.
+    if w.sets.len() > 0 { let was = Work { sets: [] }; return shown_text(ctx, t, st, mut was)? }
+    let at: Option<i64> = if t.op == "$$i" { .Some(worth(ctx, t.kids[0], st, mut w)?) } else { .None }
+    text_in(ctx, t.text, at, st, w)? ?? fail Skip { why: "a sum with ${t.text}, which is not set" }
+}
+
+/// A variable that is only named: what is in it is a sum of its own.
+priv fn named(ctx: Ctx, name: str, at: Option<i64>, st: State, mut w: Work) -> i64 needs { std.sys.Fs, Info } fails { Skip } {
+    let had = text_in(ctx, name, at, st, w)?
+    if had is .None && st.sure { fail Skip { why: "$name, which is not set" } }
+    let v = std.text.trim(had ?? "")
+    if v == "" { return 0 }
+    let neg = v.starts_with("-")
+    if number_of(if neg { v[1..].clone() } else { v.clone() }) is .Some(n) { return if neg { -n } else { n } }
+    if w.deep > 8 { fail Skip { why: "a sum in a variable in a sum this often" } }
+    w.deep += 1
+    let n = worth(ctx, tree_of(v)?, st, mut w)?
+    w.deep -= 1
+    n
+}
+
+/// Remembers a new value.
+priv fn keep(ctx: Ctx, name: str, at: Option<i64>, v: i64, st: State, mut w: Work) needs { std.sys.Fs, Info } fails { Skip } {
+    if !may_set(name) { fail Skip { why: "a change of $name" } }
+    let raw: Option<str> = raw_value(st, name)
+    for s in w.sets { if s.0 == name { raw = .Some(s.1.clone()) } }
+    let new = "$v"
+    let is_one = if raw is .Some(r) { is_list(r) } else { false }
+    if at is .Some(_) || is_one {
+        let all: Vec<str> = if raw is .Some(r) { if is_list(r) { items_in(r) } else { items_now(ctx, st, name)? ?? [] } } else { items_now(ctx, st, name)? ?? [] }
+        put_item(mut all, at ?? 0, new)?
+        new = list_of_items(all)
+    }
+    let kept: Vec<(str, str)> = []
+    for s in w.sets { if s.0 != name { kept.push(s.clone()) } }
+    kept.push((name.clone(), new))
+    w.sets = kept
+}
+
+priv fn two_of(sign: str, a: i64, b: i64) -> i64 fails { Skip } {
+    if a > SUM_MOST || a < -SUM_MOST || b > SUM_MOST || b < -SUM_MOST { fail Skip { why: "numbers this big" } }
+    let yes = match sign {
+        "+" => return a + b,
+        "-" => return a - b,
+        "*" => { if a != 0 && b.abs() > SUM_MOST / a.abs() { fail Skip { why: "numbers this big" } }; return a * b },
+        "/" | "%" => {
+            if b == 0 { fail Skip { why: "division by 0" } }
+            // Toward zero, as in C.
+            let q = a.abs() / b.abs()
+            if (a < 0) != (b < 0) { q = -q }
+            return if sign == "/" { q } else { a - q * b }
+        },
+        "**" => {
+            if b < 0 { fail Skip { why: "a power below 0" } }
+            if b > 100 && a.abs() > 1 { fail Skip { why: "numbers this big" } }
+            let v: i64 = 1
+            for _ in 0..if a.abs() > 1 { b } else { b % 2 + 2 * (if b > 1 { 1 } else { 0 }) } { v = two_of("*", v, a)? }
+            return v
+        },
+        "<<" => { if b < 0 || b > 61 || a < 0 { fail Skip { why: "a shift of this kind" } }; return two_of("*", a, two_of("**", 2, b)?)? },
+        ">>" => { if b < 0 || b > 61 || a < 0 { fail Skip { why: "a shift of this kind" } }; return a / two_of("**", 2, b)? },
+        "&" => return a & b,
+        "|" => return a | b,
+        "^" => return a ^ b,
+        "==" => a == b,
+        "!=" => a != b,
+        "<" => a < b,
+        ">" => a > b,
+        "<=" => a <= b,
+        ">=" => a >= b,
+        _ => fail Skip { why: "$sign in a sum" },
+    }
+    if yes { 1 } else { 0 }
+}

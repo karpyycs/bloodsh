@@ -291,8 +291,8 @@ static DWORD run_row(const wchar_t *t) {
     HANDLE proc[8], next = NULL, own = NULL;
     DWORD limit = 0;
     const wchar_t *part[3];
-    DWORD code = NOT_STARTED;
-    int n = 0;
+    DWORD code = NOT_STARTED, before = 0;
+    int n = 0, each = 0;
     // One group for all of the command: if we are stopped, so is all that it started. What still runs at its end stays.
     if (!job) {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
@@ -305,6 +305,7 @@ static DWORD run_row(const wchar_t *t) {
     HANDLE read = file_for(part[0], in), said = file_for(part[2], err), none = file_for(L"", NULL);
     while (*t && n < 8) {
         int how = *t - '0';
+        each |= how & RUN_EACH;
         const wchar_t *exe = t + 2, *line = exe + wcslen(exe) + 1, *dir = line + wcslen(line) + 1, *vars = dir + wcslen(dir) + 1;
         for (t = vars; *t; t += wcslen(t) + 1) {}
         t++;
@@ -329,10 +330,17 @@ static DWORD run_row(const wchar_t *t) {
         int late = WaitForSingleObject(proc[i], own ? limit * 1000 : INFINITE) == WAIT_TIMEOUT;
         if (late) TerminateJobObject(own, 1), WaitForSingleObject(proc[i], 5000);
         if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = late ? 124 : as_bash(code);
+        else if (each && i < 2) {
+            // Git's own programs have the signal that ended them one byte further up.
+            DWORD c = 0;
+            GetExitCodeProcess(proc[i], &c);
+            before |= (c && !(c & 0xFF) && c < 0x8000 ? 128 + (c >> 8) : as_bash(c)) << (8 * i);
+        }
         CloseHandle(proc[i]);
     }
     let_go(own);
-    return code;
+    // The last one's in the lowest byte, then the first and the second.
+    return each && code != NOT_STARTED ? (code & 0xFF) | before << 8 : code;
 }
 
 // Our folder with a `\` at its end.

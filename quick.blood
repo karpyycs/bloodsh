@@ -109,7 +109,18 @@ struct State {
     early: str = ""
     /// The exit codes of the `$(...)` that ran ahead of their command: see `run_ahead`.
     codes: Vec<(str, u64)> = []
+    /// `PIPESTATUS`, kept only where the text names it: then it `tells`. One that only an `eval` or `source` names is Bash's.
+    tells: bool = false
+    each: Vec<u64> = []
 }
+
+/// `PIPESTATUS` after a step that was no pipeline: a loop, an `if` and the like leave it to what is in them.
+priv fn note_code(mut st: State, s: Step) {
+    if st.tells && match s.act { .Plain | .Test { .. } | .Math { .. } => true, .Group { apart, .. } => apart, _ => false } { st.each = [st.code] }
+}
+
+/// What a program may print at the most before one that stops early, and still surely ends by itself.
+const SURELY_READ: u64 = 32_768
 
 /// `whole` is the text that `body` has its places in.
 struct Func { name: str, body: Vec<Chain>, src: str, whole: str, odd: str, above: u64 = 0, from: str = "" }
@@ -139,7 +150,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
     let ctx = Ctx { sh: sh.clone(), cwd: job.cwd.clone(), until: std.sys.Clock.now() + job.timeout_ms * 1_000_000, id: job.id.clone() }
     let out = std.bytes.Bytes.new()
     // What goes to stderr then waits in `st.errs`, as it does in front of a `|`.
-    let st = State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: job.cwd.clone(), piped: sh.split, zero: zero.clone(), args: args.clone(), text: job.cmd.clone() }
+    let st = State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: job.cwd.clone(), piped: sh.split, zero: zero.clone(), args: args.clone(), text: job.cmd.clone(), tells: job.cmd.contains("PIPESTATUS") }
     for n in 0..list.len() { for i in 0..list[n].pipes.len() {
         let p = list[n].pipes[i]
         for s in p.steps { st.stands.push(s.at) }
@@ -211,6 +222,7 @@ priv fn holds_one(list: Vec<Chain>, a_loop: bool) -> bool {
             .While { cond, body, .. } => if a_loop || holds_one(cond, a_loop) || holds_one(body, a_loop) { return true },
             .Group { body, .. } => if holds_one(body, a_loop) { return true },
             .For { body, .. } => if holds_one(body, a_loop) { return true },
+            .Rounds { goes, body, .. } => if (a_loop && goes == "") || holds_one(body, a_loop) { return true },
             .If { tests, bodies } => { for t in tests { if holds_one(t.list, a_loop) { return true } }; for t in bodies { if holds_one(t.list, a_loop) { return true } } },
             .Case { arms, .. } => for a in arms { if holds_one(a.body, a_loop) { return true } },
             .Def { body, .. } => if holds_one(body, a_loop) { return true },
@@ -249,6 +261,8 @@ priv fn all_known(list: Vec<Chain>) -> bool {
                 fine
             },
             .Def { body, .. } => all_known(body),
+            .Math { .. } => true,
+            .Rounds { body, .. } => all_known(body),
         }
         if !ok { return false }
     } } }
@@ -271,7 +285,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         for w in s.input { uses_bits(w.bits, mut reads, mut sets) }
         for x in s.sets {
             sets.push(x.name.clone())
-            if x.how != 0u8 { reads.push(x.name.clone()); for n in names_in(x.index) { reads.push(n.clone()) } }
+            if x.how != 0u8 { reads.push(x.name.clone()); uses_sum(x.index, mut reads, mut sets) }
             for w in words_in(x) { uses_bits(w.bits, mut reads, mut sets) }
         }
         // `local`: the function has to know what to put back.
@@ -298,6 +312,8 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
                 for a in arms { for w in a.pats { uses_bits(w.bits, mut reads, mut sets) }; uses(a.body, mut reads, mut sets) }
             },
             .Def { .. } => sets.push("/at"),
+            .Math { expr } => uses_sum(expr, mut reads, mut sets),
+            .Rounds { init, goes, step, body } => { for x in [init.clone(), goes.clone(), step.clone()] { uses_sum(x, mut reads, mut sets) }; uses(body, mut reads, mut sets) },
         }
     } } }
 }
@@ -306,15 +322,15 @@ priv fn uses_bits(bits: Vec<Bit>, mut reads: Vec<str>, mut sets: Vec<str>) {
     for b in bits {
         match b {
             .Text { .. } => {},
-            .Var { name, .. } => reads.push(name.clone()),
+            .Var { name, .. } => reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }),
             .Size { name } => reads.push(name.clone()),
-            .Cut { name, .. } => reads.push(name.clone()),
+            .Cut { name, op, text, to, .. } => { reads.push(name.clone()); if op == ":" { uses_sum(text, mut reads, mut sets); uses_sum(to, mut reads, mut sets) } },
             .Run { list, .. } => uses(list, mut reads, mut sets),
             .All { .. } => {},
-            .Item { name, index, .. } => { reads.push(name.clone()); for w in names_in(index) { reads.push(w.clone()) } },
-            .List { name, .. } => reads.push(name.clone()),
-            .Count { name } => reads.push(name.clone()),
-            .Sum { expr } => for w in names_in(expr) { reads.push(w.clone()) },
+            .Item { name, index, .. } => { reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }); uses_sum(index, mut reads, mut sets) },
+            .List { name, .. } => reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }),
+            .Count { name } => reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }),
+            .Sum { expr } => uses_sum(expr, mut reads, mut sets),
         }
     }
 }
@@ -338,7 +354,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
     while from < list.len() {
         in_time(ctx)?
         let to = from + 1
-        if input.feed is .None && !st.exits {
+        if input.feed is .None && !st.exits && !st.tells {
             let reads: Vec<str> = []
             let sets: Vec<str> = []
             uses([list[from].clone()], mut reads, mut sets)
@@ -437,6 +453,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         if !last || p.flip { st.calm += 1 }
         if p.steps.len() == 1 {
             run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?
+            note_code(mut st, p.steps[0])
             if !last || p.flip { st.calm -= 1 }
             if st.leave != 0u8 { return }
             if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
@@ -445,6 +462,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         }
         if st.whole_pipe && !reads_all(p) { fail Skip { why: "a pipe of this kind after set -o pipefail" } }
         let worst: u64 = 0
+        let each: Vec<u64> = []
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
         let said = ""
@@ -462,8 +480,10 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             }
             data = move made
             said.push(own.errs)
+            each.push(own.code)
+            if st.tells && data.len() > SURELY_READ && k + 1 < p.steps.len() && may_stop(p, k) { fail Skip { why: "PIPESTATUS of what may not be read to its end" } }
             if own.code != 0 { worst = own.code }
-            if k + 1 == p.steps.len() { st.code = if st.whole_pipe { worst } else { own.code } }
+            if k + 1 == p.steps.len() { st.each = each.clone(); st.code = if st.whole_pipe { worst } else { own.code } }
         }
         if !last || p.flip { st.calm -= 1 }
         if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
@@ -477,7 +497,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
 pub fn gives_up(st: State, p: Pipe) -> bool {
     if !st.exits || st.calm > 0 || st.code == 0 || p.flip { return false }
     if p.steps.len() > 1 { return true }
-    match p.steps[0].act { .Plain | .Test { .. } => true, .Group { apart, .. } => apart, _ => false }
+    match p.steps[0].act { .Plain | .Test { .. } | .Math { .. } => true, .Group { apart, .. } => apart, _ => false }
 }
 
 /// Whether every program of a pipeline reads all that the one before prints. With `pipefail` the exit code
@@ -616,6 +636,27 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
                 let end = st.leave
                 st.leave = 0u8
                 if end == 1u8 { break }
+            }
+            st.loops -= 1
+            st.code = code
+        },
+        .Math { expr } => { st.code = if sum(ctx, expr, mut st)? != 0 { 0 } else { 1 } },
+        .Rounds { init, goes, step, body } => {
+            let code: u64 = 0
+            let n: u64 = 0
+            if init != "" { let _ = sum(ctx, init, mut st)? }
+            st.loops += 1
+            loop {
+                in_time(ctx)?
+                if goes != "" && sum(ctx, goes, mut st)? == 0 { break }
+                run_list(ctx, body, mut st, mut input, "$tag-$n", mut out)?
+                code = st.code
+                n += 1
+                if st.leave > 2u8 { break }
+                let end = st.leave
+                st.leave = 0u8
+                if end == 1u8 { break }
+                if step != "" { let _ = sum(ctx, step, mut st)? }
             }
             st.loops -= 1
             st.code = code
@@ -861,7 +902,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     let kept: Vec<str> = []
     for x in sets { if x != "/go" { kept.push(x.clone()) } }
     // Rounds that leave nothing for the next one run side by side.
-    if input.feed is .None && !st.exits && !code && items.len() > 1 && !share(reads, kept) {
+    if input.feed is .None && !st.exits && !st.tells && !code && items.len() > 1 && !share(reads, kept) {
         let numbered: Vec<u64> = []
         for i in 0..items.len() { numbered.push(i) }
         let base = st.clone()
@@ -1164,16 +1205,39 @@ priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
 
 // Variables and words.
 
-// An array is one value with a zero in front and one behind each item: no other value has any.
+// An array is one value with a zero in front and one behind each item: no other value has any. Where it has no item
+// there is a `NO_ITEM`, never at its end.
+
+const NO_ITEM: str = "\u{1}"
+/// The highest place an item may have here.
+const ITEMS_MOST: i64 = 100_000
 
 pub fn is_list(v: str) -> bool { v.len() > 0 && v.byte(0) == 0u8 }
 priv fn list_of_items(items: Vec<str>) -> str { let s = "\0"; for x in items { s.push(x); s.push("\0") }; s }
 pub fn items_in(v: str) -> Vec<str> { let all = v.split("\0"); all[1..all.len() - 1].to_vec() }
 
+/// Those that are there.
+pub fn those_there(all: Vec<str>) -> Vec<str> { let out: Vec<str> = []; for x in all { if x != NO_ITEM { out.push(x.clone()) } }; out }
+
+/// Item `n`, or from the end when that is below 0.
+priv fn item_at(all: Vec<str>, n: i64) -> Option<str> fails { Skip } {
+    let i = if n < 0 { n + all.len().to_i64() } else { n }
+    if i < 0 { fail Skip { why: "a bad array subscript" } }
+    if i.to_u64() >= all.len() || all[i.to_u64()] == NO_ITEM { .None } else { .Some(all[i.to_u64()].clone()) }
+}
+
+priv fn put_item(mut all: Vec<str>, n: i64, v: str) fails { Skip } {
+    let i = if n < 0 { n + all.len().to_i64() } else { n }
+    if i < 0 { fail Skip { why: "a bad array subscript" } }
+    if i > ITEMS_MOST || v == NO_ITEM { fail Skip { why: "an array of this kind" } }
+    while all.len() <= i.to_u64() { all.push(NO_ITEM.clone()) }
+    all[i.to_u64()] = v.clone()
+}
+
 /// The items of an array, or of what is one if asked like that. None if there is no such variable.
 priv fn items_now(ctx: Ctx, st: State, name: str) -> Option<Vec<str>> needs { std.sys.Fs, Info } fails { Skip } {
     if name == "BASH_VERSINFO" { let v = bash_version(ctx.sh) ?? fail Skip { why: "the variable $name" }; return .Some(v.1.split(" ")) }
-    if !may_set(name) { fail Skip { why: "the variable $name" } }
+    if !may_set(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
     if raw_value(st, name) is .Some(v) {
         if is_list(v) { return .Some(items_in(v)) }
         // After `local a` there is none, after `a=` there is one.
@@ -1197,10 +1261,7 @@ priv fn new_value(ctx: Ctx, w: Set, mut st: State, tag: str) -> str needs { std.
     if w.how == 4u8 { return "${look(ctx, st, w.name)? ?? ""}$v" }
     if w.how == 0u8 { return v }
     let all = items_now(ctx, st, w.name)? ?? []
-    let i = sum(w.index, st)?
-    if i < 0 { fail Skip { why: "array slicing" } }
-    if i.to_u64() > all.len() { fail Skip { why: "an array with gaps" } }
-    if i.to_u64() == all.len() { all.push(v) } else { all[i.to_u64()] = v }
+    put_item(mut all, sum(ctx, w.index, mut st)?, v)?
     list_of_items(all)
 }
 
@@ -1222,13 +1283,14 @@ priv fn value(st: State, name: str) -> Option<str> {
     let v = raw_value(st, name)?
     if !is_list(v) { return .Some(v) }
     let all = items_in(v)
-    if all.len() == 0 { .None } else { .Some(all[0].clone()) }
+    if all.len() == 0 || all[0] == NO_ITEM { .None } else { .Some(all[0].clone()) }
 }
 
 priv fn raw_value(st: State, name: str) -> Option<str> {
     if name == "?" { return .Some("${st.code}") }
     if name == "#" { return .Some("${st.args.len()}") }
     if name == "*" { return .Some(std.text.join(st.args, " ")) }
+    if name == "PIPESTATUS" { if !st.tells { return .None }; let all: Vec<str> = []; for c in st.each { all.push("$c") }; return .Some(list_of_items(all)) }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { let n = std.text.parse_u64(name) catch { _ => return .None }; return if n <= st.args.len() { .Some(st.args[n - 1].clone()) } else { .None } }
     for i in 0..st.names.len() { if st.names[i] == name { return .Some(st.values[i].clone()) } }
     .None
@@ -1307,18 +1369,30 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .All { .. } => std.text.join(st.args, " "),
         .Item { name, index, .. } => {
             let all = items_now(ctx, st, name)? ?? []
-            let i = sum(index, st)?
-            if i < 0 { fail Skip { why: "array slicing" } }
-            if i.to_u64() < all.len() { all[i.to_u64()].clone() } else { if st.sure { fail Skip {} }; "" }
+            let v = item_at(all, sum(ctx, index, mut st)?)?
+            if v is .None && st.sure { fail Skip {} }
+            v ?? ""
         },
-        .List { name, .. } => std.text.join(items_now(ctx, st, name)? ?? [], " "),
-        .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${all.len()}" } else { if st.sure { fail Skip {} }; "0" },
+        .List { name, .. } => std.text.join(those_there(items_now(ctx, st, name)? ?? []), " "),
+        .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${those_there(all).len()}" } else { if st.sure { fail Skip {} }; "0" },
         .Cut { name, op, text, to, .. } => {
             let had = look(ctx, st, name)?
             if op == "-" { return if had is .Some(v) { v.clone() } else { text.clone() } }
             if op == "+" { return if had is .Some(_) { text.clone() } else { "" } }
-            if had is .None && st.sure && !op.starts_with(":") { fail Skip {} }
+            if had is .None && st.sure && (op == ":" || !op.starts_with(":")) { fail Skip {} }
             let v = had ?? ""
+            if op == ":" {
+                // How many letters that are depends on Bash's locale.
+                if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip { why: "a part of a text with letters beyond ASCII" } }
+                let size = v.len().to_i64()
+                let from = sum(ctx, text, mut st)?
+                if from < 0 { from += size }
+                let n = if to == "" { size } else { sum(ctx, to, mut st)? }
+                if from < 0 || from > size { return "" }
+                let end = if n < 0 { size + n } else { std.num.min(from + n, size) }
+                if end < from { fail Skip { why: "a part that ends before it begins" } }
+                return v[from.to_u64()..end.to_u64()].clone()
+            }
             // What `?` takes of a letter beyond ASCII depends on Bash's locale.
             if text.contains("?") && !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
             cut_text(v, op, text, to)
@@ -1328,7 +1402,7 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
             if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
             "${v.len()}"
         },
-        .Sum { expr } => "${sum(expr, st)?}",
+        .Sum { expr } => "${sum(ctx, expr, mut st)?}",
         .Run { list, .. } => {
             let own = st.clone()
             own.loops = 0
@@ -1364,6 +1438,7 @@ pub fn calls(list: Vec<Chain>) -> bool {
         match s.act {
             .Group { body, .. } => if calls(body) { return true },
             .For { body, .. } => if calls(body) { return true },
+            .Rounds { body, .. } => if calls(body) { return true },
             .While { cond, body, .. } => if calls(cond) || calls(body) { return true },
             .If { tests, bodies } => { for t in tests { if calls(t.list) { return true } }; for t in bodies { if calls(t.list) { return true } } },
             .Case { arms, .. } => for a in arms { if calls(a.body) { return true } },
@@ -1406,7 +1481,7 @@ priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_non
         }
         // `"${a[@]}"` of an empty array is no word at all.
         let gone = false
-        for x in w.bits { if x is .List { name, star, live } { if (!star && !live) || w.bits.len() == 1 && live { gone = (items_now(ctx, st, name)? ?? []).len() == 0 } } }
+        for x in w.bits { if x is .List { name, star, live } { if (!star && !live) || w.bits.len() == 1 && live { gone = those_there(items_now(ctx, st, name)? ?? []).len() == 0 } } }
         if gone { for x in w.bits { match x { .List { .. } => {}, .Text { s, .. } => if s.len() > 0 { gone = false }, _ => { gone = false } } } }
         if gone { continue }
         none = false
@@ -1420,7 +1495,7 @@ priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_non
             // A word for each item.
             let pieces: Vec<str> = []
             let many = false
-            if w.bits[i] is .List { name, star: joined, live: l } { if l || !joined { many = true; pieces = items_now(ctx, st, name)? ?? [] } }
+            if w.bits[i] is .List { name, star: joined, live: l } { if l || !joined { many = true; pieces = those_there(items_now(ctx, st, name)? ?? []) } }
             if !many { pieces.push(fill(ctx, w.bits[i], mut st, "$tag-w$n-$i")?) }
             for j in 0..pieces.len() {
             if j > 0 {

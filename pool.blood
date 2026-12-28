@@ -28,7 +28,7 @@ pub fn same_inside(cmd: str) -> bool {
 
 /// The same, with the files that it reads by `source`: they must be looked at too.
 priv fn same_with(cmd: str, mut files: Vec<str>) -> bool {
-    for w in ["trap", "BASH_", "$${!", "xtrace", "verbose", "noexec", "caller", "declare -p", "typeset -p", "export -p", "compgen", "restricted", "__bloodsh", "builtin(", "builtin (", "\0"] { if cmd.contains(w) { return false } }
+    for w in ["trap", "BASH_", "PIPESTATUS", "$${!", "xtrace", "verbose", "noexec", "caller", "declare -p", "typeset -p", "export -p", "compgen", "restricted", "__bloodsh", "builtin(", "builtin (", "\0"] { if cmd.contains(w) { return false } }
     let b = std.bytes.of_str(cmd)
     for i in 0..b.len() {
         // `$_`, and not `$_name`
