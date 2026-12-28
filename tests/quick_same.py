@@ -126,8 +126,8 @@ C = list(dict.fromkeys(C))
 def norm(c, s):
     # Ours says nothing about binary files when others match.
     if 'grep' in c: s = re.sub(r'grep: .*: binary file matches\n', '', s)
-    # Order between unsorted rg results, files of a recursive count (ours go by name), and time stamps, are not ours to match.
-    return '\n'.join(sorted(s.split('\n'))) if c.startswith(('rg', 'grep -r')) or '| rg' in c or 'grep -r' in c else s
+    # Order between unsorted rg results, files of a recursive count (ours go by name), background jobs, and time stamps, are not ours to match.
+    return '\n'.join(sorted(s.split('\n'))) if c.startswith(('rg', 'grep -r')) or '| rg' in c or 'grep -r' in c or c == 'echo a & echo b' else s
 def server(mode): os.environ['BLOODSH_QUICK'] = mode; return Mcp([EXE])
 slow, fast, only = server('off'), server(''), server('only')
 bad, direct = [], [0]
