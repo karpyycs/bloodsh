@@ -30,26 +30,65 @@ uint64_t bloodsh_owner(const uint8_t *in, size_t in_len, uint8_t *out, size_t ou
     return n;
 }
 
-// PATH as a program started now would get it: the PC's, then yours. Returns its length, or 0.
+// PATH as a program started now would get it: the PC's, then yours. Cached until the registry
+// changes so every call does not re-read it. Returns its length, or 0.
 uint64_t bloodsh_path(uint8_t *out, size_t out_len) {
     enum { MOST = 32768 };
-    wchar_t *w = malloc(2 * MOST * sizeof *w);
-    if (!w) return 0;
-    wchar_t mine[128];
-    // The tests use a key of their own.
-    DWORD k = GetEnvironmentVariableW(L"BLOODSH_PATH_KEY", mine, 128);
-    if (k == 0 || k >= 128) wcscpy(mine, L"Environment");
-    const wchar_t *keys[] = {L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", mine};
-    size_t n = 0;
-    for (int i = 0; i < 2; i++) {
-        DWORD size = (MOST - 1) * sizeof *w;
-        if (RegGetValueW(i ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, keys[i], L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, w + n, &size)) continue;
-        n += wcslen(w + n);
-        w[n++] = L';';
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static HKEY hkey[2];
+    static HANDLE ev[2];
+    static char cached[65536];
+    static size_t cached_len;
+    static int ready;
+    AcquireSRWLockExclusive(&lock);
+    int fired[2] = {0, 0};
+    int stale = !ready;
+    if (ready) {
+        for (int i = 0; i < 2; i++) {
+            if (!ev[i] || WaitForSingleObject(ev[i], 0) == WAIT_OBJECT_0) {
+                fired[i] = 1;
+                stale = 1;
+            }
+        }
     }
-    int len = n ? WideCharToMultiByte(CP_UTF8, 0, w, (int)n, (char *)out, (int)out_len, NULL, NULL) : 0;
-    free(w);
-    return len > 0 ? (uint64_t)len : 0;
+    if (stale) {
+        wchar_t mine[128];
+        // The tests use a key of their own.
+        DWORD k = GetEnvironmentVariableW(L"BLOODSH_PATH_KEY", mine, 128);
+        if (k == 0 || k >= 128) wcscpy(mine, L"Environment");
+        const wchar_t *keys[] = {L"SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment", mine};
+        for (int i = 0; i < 2; i++) {
+            if (!ready) {
+                if (RegOpenKeyExW(i ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, keys[i], 0, KEY_NOTIFY, &hkey[i]) == 0)
+                    ev[i] = CreateEventW(NULL, FALSE, FALSE, NULL);
+            }
+            if (hkey[i] && ev[i] && (!ready || fired[i])) {
+                if (RegNotifyChangeKeyValue(hkey[i], FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev[i], TRUE)) {
+                    CloseHandle(ev[i]);
+                    ev[i] = NULL;
+                }
+            }
+        }
+        ready = 1;
+        wchar_t *w = malloc(2 * MOST * sizeof *w);
+        cached_len = 0;
+        if (w) {
+            size_t n = 0;
+            for (int i = 0; i < 2; i++) {
+                DWORD size = (MOST - 1) * sizeof *w;
+                if (RegGetValueW(i ? HKEY_CURRENT_USER : HKEY_LOCAL_MACHINE, keys[i], L"Path", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ, NULL, w + n, &size)) continue;
+                n += wcslen(w + n);
+                w[n++] = L';';
+            }
+            int len = n ? WideCharToMultiByte(CP_UTF8, 0, w, (int)n, cached, sizeof cached, NULL, NULL) : 0;
+            if (len > 0) cached_len = (size_t)len;
+            free(w);
+        }
+    }
+    size_t ret = cached_len && cached_len <= out_len ? cached_len : 0;
+    if (ret) memcpy(out, cached, ret);
+    ReleaseSRWLockExclusive(&lock);
+    return (uint64_t)ret;
 }
 
 // out: attributes, size, bytes on disk, links, year, month, day, minutes of the day, changed in the

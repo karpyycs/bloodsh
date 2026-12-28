@@ -15,14 +15,16 @@ const TOOLS: str = """
 """
 
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
+    let quick_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
             tell("bloodsh $VERSION\n")
             return 0
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+        if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
-        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\n")
+        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\nbloodsh --quick skips extra Bash compatibility checks for speed.\n")
         return 0
     }
     let stats = stats_path()
@@ -31,6 +33,8 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
     }
+    if quick_flag && sh.mode == "" { sh.mode = "quick" }
+    if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
     provide { std.tasks.PoolTasks, Info } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }

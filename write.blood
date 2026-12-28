@@ -188,10 +188,16 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
                 input = if s.here { let b = std.bytes.Bytes.new(); b.push_str(text); Input { data: move b, feed: .Pipe } } else if text == "/dev/null" { nothing() } else { Input { data: read(here, text)?, feed: .File } }
             }
             let env: Vec<str> = []
-            for name in own.shared { env.push("$name=${as_given(value(own, name) ?? "") ?? fail Skip {}}") }
+            let fast = ctx.sh.mode == "quick"
+            for name in own.shared {
+                let raw = value(own, name) ?? ""
+                let val = if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip {} }
+                env.push("$name=$val")
+            }
             for w in s.sets {
                 let v = one(here, w.word.bits, mut own, tag)?
-                env.push("${w.name}=${as_given(v) ?? fail Skip {}}")
+                let val = if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip {} }
+                env.push("${w.name}=$val")
             }
             let args = expand(here, s.words, mut own, tag)?
             if writer(s) { write_tool(here, args, mut g)? } else { launch(here, args, env, input, s, own.piped, mut own.code, mut own.errs, mut g, "$tag-$k", mut made)? }
@@ -230,7 +236,10 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let own: u64 = if args[0] == "timeout" { time_of(s) ?? fail Skip {} } else { 0 }
     let from: u64 = if own > 0 { 2 } else { 0 }
     let given: Vec<str> = []
-    for a in args[from + 1..] { given.push(as_given(a) ?? fail Skip {}) }
+    let fast = ctx.sh.mode == "quick"
+    for a in args[from + 1..] {
+        if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
+    }
     let .Some(exe) = find_exe(ctx.sh, args[from], ctx.cwd) else { fail Skip {} }
     if input.data.len() > FEED_MOST { fail Skip {} }
     let c = std.sys.command(exe)

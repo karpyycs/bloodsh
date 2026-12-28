@@ -9,7 +9,8 @@ const BUILTIN: [str; 66] = ["alias", "bg", "bind", "builtin", "caller", "case", 
 pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool }
 
 pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } {
-    if sh.mode != "" || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
+    if (sh.mode != "" && sh.mode != "quick") || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
+    let fast = sh.mode == "quick"
     let list = parse(job.cmd) catch { _ => return .None }
     if list.len() != 1 || list[0].pipes.len() > 2 { return .None }
     let cwd = job.cwd.clone()
@@ -17,7 +18,7 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
     if pipes.len() == 2 {
         if !(pipes[1].link is .And) { return .None }
         let .Some(a) = plain_words(pipes[0]) else { return .None }
-        if a.len() != 2 || a[0] != "cd" || a[1].starts_with("-") || a[1].contains("..") || pipes[0].steps[0].quiet { return .None }
+        if a.len() != 2 || a[0] != "cd" || a[1].starts_with("-") || (!fast && a[1].contains("..")) || pipes[0].steps[0].quiet { return .None }
         cwd = at(cwd, a[1]) catch { _ => return .None }
     }
     let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return .None }
@@ -26,9 +27,20 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
     let .Some(args) = plain_words(p) else { return .None }
     if !can_start(args[0]) { return .None }
     let given: Vec<str> = []
-    for a in args[1..] { given.push(as_given(a)?) }
+    for a in args[1..] {
+        if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
+    }
     let .Some(exe) = find_exe(sh, args[0], cwd) else { return .None }
     .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet })
+}
+
+/// Best-effort Windows argument conversion for `--quick` mode when `as_given` isn't 100% certain.
+pub fn quick_arg(a: str) -> str {
+    let b = std.bytes.of_str(a)
+    if b.len() >= 3 && b[0] == '/' && letter(b[1]) && b[2] == '/' {
+        return "${std.text.ascii_upper_str(a[1..2].clone())}:${a[2..]}"
+    }
+    a.clone()
 }
 
 /// Whether this may be a program of its own. `find_exe` knows if it is one.
