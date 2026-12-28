@@ -248,6 +248,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
     let strict = asked(c, ASK_NOBASH)
     let .Some(sh) = shell_for(text, all, mut often) else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199) } else { let_bash(c) }; return }
     sh.nobash = strict
+    sh.strict = strict
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.login = asked(c, ASK_LOGIN)

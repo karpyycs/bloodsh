@@ -78,7 +78,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     // BLOODSH_NOBASH=0 beats the flag and the file.
     let set = std.sys.Env.var("BLOODSH_NOBASH") ?? ""
     let file = "${folder(std.sys.Process.self_path()?)}\\nobash" catch { _ => "" }
-    if set == "1" || (set != "0" && (nobash_flag || (file != "" && (std.sys.Fs.exists(file) catch { _ => false })))) { sh.nobash = true; sh.mode = "quick" }
+    if set == "1" || (set != "0" && (nobash_flag || (file != "" && (std.sys.Fs.exists(file) catch { _ => false })))) { sh.nobash = true; sh.strict = true; sh.mode = "quick" }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
