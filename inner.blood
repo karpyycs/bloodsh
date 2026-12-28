@@ -1,0 +1,238 @@
+/// `eval` and `source`, which run more of the line or a file as if it stood there, and the small commands that files
+/// for `source` are made of: `shopt`, `alias`, `hash`, `export PATH=`.
+namespace bloodsh
+
+/// So many of them inside each other. More are Bash's.
+const INNER_MOST: u64 = 8
+/// Longer files are Bash's.
+const SOURCE_MOST: u64 = 1_048_576
+
+/// What an `eval` or `source` runs. `args` are the words a file got.
+pub struct Inner { text: str, list: Vec<Chain>, file: str = "", args: Option<Vec<str>> = .None }
+
+/// What `args`, an `eval` or `source`, stand for. None when there is no such file.
+pub fn inner_of(ctx: Ctx, args: Vec<str>, st: State) -> Option<Inner> needs { std.sys.Fs } fails { Skip } {
+    if st.inner >= INNER_MOST { fail Skip { why: "${args[0]} inside each other this deep" } }
+    let words = args[1..].to_vec()
+    if words.len() > 0 && words[0] == "--" { words = words[1..].to_vec() }
+    let own = words.len() < args.len() - 1
+    if words.len() > 0 && !own && words[0].starts_with("-") { fail Skip { why: "${args[0]} ${words[0]}" } }
+    let i = Inner { text: "", list: [] }
+    if args[0] == "eval" { i.text = std.text.join(words, " ") } else {
+        if words.len() == 0 { fail Skip { why: "source without a file" } }
+        let path = source_path(ctx, words[0])?
+        if !(std.sys.Fs.exists(path) catch { _ => fail Skip {} }) { return .None }
+        let k = std.sys.Fs.stat(path) catch { _ => fail Skip { why: "source ${words[0]}" } }
+        if !(k.kind is .File) || k.len > SOURCE_MOST { fail Skip { why: "source of what is no small file: ${words[0]}" } }
+        let b = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(path, mut b) catch { _ => fail Skip { why: "source ${words[0]}" } }
+        if std.bytes.find_byte(b.view_of(), 0, b.len(), 0) < b.len() { fail Skip { why: "source of what is no text: ${words[0]}" } }
+        i.text = std.bytes.Bytes.into_str(move b) catch { _ => fail Skip { why: "source of what is no text: ${words[0]}" } }
+        i.file = path
+        if words.len() > 1 { i.args = .Some(words[1..].to_vec()) }
+    }
+    if st.expands { for a in st.aliases { if mentions(i.text, a) { fail Skip { why: "the alias $a" } } } }
+    let known: Vec<str> = []
+    for f in st.funcs { known.push(f.name.clone()) }
+    i.list = parse_with(i.text, known) catch { Skip { late, lost, why } => fail Skip { late, lost, why: if i.file == "" { why } else { "$why in ${words[0]}" } } }
+    .Some(i)
+}
+
+/// The file that `source name` reads. A name without a `/` is looked for in PATH first.
+priv fn source_path(ctx: Ctx, name: str) -> str needs { std.sys.Fs } fails { Skip } {
+    let b = std.bytes.of_str(name)
+    // `C:\x\y`
+    let p = if b.len() > 3 && letter(b[0]) && b[1] == ':' && b[2] == '\\' { name.replace("\\", "/") } else { name.clone() }
+    if !p.contains("/") {
+        for e in ctx.sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") { if dir != "" && (std.sys.Fs.exists("$dir\\$p") catch { _ => true }) { fail Skip { why: "source of a file in PATH" } } } } }
+    }
+    winpath(ctx, p) catch { _ => fail Skip { why: "source $name" } }
+}
+
+/// Runs an `eval` or `source` that only reads, all of it at once.
+pub fn run_inner(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let .Some(i) = inner_of(ctx, args, st)? else { if !st.deaf { fail Skip { why: "source of a file that is not there: ${args[args.len() - 1]}" } }; st.code = 1; return }
+    if i.list.len() == 0 { st.code = 0; return }
+    if !all_known(i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
+    let outer = enter(i, mut st)
+    run_list(ctx, i.list, mut st, mut input, "$tag-s", mut out)?
+    leave(i, outer, mut st)
+}
+
+/// Goes into an `eval` or `source`. Returns what `leave` needs.
+pub fn enter(i: Inner, mut st: State) -> State {
+    let outer = st.clone()
+    st.text = i.text.clone()
+    st.inner += 1
+    if i.file != "" { st.sourced += 1; st.loops = 0 }
+    if i.args is .Some(a) { st.args = a.clone() }
+    outer
+}
+
+pub fn leave(i: Inner, outer: State, mut st: State) {
+    st.text = outer.text.clone()
+    st.inner = outer.inner
+    st.sourced = outer.sourced
+    st.loops = outer.loops
+    if i.file != "" && st.leave == 4u8 { st.leave = 0u8 }
+    if i.args is .Some(_) { st.args = outer.args.clone() }
+}
+
+/// Whether `name` stands in a text as a word. Lines that only make or remove aliases don't count.
+priv fn mentions(text: str, name: str) -> bool {
+    for l in text.split("\n") {
+        if (l.starts_with("alias ") || l.starts_with("unalias ")) && !holds(l, ";&|") { continue }
+        let b = std.bytes.of_str(l)
+        let from: u64 = 0
+        loop {
+            let i = std.bytes.find(b, from, b.len(), std.bytes.of_str(name))
+            if i >= b.len() || i + name.len() > b.len() { break }
+            if (i == 0 || !in_word(b[i - 1])) && (i + name.len() == b.len() || !in_word(b[i + name.len()])) { return true }
+            from = i + 1
+        }
+    }
+    false
+}
+
+priv fn in_word(c: u8) -> bool { letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '/' }
+
+/// Options of `shopt` that change nothing for a command, and those that are off from the start.
+const MILD: [str; 13] = ["checkwinsize", "histappend", "cmdhist", "lithist", "histverify", "histreedit", "progcomp", "hostcomplete", "promptvars", "no_empty_cmd_completion", "direxpand", "dirspell", "huponexit"]
+const OFF: [str; 9] = ["extglob", "failglob", "nullglob", "dotglob", "globstar", "nocaseglob", "nocasematch", "lastpipe", "xpg_echo"]
+
+/// `hash`, `typeset -f`, `shopt`, `alias` and `unalias`: their exit code.
+pub fn names_tool(ctx: Ctx, args: Vec<str>, s: Step, mut st: State) -> u64 needs { std.sys.Fs } fails { Skip } {
+    let deaf = s.quiet || st.deaf
+    let why = std.text.join(args, " ")
+    match args[0] {
+        "hash" => {
+            if args.len() != 2 || args[1].starts_with("-") || args[1].contains("/") { fail Skip { why } }
+            for f in st.funcs { if f.name == args[1] { return 0 } }
+            if is_builtin(args[1]) || has(["echo", "printf", "pwd", "true", "false", ":", "[", "test", "read", "cd", "break", "continue"], args[1]) { return 0 }
+            for dir in path_now(ctx, st) {
+                if std.sys.Fs.exists("$dir\\${args[1]}.exe") catch { _ => true } { return 0 }
+                // Whether that may run depends on what is in it.
+                if std.sys.Fs.exists("$dir\\${args[1]}") catch { _ => true } { fail Skip { why } }
+            }
+            if !deaf { fail Skip { why } }
+            1
+        },
+        "typeset" => {
+            if args.len() != 3 || args[1] != "-f" { fail Skip { why: "unsupported builtin: $why" } }
+            for f in st.funcs { if f.name == args[2] { if !s.silent { fail Skip { why } }; return 0 } }
+            1
+        },
+        "shopt" => {
+            if args.len() < 3 || (args[1] != "-s" && args[1] != "-u") { fail Skip { why } }
+            let on = args[1] == "-s"
+            for n in args[2..] {
+                if n == "expand_aliases" { st.expands = on; st.extra.push("shopt ${args[1]} $n; "); continue }
+                if has(MILD, n) { st.extra.push("shopt ${args[1]} $n; "); continue }
+                if on || !has(OFF, n) { fail Skip { why } }
+            }
+            0
+        },
+        "alias" => {
+            if args.len() == 1 { if st.aliases.len() > 0 { fail Skip { why } }; return 0 }
+            for a in args[1..] {
+                if a == "--" { continue }
+                let n = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
+                if n == 0 || n >= a.len() || a.starts_with("-") { fail Skip { why } }
+                for c in std.bytes.of_str(a[..n]) { if !in_word(c) || c == '/' { fail Skip { why } } }
+                let name = a[..n].clone()
+                if !has(st.aliases, name) { st.aliases.push(name.clone()) }
+                st.extra.push("alias -- ${in_quotes(a)}; ")
+                if st.expands && mentions(st.text, name) { fail Skip { why: "the alias $name" } }
+            }
+            0
+        },
+        _ => {
+            let code: u64 = 0
+            if args.len() < 2 { fail Skip { why } }
+            for a in args[1..] {
+                if a == "--" { continue }
+                if a == "-a" { if st.aliases.len() > 0 { st.extra.push("unalias -a; ") }; st.aliases = []; continue }
+                if a.starts_with("-") { fail Skip { why } }
+                if !has(st.aliases, a) { if !deaf { fail Skip { why } }; code = 1; continue }
+                let kept: Vec<str> = []
+                for x in st.aliases { if x != a { kept.push(x.clone()) } }
+                st.aliases = kept
+                st.extra.push("unalias -- ${in_quotes(a)}; ")
+            }
+            code
+        },
+    }
+}
+
+/// The folders of PATH by now, as Windows has them.
+priv fn path_now(ctx: Ctx, st: State) -> Vec<str> {
+    let p = st.path.clone()
+    if p == "" { for e in ctx.sh.direct { if e.starts_with("PATH=") { p = e[5..].clone() } } }
+    let out: Vec<str> = []
+    for d in p.split(";") { if d != "" { out.push(d.clone()) } }
+    out
+}
+
+/// PATH for Windows after `export PATH=v`. Only when Git's own programs are still found first.
+pub fn new_path(ctx: Ctx, st: State, v: str) -> str needs { std.sys.Fs } fails { Skip } {
+    if !ctx.sh.raw { fail Skip { why: "a change of PATH" } }
+    let git = folder(folder(ctx.sh.unix))
+    let all: Vec<str> = []
+    let own = false
+    for p in v.split(":") {
+        // `/c/x`, `/usr/bin`, and nothing that means another place each time.
+        if !p.starts_with("/") || p.contains("//") || dotted(p) || p.contains("\\") || p.contains(";") || p.contains("\"") || p.contains("~") { fail Skip { why: "an odd folder in PATH" } }
+        let q = p.clone()
+        while q.len() > 1 && q.ends_with("/") { q = q[..q.len() - 1].clone() }
+        let w = if q.len() == 2 && letter(q.byte(1)) { "${std.text.ascii_upper_str(q[1..].clone())}:\\" } else if q.len() > 2 && letter(q.byte(1)) && q.byte(2) == '/' { "${std.text.ascii_upper_str(q[1..2].clone())}:${q[2..]}" } else if q == "/bin" || q.starts_with("/bin/") { "$git/usr$q" } else if q == "/tmp" || q.starts_with("/tmp/") { "${folder(ctx.sh.tmp)}${q[4..]}" } else if q == "/" { git.clone() } else { "$git$q" }
+        w = w.replace("/", "\\")
+        if same_path(w, ctx.sh.unix) { own = true }
+        // One of these before Git's would be another program than ours.
+        if !own && !std.text.ascii_lower_str(w).starts_with(std.text.ascii_lower_str("$git\\")) {
+            for e in std.sys.Fs.list(w) catch { _ => [] } {
+                let n = std.text.ascii_lower_str(e.name)
+                if n.ends_with(".exe") { n = n[..n.len() - 4].clone() }
+                if known(n) && !is_builtin(n) { fail Skip { why: "a $n of its own in PATH" } }
+            }
+        }
+        all.push(w)
+    }
+    if !own { fail Skip { why: "PATH without /usr/bin" } }
+    std.text.join(all, ";")
+}
+
+/// Whether the new PATH leads to the same `git` and `rg`.
+pub fn as_before(ctx: Ctx, st: State, name: str) -> bool needs { std.sys.Fs } {
+    if name != "rg" && name != "git" { return true }
+    let there = ctx.sh.clone()
+    there.direct = with_vars(there.direct, ["PATH=${st.path}"])
+    let now = find_exe(there, name, ctx.cwd)
+    let was = find_exe(ctx.sh, name, ctx.cwd)
+    if now is .Some(a) { if was is .Some(b) {
+        // Git has one of them in `cmd`, which is the same.
+        let git = "${std.text.ascii_lower_str(folder(folder(ctx.sh.unix)))}\\"
+        return same_path(a, b) || (name == "git" && std.text.ascii_lower_str(a).starts_with(git) && std.text.ascii_lower_str(b).starts_with(git))
+    } }
+    false
+}
+
+/// What `pwd` and its options print.
+pub fn shown_folder(ctx: Ctx, args: Vec<str>) -> str needs { std.sys.Fs, Info } fails { Skip } {
+    let how: u8 = 'L'
+    for a in args[1..] {
+        if !a.starts_with("-") || a.len() < 2 { fail Skip { why: "pwd $a" } }
+        for c in std.bytes.of_str(a)[1..] { if c != 'L' && c != 'P' && c != 'W' { fail Skip { why: "pwd $a" } }; how = c }
+    }
+    if how == 'L' { return where_now(ctx)? }
+    let room = std.buf.filled<u8>(3_100, 0)
+    let n = Info.real(std.bytes.of_str(ctx.cwd.replace("/", "\\")), mut std.buf.slice_mut<u8>(mut room, 0, 3_100))
+    if n == 0 { fail Skip { why: "pwd of an odd folder" } }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.buf.slice<u8>(room, 0, n))
+    let real = (std.bytes.Bytes.into_str(move b) catch { _ => fail Skip {} }).replace("\\", "/")
+    if how == 'W' { return real }
+    let there = ctx.clone()
+    there.cwd = real
+    there.sh.named = ""
+    where_now(there)?
+}

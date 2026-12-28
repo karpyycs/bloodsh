@@ -14,13 +14,17 @@ BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 
 def check(name, ok, seen=''):
     checks[0] += 1
     if not ok: bad.append(name); print('FAIL', name, repr(seen)[:900], flush=True)
-def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60):
+def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     """`args` is the command line after the program: a list, or text as it is."""
     line = f'"{exe}" {args}' if isinstance(args, str) else [exe, *args]
-    p = subprocess.run(line, env={**BASE, **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
+    p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
     a, b = run(BASH, args, **k), run(exe, args, **k)
+    # Git Bash itself has two answers here: `python` may or may not be done before the pipe is closed. Ours must be one of them.
+    for _ in range(40 if 'python say.py | nosuch' in str(args) else 0):
+        if a == b: break
+        a = run(BASH, args, **k)
     if 'time true' in str(args):
         a, b = ((r[0], r[1], re.sub(rb'(?m)^(real|user|sys)\t\d+m[\d.]+s$', rb'\1\tTIME', r[2]) if r[2] is not None else None) for r in (a, b))
     check(f'{args!r} {({x: y for x, y in k.items() if x != "data"})}'[:300], a == b, (a, b))
@@ -90,6 +94,58 @@ def answers():
             r = run(exe, ['-c', c], cwd=t)
             got.append((r, sorted((os.path.relpath(os.path.join(a, f), t), open(os.path.join(a, f), 'rb').read()) for a, _, fs in os.walk(t) for f in fs)))
         check(c, got[0] == got[1], [g[0] for g in got])
+
+# What Windows itself needs, and made-up ones: a test that fails shows nothing of who runs it.
+PLAIN = {**{k: v for k, v in BASE.items() if k.upper() in ('SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMW6432', 'PROGRAMDATA', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC') or k.startswith('BLOODSH')}, 'ZED': '1', 'abc': 'two words', 'A_B': 'x;y'}
+def twins(cases, native=(), env={}, workers=6):
+    """Each case is (args, files, input): Git Bash and we run it in a fresh folder of the same name. With the number of a
+    case in `native`, no Bash may take part in it."""
+    def one(x):
+        i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
+        for exe, more in ((BASH, {}), (SH, {}), (SH, {'BLOODSH_QUICK': 'only'})):
+            if more and i not in native: continue
+            t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
+            for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
+            r = run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN)
+            got.append(((r[0], clean(r[1]), clean(r[2])), sorted((os.path.relpath(os.path.join(a, f), t), open(os.path.join(a, f), 'rb').read()) for a, _, fs in os.walk(t) for f in fs)))
+        check(f'{args!r}'[:300], got[0] == got[1], [g[0] for g in got] + [f for f in got[1][1] if f not in got[0][1]])
+        if len(got) > 2: check(f'without Bash: {args!r}'[:300], got[0] == got[2], [g[0] for g in got])
+    with ThreadPoolExecutor(workers) as ex: list(ex.map(one, enumerate(cases)))
+TOOLS = (':' + '/' + ROOT[0].lower() + ROOT[2:].replace('\\', '/') + '/tools').encode()
+KIT = {'a.txt': 'one\ntwo\nthree\n', 'b.txt': 'foo bar\nfoo\n', 'src/m.py': 'import os\nprint("m")\n', 'say.py': 'import sys\nprint("args", sys.argv[1:])\nprint("err", file=sys.stderr, flush=True)\n', 'code.py': 'import sys\nprint("c")\nsys.exit(int(sys.argv[1]))\n',
+       'in.py': 'import sys\nd = sys.stdin.read()\nprint(len(d), repr(d[:60]))\n', 'loop.py': 'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n', 'lib.sh': 'libf() { echo "lib $1 $#"; }\necho "in $# $0"\n'}
+def cases_of(name): return [c.rstrip('\n') for c in open(os.path.join(ROOT, 'tests', name), encoding='utf-8').read().split('\n%%\n')]
+
+def inner():
+    """`eval`, `source`, `pwd -P`, `>|`, `hash`, `alias`, `export PATH=`, and loops that write."""
+    twins([(['-c', c], {}, None) for c in cases_of('inner.txt') + cases_of('compound.txt')])
+    # A folder that is a link to another.
+    subprocess.run(['cmd', '/c', 'mklink', '/J', os.path.join(d, 'jn'), os.path.join(d, 'src')], capture_output=True)
+    for c in ('pwd; pwd -P; pwd -L; pwd -W; pwd -PW', 'cd deep; pwd -P', 'pwd -P >| ../cwd; cat ../cwd'): same(['-c', c], cwd=os.path.join(d, 'jn'))
+    os.rmdir(os.path.join(d, 'jn'))
+
+def scripts():
+    """`bash script.sh a b`"""
+    A = '#!/bin/bash\necho "$0|$#|$1|$2|${10}|$*"\nfor a in "$@"; do echo "<$a>"; done\nshift; echo "$1 $#"\n'
+    C = [(A,['s.sh','a','b c','','x$y','e','f','g','h','i','ten']),(A,['./s.sh']),(A,['s.sh','C:\\a b\\c','C:\\x\\y','a"b','é']),(A,['--','s.sh','q']),('echo hi',['s.sh']),('#!/usr/bin/env bash\n\nset -e\nmkdir out\nfor f in 1 2; do echo "$f$1" > out/$f; done\ncat out/*\nexit 4\n',['s.sh','z']),
+    ('echo a > n\nnosuch "$1"\necho b >> n; echo $? $# $2\nshift; echo $1\n',['s.sh','p q','r']),('#!/bin/sh\nf() { echo "f$1 $#"; return 3; }\nf "$@"; echo $?\n',['s.sh','1','2']),('#!/usr/bin/python\necho x\n',['s.sh']),('#!/bin/bash -e\nfalse\necho x\n',['s.sh']),('arr=(1 2)\necho ${arr[1]} $0 $1\n',['s.sh','w']),('echo a\nif x\n',['s.sh']),('echo a\r\necho b\r\n',['s.sh']),('\ufeffecho a\n',['s.sh']),('',['s.sh']),('echo x',['nofile.sh']),('echo x',['src']),('echo x',['-x','s.sh']),('echo x $1',['-e','s.sh','1']),
+    ('. ./lib.sh\nlibf "$1"\nsource ./lib.sh q; echo $#\n',['s.sh','1','2']),('python say.py "$@"\nexport V=1\npython -c "import os; print(os.environ[\'V\'], os.environ[\'SHLVL\'])"\n',['s.sh','a b','c']),('python code.py 7',['s.sh']),('cd src\npwd | sed "s/.*w/w/"; echo $0; ls\n',['s.sh']),('echo "${1:-none} ${2-un} $#"; set -- z y; echo $1 $#; shift 5; echo $?\n',['s.sh']),('while [ $# -gt 0 ]; do case "$1" in -a) echo A;; --name) shift; echo "n=$1";; *) echo "o=$1";; esac; shift; done\n',['s.sh','-a','--name','bob','rest']),('read x; echo "[$x]"; cat\n',['s.sh']),('return 3; echo no',['s.sh']),('mkdir q; rm nope; touch q/a; ls q; (exit 6)',['s.sh']),('trap "echo bye" EXIT; echo hi $1',['s.sh','1']),('echo hi > "$1"; cat < "$1" | tr a-z A-Z\n',['s.sh','o ut'])]
+    N = [i for i, c in enumerate(C) if not re.search(r'nosuch|arr=|if x|\r|^\ufeff|^$|python\n|bash -e|read x|return 3; echo|rm nope|trap', c[0]) and c[1][0] in ('s.sh', './s.sh', '--')]
+    twins([(a, {'s.sh': t}, b'l1\nl2\n' if 'read' in t else None) for t, a in C], N)
+    # By its whole name, in every spelling, and one that is too long for us.
+    put('full.sh', b'echo "$0 $1"; pwd\n'); put('long.sh', b'# ' + b'x' * 300000 + b'\necho long $1\n'); full = os.path.join(d, 'full.sh')
+    for a in ([full, 'x'], [full.replace('\\', '/'), 'x'], ['/' + full[0].lower() + full[2:].replace('\\', '/'), 'x'], ['long.sh', '1'], ['../w/full.sh'], f'"{full}" "a b"  c', 'full.sh *.txt', "full.sh 'a b'", 'full.sh a\\b'): same(a)
+
+def claude():
+    """What Claude Code puts around each command."""
+    put('snap.sh', open(os.path.join(ROOT, 'tests', 'snapshot.sh'), 'rb').read() + b'export PATH=' + run(BASH, ['-c', 'printf %q "$PATH"'], base=PLAIN)[1] + b'\n'); at = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/snap.sh'
+    def wrap(c):
+        q = "'" + c.replace("'", "'\"'\"'") + "'"; more = '' if '<<' in c else ' < /dev/null'
+        return "source " + at + " 2>/dev/null || true && export TEMP='C:\\Windows\\Temp' TMP='C:\\Windows\\Temp' && \\builtin shopt -u extglob failglob 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && _cc_keep=/c/Users && { eval " + q + more + "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ../cwd || pwd -P >| ../cwd; }"
+    C = ['echo hi','ls -la','pwd','cd src && ls','grep -rn foo .','git status 2>&1 | head -3','cat a.txt | wc -l','python say.py x','python code.py 3','echo a > n1; for i in 1 2; do echo $i >> n1; done; cat n1',"cat <<'EOF'\nhi $x\nEOF",'which python | wc -l','find . -name "*.py" | xargs wc -l','nosuch_cmd x','ls nope','pkill nosuchthing','date +%Y','mkdir q && cd q && touch z && ls -a','python loop.py | head -2','env | grep ^TEMP','awk "{print NR}" a.txt','sed -n 2p a.txt','echo "it\'s"','exit 3','false','x=1; echo $x','test -f a.txt && echo y || echo n', 'git log --oneline -1 2>&1 | wc -l','for f in *.txt; do echo "$f"; done']
+    twins([(['-c', wrap(c)], {}, None) for c in C], [i for i, c in enumerate(C) if not re.search('nosuch|pkill|^env|git', c)])
+    # With input that nobody asks for, one that waits may take it.
+    twins([(['-c', wrap(c)], {}, b'input\n') for c in ('a=(1 2); echo ${a[1]}', 'echo hi', 'cat', 'case x in [[:alpha:]]) echo b;; esac')])
 
 def command_lines():
     """Which words are for bloodsh and which are for Bash alone, and every kind of quotes."""
@@ -307,7 +363,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, scripts, claude, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:

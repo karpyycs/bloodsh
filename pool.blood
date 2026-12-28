@@ -22,13 +22,31 @@ const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && I
 /// Whether Bash runs `cmd` from inside another command as it would by itself. Not when it watches its own
 /// steps, or looks at how it was started.
 pub fn same_inside(cmd: str) -> bool {
-    for w in ["trap", "BASH_", "$$_", "$${_", "$${!", "xtrace", "verbose", "noexec", "source ", "caller", "declare -p", "typeset -p", "export -p", "compgen", "builtin", "restricted", "__bloodsh", "\0"] { if cmd.contains(w) { return false } }
+    let files: Vec<str> = []
+    same_with(cmd, mut files) && files.len() == 0
+}
+
+/// The same, with the files that it reads by `source`: they must be looked at too.
+priv fn same_with(cmd: str, mut files: Vec<str>) -> bool {
+    for w in ["trap", "BASH_", "$${!", "xtrace", "verbose", "noexec", "caller", "declare -p", "typeset -p", "export -p", "compgen", "restricted", "__bloodsh", "builtin(", "builtin (", "\0"] { if cmd.contains(w) { return false } }
     let b = std.bytes.of_str(cmd)
     for i in 0..b.len() {
+        // `$_`, and not `$_name`
+        if b[i] == '_' && i > 0 && (b[i - 1] == '$' || (b[i - 1] == '{' && i > 1 && b[i - 2] == '$')) && !(i + 1 < b.len() && (letter(b[i + 1]) || b[i + 1] == '_' || (b[i + 1] >= '0' && b[i + 1] <= '9'))) { return false }
+        if says_word(b, i, "builtin") {
+            let next = next_word(b, i + 7)
+            if !has(["shopt", "unalias", "unset", "eval", "pwd", "cd", "echo", "printf"], next) { return false }
+        }
         let first = i == 0 || b[i - 1] <= ' ' || b[i - 1] == ';' || b[i - 1] == '&' || b[i - 1] == '|' || b[i - 1] == '(' || b[i - 1] == '{'
+        // `. file` and `source file` may do any of those.
+        let dot = first && b[i] == '.' && i + 1 < b.len() && (b[i + 1] == ' ' || b[i + 1] == '\t')
+        if dot || says_word(b, i, "source") {
+            let name = next_word(b, i + if dot { 1 } else { 6 })
+            if name == "" || name.starts_with("-") || name.starts_with("~") { return false }
+            for c in std.bytes.of_str(name) { if !(letter(c) || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_' || c == ':') { return false } }
+            files.push(name)
+        }
         if !first { continue }
-        // `. file` may do any of those.
-        if b[i] == '.' && i + 1 < b.len() && (b[i + 1] == ' ' || b[i + 1] == '\t') { return false }
         // `set -x`, `set -euxo pipefail`
         if i + 4 < b.len() && b[i] == 's' && b[i + 1] == 'e' && b[i + 2] == 't' && b[i + 3] <= ' ' {
             let k = i + 4
@@ -45,6 +63,47 @@ pub fn same_inside(cmd: str) -> bool {
     true
 }
 
+priv fn says_word(b: [u8], i: u64, w: str) -> bool {
+    let t = std.bytes.of_str(w)
+    let e = i + t.len()
+    if e > b.len() || !std.bytes.eq(b[i..e], t) { return false }
+    (e == b.len() || b[e] <= ' ') && (i == 0 || !(letter(b[i - 1]) || b[i - 1] == '-' || b[i - 1] == '_' || b[i - 1] == '/' || b[i - 1] == '.'))
+}
+
+priv fn next_word(b: [u8], from: u64) -> str {
+    let i = from
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    let e = i
+    while e < b.len() && b[e] > ' ' && b[e] != ';' && b[e] != '&' && b[e] != '|' && b[e] != ')' { e += 1 }
+    std.bytes.to_str(b[i..e]) catch { _ => "" }
+}
+
+/// The texts of the files that `cmd` reads by `source`, and those that they read. None when one of them, or `cmd`
+/// itself, is not for a Bash that waits. A file that is not there does nothing.
+pub fn sourced_by(sh: Shell, cmd: str, cwd: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let texts: Vec<str> = []
+    let files: Vec<str> = []
+    if !same_with(cmd, mut files) { return .None }
+    let moves = cmd.contains("cd") || cmd.contains("pushd")
+    let i: u64 = 0
+    while i < files.len() {
+        let f = files[i].clone()
+        i += 1
+        // So many, and no name that depends on where Bash is by then, or that may be found in PATH.
+        if i > 8 || !f.contains("/") || (moves && !f.starts_with("/")) { return .None }
+        let path = winpath(Ctx { sh: sh.clone(), cwd: cwd.replace("\\", "/"), until: 0, id: "" }, f) catch { _ => return .None }
+        if !(std.sys.Fs.exists(path) catch { _ => return .None }) { continue }
+        let k = std.sys.Fs.stat(path) catch { _ => return .None }
+        if !(k.kind is .File) || k.len > 1_048_576 { return .None }
+        let b = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(path, mut b) catch { _ => return .None }
+        let text = std.bytes.Bytes.into_str(move b) catch { _ => return .None }
+        if !same_with(text, mut files) || text.contains("cd ") && files.len() > i { return .None }
+        texts.push(text)
+    }
+    .Some(texts)
+}
+
 /// Has a few wait, in the background. Quick when they do already.
 pub fn keep_warm(sh: Shell) needs { Warm } {
     if sh.mode == "off" || sh.mode == "only" { return }
@@ -59,7 +118,7 @@ pub fn keep_warm(sh: Shell) needs { Warm } {
 
 /// Whether one that waits can run `cmd` in `cwd`.
 pub fn may_wait(sh: Shell, cmd: str, cwd: str) -> bool needs { std.sys.Fs } {
-    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || !same_inside(cmd) { return false }
+    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || sourced_by(sh, cmd, cwd) is .None { return false }
     let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return false }
     kind is .Dir
 }

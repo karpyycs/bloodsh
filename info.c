@@ -66,6 +66,20 @@ int32_t bloodsh_same_dir(const uint8_t *a, size_t a_len, const uint8_t *b, size_
            x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
 }
 
+// The folder that `path` really is, past all links and in its own spelling. Returns its length, or 0.
+uint64_t bloodsh_real(const uint8_t *path, size_t len, uint8_t *out, size_t out_len) {
+    wchar_t *w = wide(path, len), real[1024];
+    HANDLE h = w ? CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL) : INVALID_HANDLE_VALUE;
+    free(w);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    DWORD n = GetFinalPathNameByHandleW(h, real, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(h);
+    // `\\?\C:\x`, and nothing on another PC.
+    if (n < 7 || n >= 1024 || real[5] != ':') return 0;
+    int k = WideCharToMultiByte(CP_UTF8, 0, real + 4, (int)n - 4, (char *)out, (int)out_len, NULL, NULL);
+    return k > 0 ? (uint64_t)k : 0;
+}
+
 // Removes a folder with nothing in it. 0 if it could not.
 int32_t bloodsh_rmdir(const uint8_t *path, size_t len) {
     wchar_t *w = wide(path, len);

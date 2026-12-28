@@ -142,12 +142,13 @@ priv fn never(s: Stop) -> bool { s.lines == 0 && s.bytes == 0 && s.hits == 0 }
 
 /// A loop, `if` or the like that `run_act` can't run as a whole: something in it writes or starts a program.
 priv fn is_deep(ctx: Ctx, s: Step) -> bool {
+    if is_inner(s) { return true }
     if s.act is .Plain || s.act is .Test { .. } || s.act is .Def { .. } { return false }
     let bare = s.clone()
     bare.write = []
     bare.errs = []
     let one: Vec<Chain> = [Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }]
-    !all_known(one) || (ctx.sh.client != 0 && loops(one))
+    !all_known(one) || any_inner(one) || (ctx.sh.client != 0 && loops(one))
 }
 
 /// Why a line is not one for here. Empty when it is.
@@ -161,7 +162,9 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if s.write.len() > 0 && !last { return "a redirect in the middle of a pipeline" }
             for w in s.errs { if !known_bits(w.bits) { return NESTED } }
             for w in s.input { if !known_bits(w.bits) { return NESTED } }
-            if is_deep(ctx, s) {
+            if is_deep(ctx, s) && (last || !is_inner(s)) {
+                for w in s.words { if !known_bits(w.bits) { return NESTED } }
+                if s.words.len() > 0 && s.sets.len() > 0 { return "variables in front of ${fixed(s.words[0]) ?? ""}" }
                 if !last { return "a loop that writes or starts programs in front of a |" }
                 if s.to_err && s.write.len() > 0 { return "several redirects of one output" }
                 for w in s.write { if !known_bits(w.bits) { return NESTED } }
@@ -177,8 +180,8 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
                 for l in all { let why = not_here(ctx, l, true); if why != "" { return why } }
                 continue
             }
-            if s.act is .Def { body, odd, .. } {
-                if odd == "" { let why = not_here(ctx, body, true); if why != "" { return why } }
+            if s.act is .Def { .. } {
+                // What is in it counts once it is called.
                 if s.write.len() > 0 || s.errs.len() > 0 { return "a function with a redirect" }
                 continue
             }
@@ -369,11 +372,19 @@ priv fn called(st: State, s: Step) -> Option<Func> {
 }
 
 priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    // Functions and aliases that an `eval` or `source` made since the line was read.
+    let late = false
+    for s in p.steps { if (st.funcs.len() > 0 && !s.call && !s.outright && is_own(st, s)) || (st.expands && s.words.len() > 0 && has(st.aliases, fixed(s.words[0]) ?? "")) { late = true } }
+    if late {
+        let q = p.clone()
+        for i in 0..q.steps.len() { if !q.steps[i].outright && is_own(st, q.steps[i]) { q.steps[i].call = true } else if q.steps[i].words.len() > 0 && st.expands && has(st.aliases, fixed(q.steps[i].words[0]) ?? "") { let before = st.clone(); return hand_over(ctx, src, list, p, mut st, before, input, mut g, "aliases", mut out)? } }
+        return write_pipe(ctx, src, list, q, mut st, mut input, mut g, tag, mut out)?
+    }
     let n = p.steps.len()
     let end = p.steps[n - 1]
     let own = called(st, end)
     let deep = is_deep(ctx, end)
-    if own is .Some(f) { deep = f.odd == "" && !all_known(f.body) }
+    if own is .Some(f) { deep = f.odd == "" && (!all_known(f.body) || any_inner(f.body)) }
     let pos = input.pos
     g.mark = out.len()
     g.errs = st.errs.clone()
@@ -450,11 +461,11 @@ priv fn fail_or_hand(g: Got, why: str) fails { Skip } { if !g.wrote { fail Skip 
 
 /// Gives Bash the list from `p` on, which has not run. Half a pipeline goes on with what its first half printed.
 priv fn hand_over(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State, before: State, input: Input, mut g: Got, why: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Fs } fails { Skip } {
-    fail_or_hand(g, why)?
+    fail_or_hand(g, if why == "" { like_this(p.steps[g.next]) } else { why.clone() })?
     out.truncate(g.mark)
     st = before.clone()
     st.errs = g.errs.clone()
-    if g.why == "" { g.why = why.clone() }
+    if g.why == "" { g.why = if why == "" { like_this(p.steps[g.next]) } else { why.clone() } }
     let from = if g.next > 0 { p.steps[g.next].at } else { p.at }
     let s = with_code(st)
     if g.next > 0 {
@@ -544,6 +555,7 @@ priv fn write_body(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: Stat
     let here = ctx.clone()
     here.cwd = st.cwd.clone()
     if call is .Some(f) { return write_call(here, f, s, mut st, mut input, mut g, tag, mut out)? }
+    if is_inner(s) { return write_inner(here, src, s, mut st, mut input, mut g, tag, mut out)? }
     match s.act {
         .Group { body, apart } => {
             if !apart { let r = write_list(ctx, src, body, mut st, mut input, mut g, "$tag-g", mut out)?; return r }
@@ -648,6 +660,8 @@ priv fn write_while(ctx: Ctx, src: str, cond: Vec<Chain>, body: Vec<Chain>, flip
 /// Runs a function that writes.
 priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if s.sets.len() > 0 || st.deep > 30 { fail Skip { why: "a function with variables of its own in front" } }
+    let no = not_here(here, f.body, true)
+    if no != "" { fail Skip { why: "$no in the function ${f.name}" } }
     let args = expand(here, s.words, mut st, tag)?
     let outer = st.clone()
     st.args = args[1..].to_vec()
@@ -675,6 +689,28 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
     st.args = outer.args.clone()
     st.loops = outer.loops
     rest
+}
+
+/// Runs an `eval` or `source`.
+priv fn write_inner(here: Ctx, src: str, s: Step, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let args = expand(here, s.words, mut st, tag)?
+    let .Some(i) = inner_of(here, args, st)? else { if !st.deaf { fail Skip { why: "source of a file that is not there: ${args[args.len() - 1]}" } }; st.code = 1; return "" }
+    if i.list.len() == 0 { st.code = 0; return "" }
+    let no = not_here(here, i.list, false)
+    if no != "" { fail Skip { why: if i.file == "" { no } else { "$no in ${args[1]}" } } }
+    let outer = enter(i, mut st)
+    let rest = write_list(here, i.text, i.list, mut st, mut input, mut g, "$tag-s", mut out)?
+    let now = st.args.clone()
+    leave(i, outer, mut st)
+    if rest == "" { return "" }
+    g.ahead += std.bytes.count_byte(std.bytes.of_str(src[..s.at]), '\n')
+    if i.file == "" { return "{ $rest\n}" }
+    // `return` has to end the file, so Bash gets the rest of it as one.
+    let text = Input { data: std.bytes.Bytes.new(), feed: .None }
+    text.data.push_str(rest)
+    let r = ". ${rest_file(here, text, mut g)?}"
+    if i.args is .Some(_) { for a in now { r.push(" ${in_quotes(a)}") } }
+    r
 }
 
 /// Whether what a program reads or is told may be a file that a loop around it is still writing.

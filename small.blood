@@ -168,6 +168,9 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
     if in_tmp { "/tmp${p[tmp.len()..]}" } else { shown }
 }
 
+/// Whether a path has a `.` or `..` in it.
+pub fn dotted(p: str) -> bool { p.contains("/./") || p.contains("/../") || p.ends_with("/.") || p.ends_with("/..") }
+
 /// A Windows path as Git Bash has it in a variable, or a list of them. None when that is not certain.
 pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
     let git = std.text.ascii_lower_str(folder(folder(ctx.sh.unix))).replace("\\", "/")
@@ -179,7 +182,7 @@ pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
         let q = p.replace("\\", "/")
         if q == "" && many { continue }
         let b = std.bytes.of_str(q)
-        if b.len() < 3 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || !std.bytes.is_ascii(b) || q[2..].contains(":") || q.contains("//") || q.contains("/.") || q.contains("~") || q.contains("\"") { return .None }
+        if b.len() < 3 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || !std.bytes.is_ascii(b) || q[2..].contains(":") || q.contains("//") || dotted(q) || q.contains("~") || q.contains("\"") { return .None }
         while q.len() > 2 && q.ends_with("/") { q = q[..q.len() - 1].clone() }
         let low = std.text.ascii_lower_str(q)
         out.push(if low == git { "/" } else if low.starts_with("$git/usr/bin") && (low.len() == git.len() + 8 || low.byte(git.len() + 8) == '/') { "/usr/bin${q[git.len() + 8..]}" } else if low.starts_with("$git/") {

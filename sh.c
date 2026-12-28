@@ -1,4 +1,4 @@
-// `bloodsh-sh.exe -c "command"`, for apps that let you choose their shell. Some take only a file named bash, so it is
+// `bloodsh-sh.exe -c "command"` and `bloodsh-sh.exe script.sh words`, for apps that let you choose their shell. Some take only a file named bash, so it is
 // there as `sh\bash.exe` too: not beside bloodsh.exe, whose folder is on PATH, where others would find it. It hands the command to a bloodsh that
 // is running (daemon.c) and passes on what that says. All else, and whatever goes wrong before the command has
 // begun, is real Bash with the same words and the same input and output.
@@ -38,6 +38,11 @@ static DWORD as_bash(DWORD c) {
     return c & 0xFF;
 }
 
+static uint32_t utf8(const wchar_t *s, uint8_t *to, size_t room) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, (char *)to, (int)room, NULL, NULL);
+    return n > 0 ? (uint32_t)n - 1 : 0;
+}
+
 static int blank(wchar_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 static const wchar_t *skip(const wchar_t *p) { while (blank(*p)) p++; return p; }
 
@@ -48,8 +53,34 @@ static const wchar_t *tail_of(const wchar_t *p) {
     return skip(p);
 }
 
-// The command, if this is `-c command` and nothing more, read as Git's Bash reads it: inside "..." a backslash
-// counts before another one and before a quote. NULL when it is anything else, or may mean something else there.
+// Reads the word at `*p` into `to` as Git's Bash reads it: inside "..." a backslash counts before another one and
+// before a quote. Returns its length, or -1 if it may mean something else there.
+static int word_of(const wchar_t **from, wchar_t *to, int is_path) {
+    const wchar_t *p = *from;
+    wchar_t *at = to;
+    if (*p == '"') {
+        for (p++; *p && (*p != '"' || p[1] == '"'); p++) {
+            if ((*p == '\\' && (p[1] == '"' || p[1] == '\\')) || *p == '"') p++;
+            *at++ = *p;
+        }
+        if (*p != '"') return -1;
+        p++;
+    } else for (; *p && !blank(*p); p++) {
+        if (wcschr(L"\"'?*[](){}~@", *p) || (*p == '\\' && !is_path)) return -1;
+        *at++ = *p;
+    }
+    *at = 0;
+    if ((*p && !blank(*p)) || *to == '@') return -1;
+    // Half of a character can't be sent as text.
+    for (const wchar_t *q = to; *q; q++) {
+        if (*q >= 0xD800 && *q < 0xDC00 && q[1] >= 0xDC00 && q[1] < 0xE000) q++;
+        else if (*q >= 0xD800 && *q < 0xE000) return -1;
+    }
+    *from = skip(p);
+    return (int)(at - to);
+}
+
+// The command, if this is `-c command` and nothing more. NULL when it is anything else.
 static wchar_t *command_of(const wchar_t *p, int *login) {
     int c = 0;
     *login = 0;
@@ -63,27 +94,69 @@ static wchar_t *command_of(const wchar_t *p, int *login) {
         if (c) break;
     }
     if (!c || !*p) return NULL;
-    wchar_t *cmd = malloc((wcslen(p) + 1) * sizeof *cmd), *to = cmd;
-    if (!cmd) return NULL;
-    if (*p == '"') {
-        for (p++; *p && (*p != '"' || p[1] == '"'); p++) {
-            if ((*p == '\\' && (p[1] == '"' || p[1] == '\\')) || *p == '"') p++;
-            *to++ = *p;
-        }
-        if (*p != '"') to = cmd;
-        else p++;
-    } else for (; *p && !blank(*p); p++) {
-        if (wcschr(L"\"'\\?*[](){}~@", *p)) { to = cmd; break; }
-        *to++ = *p;
-    }
-    *to = 0;
-    if (to == cmd || *cmd == '@' || *skip(p) || (*p && !blank(*p))) { free(cmd); return NULL; }
-    // Half of a character can't be sent as text.
-    for (const wchar_t *q = cmd; *q; q++) {
-        if (*q >= 0xD800 && *q < 0xDC00 && q[1] >= 0xDC00 && q[1] < 0xE000) q++;
-        else if (*q >= 0xD800 && *q < 0xE000) { free(cmd); return NULL; }
-    }
+    wchar_t *cmd = malloc((wcslen(p) + 1) * sizeof *cmd);
+    if (cmd && (word_of(&p, cmd, 0) <= 0 || *p)) free(cmd), cmd = NULL;
     return cmd;
+}
+
+// What the daemon is asked to run: a command, or the text of a script with its name and words, each with a zero in front.
+typedef struct { uint8_t *cmd, *words; uint32_t cmd_len, words_len; } Task;
+
+static uint8_t *text_of(const wchar_t *s, uint32_t *len) {
+    size_t room = wcslen(s) * 3 + 1;
+    uint8_t *b = malloc(room);
+    if (b) *len = utf8(s, b, room);
+    return b;
+}
+
+// Longer scripts are Bash's.
+#define SCRIPT_MOST 262144
+
+// Whether a script is text, and for `sh` or `bash` if it says what it is for.
+static int is_script(const uint8_t *t, uint32_t n) {
+    static const char *names[] = {"/bin/sh", "/bin/bash", "/usr/bin/sh", "/usr/bin/bash", "/usr/bin/env sh", "/usr/bin/env bash"};
+    if (!n || memchr(t, 0, n) || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)t, (int)n, NULL, 0) || t[0] == 0xEF) return 0;
+    if (n < 2 || t[0] != '#' || t[1] != '!') return 1;
+    uint32_t i = 2, e;
+    while (i < n && t[i] == ' ') i++;
+    for (e = i; e < n && t[e] != '\n' && t[e] != '\r'; e++) {}
+    while (e > i && t[e - 1] == ' ') e--;
+    for (int k = 0; k < 6; k++) if (strlen(names[k]) == e - i && !memcmp(names[k], t + i, e - i)) return 1;
+    return 0;
+}
+
+// The script, if this is `script.sh words...` without anything before it. 0 when it is something else, or Bash's.
+static int script_of(const wchar_t *p, Task *t) {
+    if (p[0] == '-' && p[1] == '-' && blank(p[2])) p = skip(p + 2);
+    if (!*p || *p == '-') return 0;
+    size_t room = wcslen(p) + 1;
+    wchar_t *w = malloc(room * sizeof *w), path[1000];
+    uint8_t *words = malloc(room * 3 + 2);
+    uint32_t n = 0;
+    int ok = w && words;
+    for (int i = 0; ok && *p; i++) {
+        int k = word_of(&p, w, 1);
+        ok = k > 0 || (k == 0 && i > 0);
+        if (ok && !i) {
+            // As Windows finds it: `/c/x` and `/tmp/x` too. What else begins with a `/` is in Git's own folder.
+            DWORD tmp = 0;
+            if (k > 600) ok = 0;
+            else if (w[0] != '/') wcscpy(path, w);
+            else if (((w[1] >= 'a' && w[1] <= 'z') || (w[1] >= 'A' && w[1] <= 'Z')) && w[2] == '/') swprintf(path, 1000, L"%lc:%ls", w[1], w + 2);
+            else if (!wcsncmp(w, L"/tmp/", 5) && (tmp = GetEnvironmentVariableW(L"TEMP", path, 300)) && tmp < 300) wcscat(path, w + 4);
+            else ok = 0;
+        }
+        if (ok) words[n++] = 0, n += utf8(w, words + n, room * 3 + 2 - n);
+    }
+    free(w);
+    HANDLE f = ok ? CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;
+    LARGE_INTEGER size = {0};
+    ok = f != INVALID_HANDLE_VALUE && GetFileType(f) == FILE_TYPE_DISK && GetFileSizeEx(f, &size) && size.QuadPart > 0 && size.QuadPart <= SCRIPT_MOST;
+    if (ok) ok = (t->cmd = malloc((size_t)size.QuadPart)) && get(f, t->cmd, (DWORD)size.QuadPart) && is_script(t->cmd, (uint32_t)size.QuadPart);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    t->cmd_len = (uint32_t)size.QuadPart, t->words = words, t->words_len = n;
+    if (!ok) free(t->cmd), free(words), *t = (Task){0};
+    return ok;
 }
 
 static int there(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
@@ -404,12 +477,7 @@ static int same_file(HANDLE a, HANDLE b) {
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
-static uint32_t utf8(const wchar_t *s, uint8_t *to, size_t room) {
-    int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, (char *)to, (int)room, NULL, NULL);
-    return n > 0 ? (uint32_t)n - 1 : 0;
-}
-
-static uint8_t *question(const wchar_t *cmd, int login, int flag, DWORD *size) {
+static uint8_t *question(const Task *t, int login, int flag, DWORD *size) {
     static wchar_t dir[2000];
     DWORD d = GetCurrentDirectoryW(2000, dir);
     wchar_t *vars = GetEnvironmentStringsW();
@@ -417,7 +485,7 @@ static uint8_t *question(const wchar_t *cmd, int login, int flag, DWORD *size) {
     if (!d || d >= 2000 || !vars || dir[1] != ':') return NULL;
     size_t v = 0;
     while (vars[v]) v += wcslen(vars + v) + 1;
-    size_t room = sizeof(Ask) + 6000 + wcslen(cmd) * 3 + 3 + v * 2;
+    size_t room = sizeof(Ask) + 6000 + t->cmd_len + v * 2 + t->words_len;
     uint8_t *b = malloc(room);
     if (b) {
         Ask *a = (Ask *)b;
@@ -432,8 +500,9 @@ static uint8_t *question(const wchar_t *cmd, int login, int flag, DWORD *size) {
         if (is_set(L"BLOODSH_STATS", L"off")) a->how |= ASK_NO_STATS;
         uint8_t *p = b + sizeof *a;
         a->dir = utf8(dir, p, 6000), p += a->dir;
-        a->cmd = utf8(cmd, p, (size_t)(b + room - p)), p += a->cmd;
+        a->cmd = t->cmd_len, memcpy(p, t->cmd, t->cmd_len), p += t->cmd_len;
         a->vars = (uint32_t)v * 2, memcpy(p, vars, v * 2), p += v * 2;
+        if (t->words_len) a->how |= ASK_SCRIPT, a->words = t->words_len, memcpy(p, t->words, t->words_len), p += t->words_len;
         *size = (DWORD)(p - b);
         if (!a->dir || !a->cmd) free(b), b = NULL;
     }
@@ -448,10 +517,10 @@ static void let_stay(void) {
 }
 
 // Has the daemon run it. -1 if it did not, and Bash can.
-static int ask(const wchar_t *cmd, int login, int flag) {
+static int ask(const Task *t, int login, int flag) {
     static uint8_t buf[65536];
     DWORD size = 0;
-    uint8_t *b = question(cmd, login, flag, &size);
+    uint8_t *b = question(t, login, flag, &size);
     int began = 0;
     // One that is just closing down hangs up before it says anything: the next one is new.
     for (int go = 0; b && go < 3; go++) {
@@ -480,11 +549,11 @@ static int ask(const wchar_t *cmd, int login, int flag) {
             if (head[0] == SAY_CODE && n == 4 && get(pipe, &code, 4)) { let_stay(); return (int)code; }
             if (head[0] == SAY_BASH && !n) { free(b); tell = pipe; return -1; }
             if (head[0] == SAY_START && n && n < ASK_MOST) {
-                uint8_t *t = calloc(n + 8, 1);
+                uint8_t *row = calloc(n + 8, 1);
                 began = 1;
-                if (!t || !get(pipe, t, n)) break;
-                code = run_row((wchar_t *)t);
-                free(t);
+                if (!row || !get(pipe, row, n)) break;
+                code = run_row((wchar_t *)row);
+                free(row);
                 if (!put(pipe, &code, 4)) break;
                 continue;
             }
@@ -520,10 +589,12 @@ int32_t bloodsh_sh(void) {
     // Ours alone: Bash never sees it.
     while (!wcsncmp(tail, L"--compact", 9) && (!tail[9] || blank(tail[9]))) flag = 1, tail = skip(tail + 9);
     wchar_t *cmd = command_of(tail, &login);
+    Task task = {0};
+    int ready = cmd ? (task.cmd = text_of(cmd, &task.cmd_len)) != NULL : script_of(tail, &task);
     in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
     // For someone who looks at it, programs use colours and ask questions.
     int plain = out && err && out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && !is_console(out) && !is_console(err);
-    int code = cmd && plain ? ask(cmd, login, flag) : -1;
+    int code = ready && plain ? ask(&task, login && cmd, flag) : -1;
     return code >= 0 ? code : with_bash(tail);
 }
 
