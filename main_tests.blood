@@ -110,6 +110,15 @@ test "room per app" {
     assert reply_most("") == 8_900
 }
 
+test "quick mode turns Bash's paths into Windows ones" {
+    assert quick_arg("/c/x") == "C:/x"
+    assert quick_arg("/d/a b/c.txt") == "D:/a b/c.txt"
+    assert quick_arg("--flag=/c/x") == "--flag=C:/x"
+    assert quick_arg("out_dir=/c/x/") == "out_dir=C:/x/"
+    assert quick_arg("-I/c/inc") == "-IC:/inc"
+    for a in ["", "/", "/c", "/usr/bin", "x/c/y", "a=b", "--flag=/usr", "--flag=x/c/y", "../c/x", "=/c/x", "s/c/d/", "https://x.y/c/d", "-abc/c/x"] { assert quick_arg(a) == a }
+}
+
 test "new folders go before our tools" {
     assert add_folders("C:\\git;C:\\A\\;C:\\tools", "c:\\a;;C:\\New Dir;C:\\tools\\") == "C:\\git;C:\\A\\;C:\\New Dir;C:\\tools"
 }

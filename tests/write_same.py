@@ -51,6 +51,8 @@ def tidy(s, d):
     for p in (d.replace('\\', '\\\\'), d, d.replace('\\', '/')): s = s.replace(p, 'HERE')
     s = re.sub(r'(?m)^(/[^ ]*bash(\.exe)?|bash|.*\.txt\.sh): (line \d+: )?|/tmp/bloodsh-write-\w+/\w+/\d+|/c/[^ ]*bloodsh-write-\w+/\w+/\d+', '', s)
     s = re.sub(r'after \d+ ms:', 'after N ms:', s)
+    # `time` prints what its own run took, which no two runs share.
+    s = re.sub(r'(?m)^(real|user|sys)\t\d+m[\d.]+s$', r'\1\tTIME', s)
     return s
 def one(x):
     i, c = x; got = []

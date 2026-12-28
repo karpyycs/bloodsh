@@ -149,6 +149,28 @@ def seen_before():
     b.close()
 
 
+def quick_mode():
+    """`--quick`: what Bash is asked for otherwise, to be sure of every byte."""
+    d = tempfile.mkdtemp(prefix='bloodsh-fast-'); os.mkdir(os.path.join(d, 'sub'))
+    open(os.path.join(d, 'args.py'), 'w').write('import os, sys\nprint(os.path.basename(os.getcwd()), *sys.argv[1:])\n')
+    open(os.path.join(d, 'n.txt'), 'w', newline='\n').write('a 1\nb 2\na 3\nc 4\nb 5\n')
+    open(os.path.join(d, 'bin.dat'), 'wb').write(b'\0only here\n')
+    top = os.path.basename(d); loop = "awk '{s[$1] += $2} END {for (k in s) print k, s[k]}' n.txt"
+    asks = [('cd .. && python args.py up', 'sub', f'{top} up\n', True), ('python args.py --flag=/c/x -I/c/inc', '', f'{top} --flag=C:/x -IC:/inc\n', True),
+            (loop, '', 'a 4\nb 7\nc 4\n', True), ('grep -rn "only here" .', '', '[exit 1]', True), ('grep -rn "a 3" .', '', './n.txt:3:a 3\n', True),
+            ('shopt -q extglob; echo $BASHOPTS | grep -c .', '', '1\n', False)]
+    for how in ('--quick', ''):
+        log = os.path.join(d, f'stats{how}.tsv'); a = Mcp([EXE] + ([how] if how else []), env={'BLOODSH_STATS': log, 'BLOODSH_QUICK': ''})
+        for n, (cmd, sub, want, fast) in enumerate(asks, 1):
+            r = a.call('run', cmd=cmd, cwd=os.path.join(d, sub)); row = stats_rows(log, n)[-1]
+            r = r.replace('\r', '')
+            if how: check(f'quick: {cmd[:40]}', '\n'.join(sorted(r.split('\n'))) == '\n'.join(sorted(want.split('\n'))) and (row[4] == '1') == fast, (r, row))
+            elif 'only here' in cmd: check('without --quick a binary file is named', 'inary file' in r, r)
+            elif 'python' in cmd: check(f'without --quick the same: {cmd[:30]}', r == want, r)
+        a.close()
+    shutil.rmtree(d, ignore_errors=True)
+
+
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
     key, d = r'Software\bloodsh-path-test', tempfile.mkdtemp(prefix='new prog ')
@@ -200,6 +222,7 @@ with ThreadPoolExecutor() as pool:
     for job in [pool.submit(basics), pool.submit(hangs)]:
         job.result()
 new_program()
+quick_mode()
 seen_before()
 load()
 stats()

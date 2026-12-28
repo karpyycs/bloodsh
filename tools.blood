@@ -58,7 +58,8 @@ priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     let how = awk_same(ctx, args, input, sorted)?
     if how is .No { return .None }
     let with = ctx.clone()
-    if how is .Order { with.sh.direct.push("BLOODSH_AWK_ORDER=1") }
+    // Quick mode takes the order our awk has.
+    if how is .Order && ctx.sh.mode != "quick" { with.sh.direct.push("BLOODSH_AWK_ORDER=1") }
     // It says so when it can't keep GNU awk's order, or does not know a word.
     let o = program(with, ctx.sh.awk, args, input, feed, true, tag)?
     if o.noise || o.code == 2 { return .None }

@@ -227,13 +227,13 @@ priv fn date(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } {
 /// Only attributes, size, bytes on disk and links: much quicker.
 pub fn glance(path: str) -> Option<Vec<u64>> needs { Info } {
     let i = std.buf.filled<u64>(4, 0)
-    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 4)) != 1 { return .None }
+    if Info.read(std.bytes.of_str(path), 4, mut std.buf.slice_mut<u64>(mut i, 0, 4)) != 1 { return .None }
     .Some([i[0], i[1], i[2], i[3]])
 }
 
 pub fn look_at(path: str) -> Option<Vec<u64>> needs { Info } {
     let i = std.buf.filled<u64>(10, 0)
-    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
+    if Info.read(std.bytes.of_str(path), 10, mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
     let v: Vec<u64> = []
     for k in 0..10 { v.push(i[k]) }
     .Some(v)

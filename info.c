@@ -63,7 +63,7 @@ uint64_t bloodsh_path(uint8_t *out, size_t out_len) {
                     ev[i] = CreateEventW(NULL, FALSE, FALSE, NULL);
             }
             if (hkey[i] && ev[i] && (!ready || fired[i])) {
-                if (RegNotifyChangeKeyValue(hkey[i], FALSE, REG_NOTIFY_CHANGE_LAST_SET, ev[i], TRUE)) {
+                if (RegNotifyChangeKeyValue(hkey[i], FALSE, REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_THREAD_AGNOSTIC, ev[i], TRUE)) {
                     CloseHandle(ev[i]);
                     ev[i] = NULL;
                 }
@@ -91,40 +91,35 @@ uint64_t bloodsh_path(uint8_t *out, size_t out_len) {
     return (uint64_t)ret;
 }
 
-// out: attributes, size, bytes on disk, links, year, month, day, minutes of the day, changed in the
-// last six months, can be run; or only the first four. Returns 0 if it can't be read or is a link.
-int32_t bloodsh_info(const uint8_t *path, size_t path_len, uint64_t *out, size_t out_len) {
-    wchar_t wide[1024];
-    if (path_len == 0 || (out_len != 10 && out_len != 4)) return 0;
-    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path, (int)path_len, wide, 1023);
-    if (n <= 0) return 0;
-    wide[n] = 0;
+// One path of `bloodsh_info`, with a zero behind it.
+static int one(const wchar_t *path, size_t n, uint64_t *out, size_t width, int64_t now, const DYNAMIC_TIME_ZONE_INFORMATION *zone) {
     Stat s;
-    int quick = file_stat(wide, &s);
-    if ((!quick && !by_handle(wide, &s)) || (s.attrs & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM))) return 0;
-    int folder = (s.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    int quick = file_stat(path, &s);
+    if ((!quick && !by_handle(path, &s)) || (s.attrs & FILE_ATTRIBUTE_REPARSE_POINT)) return 0;
+    int folder = (s.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0, system = (s.attrs & FILE_ATTRIBUTE_SYSTEM) != 0;
+    // Git has links of its own, which are files marked like this.
+    if (system && !folder && width == 4) return 0;
     out[0] = s.attrs;
     out[1] = folder ? 0 : (uint64_t)s.size;
     out[2] = (uint64_t)s.disk;
     out[3] = s.links;
-    if (out_len == 4) return 1;
-    FILETIME ft = {(DWORD)s.wrote, (DWORD)(s.wrote >> 32)}, now;
+    if (width == 4) return 1;
+    FILETIME ft = {(DWORD)s.wrote, (DWORD)(s.wrote >> 32)};
     SYSTEMTIME utc, at;
-    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTimeEx(NULL, &utc, &at)) return 0;
-    GetSystemTimePreciseAsFileTime(&now);
-    int64_t age = (((int64_t)now.dwHighDateTime << 32) | now.dwLowDateTime) - s.wrote;
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTimeEx(zone, &utc, &at)) return 0;
+    int64_t age = now - s.wrote;
     out[4] = at.wYear;
     out[5] = at.wMonth;
     out[6] = at.wDay;
     out[7] = at.wHour * 60u + at.wMinute;
     out[8] = age > 0 && age < 15778476LL * 10000000;
     out[9] = 1;
-    if (folder || (n > 4 && _wcsicmp(wide + n - 4, L".exe") == 0)) return 1;
+    if (folder || (!system && n > 4 && _wcsicmp(path + n - 4, L".exe") == 0)) return 1;
     // A program or a script, by its first bytes.
     char head[2] = {0};
     if (s.size >= 2 && !(quick && file_head(&s, head))) {
         DWORD got = 0;
-        HANDLE h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
         if (h == INVALID_HANDLE_VALUE) return 0;
         BOOL ok = ReadFile(h, head, 2, &got, NULL);
         CloseHandle(h);
@@ -132,6 +127,31 @@ int32_t bloodsh_info(const uint8_t *path, size_t path_len, uint64_t *out, size_t
         if (got < 2) head[0] = 0;
         else if (quick) file_keep_head(&s, head);
     }
+    if (system && head[0] == '!' && head[1] == '<') return 0;
     out[9] = (head[0] == '#' && head[1] == '!') || (head[0] == 'M' && head[1] == 'Z') || (head[0] == ':' && head[1] == '\n');
     return 1;
+}
+
+// `paths` has one on each line, and `out` room for `width` numbers about each: attributes, size, bytes on
+// disk, links, year, month, day, minutes of the day, changed in the last six months, can be run; or only the
+// first four. Asks about every file itself: what the folder's own list says of size and time can be behind,
+// and it has no links. Returns 0 if one can't be read or is a link.
+int32_t bloodsh_info(const uint8_t *paths, size_t paths_len, uint64_t width, uint64_t *out, size_t out_len) {
+    if (paths_len == 0 || (width != 10 && width != 4)) return 0;
+    DYNAMIC_TIME_ZONE_INFORMATION zone;
+    FILETIME f;
+    if (width == 10 && GetDynamicTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID) return 0;
+    GetSystemTimePreciseAsFileTime(&f);
+    int64_t now = ((int64_t)f.dwHighDateTime << 32) | f.dwLowDateTime;
+    size_t k = 0;
+    for (size_t from = 0, i = 0; i <= paths_len; i++) {
+        if (i < paths_len && paths[i] != '\n') continue;
+        wchar_t wide[1024];
+        int n = i > from ? MultiByteToWideChar(CP_UTF8, 0, (const char *)paths + from, (int)(i - from), wide, 1023) : 0;
+        if (n <= 0 || (k + 1) * width > out_len) return 0;
+        wide[n] = 0;
+        if (!one(wide, (size_t)n, out + k * width, width, now, &zone)) return 0;
+        k++, from = i + 1;
+    }
+    return k * width == out_len;
 }
