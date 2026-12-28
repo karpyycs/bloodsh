@@ -456,3 +456,7 @@ timeout 2 cat a.txt; timeout 5 nosuch; echo $?
 a=(1 2 3); echo $(( ${#a[@]} + 1 )) $((a[1]*5)) $((${a[2]} - ${a[0]})); a[${#a[@]}]=z; echo "${a[${#a[@]}-1]}" "${#a[@]}"; i=1; echo $((${i}+1)) "${a[${i}]}"
 %%
 python code.py 3 | cat; echo "$PIPESTATUS"; python code.py 4 | cat; echo "${PIPESTATUS[*]}"
+%%
+python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)" | cat
+%%
+x=$(python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)"); echo $x
