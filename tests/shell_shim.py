@@ -308,7 +308,7 @@ def life():
     """One daemon for all, only for this user, that ends by itself and takes everything with it."""
     tmp = os.path.join(os.environ['TEMP'], 'bloodsh')
     # Many at once, and the first of them start it.
-    stop_host()
+    stop_host(); began = time.time() - 1
     with ThreadPoolExecutor(24) as ex: got = list(ex.map(lambda i: run(SH, ['-c', f'echo {i}; case x in [[:alpha:]]) echo {i} >&2; exit {i};; esac']), range(24)))
     check('24 at once', got == [(i, b'%d\n' % i, b'%d\n' % i) for i in range(24)], got)
     pid = host(); check('a daemon runs', pid)
@@ -350,7 +350,7 @@ def life():
     work(60); before = handles(pid); work(200); after = handles(pid)
     check('no handles left open', after - before < 25, (before, after))
     for c in ('cat a.txt | tee z | perl -pe 1', 'echo a > z; cat z | perl -pe 1', 'trap : EXIT; echo ' + 'x' * 9000): same(['-c', c]) if len(c) < 8000 else run(SH, ['-c', c])
-    time.sleep(.5); left = [f for f in os.listdir(tmp) if f.startswith(f'{pid}-')]; check('no files left', not left, left)
+    time.sleep(.5); left = [f for f in os.listdir(tmp) if f.startswith(f'{pid}-') and os.path.getmtime(os.path.join(tmp, f)) > began]; check('no files left', not left, left)  # An older one is from another program that had this number.
     # Who stops the caller stops the command, whoever runs it.
     for i, c in enumerate(('/usr/bin/sleep 43.{}; touch after{}', 'case x in [[:alpha:]]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; /usr/bin/sleep 43.{0}; touch after{1}')):
         c = c.format(f'{i}17', i); p = subprocess.Popen([SH, '-c', c], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
