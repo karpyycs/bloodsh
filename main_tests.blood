@@ -121,7 +121,7 @@ test "quick mode turns Bash's paths into Windows ones" {
 
 test "what a waiting Bash may run" {
     for c in ["case x in x) echo ok;; esac", "set -e; echo", "set -euo pipefail\nmake", "./run.sh", "reset -x", "ls .", "echo 1. 2"] { assert same_inside(c) }
-    for c in ["set -x; ls", "set -eux", "set -e -x", "echo; set -ev", "trap 'x' EXIT", ". ./env.sh", "cd a && . env.sh", "source env.sh", "echo $$_", "echo $${BASH_SOURCE[0]}", "set -o xtrace"] { assert !same_inside(c) }
+    for c in ["set -x; ls", "set -eux", "set -e -x", "echo; set -ev", "trap 'x' EXIT", ". ./env.sh", "cd a && . env.sh", "source env.sh", "echo $$_", "echo $${BASH_SOURCE[0]}", "set -o xtrace", "set -r", "set -o restricted", "builtin() { :; }"] { assert !same_inside(c) }
 }
 
 test "new folders go before our tools" {
@@ -140,5 +140,5 @@ test "words with braces in them" {
     assert spread("{1..3} {3..1..2} {08..10} {a..c}") == "1 2 3 3 1 08 09 10 a b c"
     assert spread("{a,{b,c}d}e {,x}") == "ae bde cde x"
     assert spread("{} {a} \"{a,b}\" {1..x}") == "{} {a} {a,b} {1..x}"
-    for s in ["{a,b", "}{a,b}", "{a,b}{}", "'{'{a,b}", "{a..Z}", "{a{b,c}}"] { assert spread(s) == "bash" }
+    for s in ["{a,b", "}{a,b}", "{a,b}{}", "'{'{a,b}", "{a..Z}", "{a{b,c}}", "{1234567890..1234567892}", "{0000000001..3}"] { assert spread(s) == "bash" }
 }

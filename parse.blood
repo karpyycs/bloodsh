@@ -694,8 +694,9 @@ priv fn row(b: [u8]) -> Option<Vec<Vec<u8>>> fails { Skip } {
     for x in [p[0].clone(), p[1].clone()] {
         let d = if x.starts_with("-") { x[1..].clone() } else { x.clone() }
         if x.starts_with("+") { fail Skip {} }
-        if d.len() == 0 || d.len() > 9 { return .None }
+        if d.len() == 0 { return .None }
         for c in std.bytes.of_str(d) { if c < '0' || c > '9' { return .None } }
+        if d.len() > 9 { fail Skip {} }
         if d.len() > 1 && d.starts_with("0") { wide = 1 }
         while d.len() > 1 && d.starts_with("0") { d = d[1..].clone() }
         let .Some(v) = whole(d) else { return .None }

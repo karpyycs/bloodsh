@@ -148,6 +148,8 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         for w in s.words { uses_bits(w.bits, mut reads, mut sets) }
         for w in s.input { uses_bits(w.bits, mut reads, mut sets) }
         for w in s.sets { sets.push(w.name.clone()); uses_bits(w.word.bits, mut reads, mut sets) }
+        // `local`: the function has to know what to put back.
+        if s.own { sets.push("/at") }
         match s.act {
             .Plain => {
                 let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }

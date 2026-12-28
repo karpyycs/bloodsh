@@ -14,12 +14,12 @@ const READY: u64 = 3
 /// before it touches either. The file may be there from an earlier bloodsh with the same number. A command that Bash can't read as a whole goes back unrun (`S`): `bash -c`
 /// has its own words for that. `R` says that it runs. At the end it leaves the folder, closes the output
 /// and tells the exit code (`E`) before it closes down, unless something was started in the background.
-const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && IFS= read -r -d '' __bloodsh_l && IFS= read -r -d '' __bloodsh_c || exit; cd -- "$__bloodsh_d" && eval "__bloodsh_f() { :;"$'\n'"$__bloodsh_c"$'\n}' || { echo S >&250; exit; }; exec </dev/null >"$__bloodsh_l" >>"$__bloodsh_l" 2>&1; printf R >&250; unset -f __bloodsh_f; unset __bloodsh_d __bloodsh_l OLDPWD; SECONDS=0; eval "unset __bloodsh_c; $__bloodsh_c"; { __bloodsh_c=$?; [[ ${!-} ]] || { builtin cd /; exec >/dev/null; builtin printf 'E%s\n' $__bloodsh_c >&250; }; exit $__bloodsh_c; } 2>/dev/null"#
+const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && IFS= read -r -d '' __bloodsh_l && IFS= read -r -d '' __bloodsh_c || exit; cd -- "$__bloodsh_d" && eval "__bloodsh_f() { :;"$'\n'"$__bloodsh_c"$'\n}' || { echo S >&250; exit; }; exec </dev/null >"$__bloodsh_l" >>"$__bloodsh_l" 2>&1; printf R >&250; unset -f __bloodsh_f; unset __bloodsh_d __bloodsh_l OLDPWD; SECONDS=0; eval "unset __bloodsh_c; $__bloodsh_c"; __bloodsh_c=$?; [[ ${!-} ]] || { exec >/dev/null 2>&1; builtin cd /; builtin printf 'E%s\n' $__bloodsh_c >&250; }; exit $__bloodsh_c"#
 
 /// Whether Bash runs `cmd` from inside another command as it would by itself. Not when it watches its own
 /// steps, or looks at how it was started.
 pub fn same_inside(cmd: str) -> bool {
-    for w in ["trap", "BASH_", "$$_", "$${_", "$${!", "xtrace", "verbose", "noexec", "source ", "caller", "declare -p", "typeset -p", "export -p", "compgen", "__bloodsh", "\0"] { if cmd.contains(w) { return false } }
+    for w in ["trap", "BASH_", "$$_", "$${_", "$${!", "xtrace", "verbose", "noexec", "source ", "caller", "declare -p", "typeset -p", "export -p", "compgen", "builtin", "restricted", "__bloodsh", "\0"] { if cmd.contains(w) { return false } }
     let b = std.bytes.of_str(cmd)
     for i in 0..b.len() {
         let first = i == 0 || b[i - 1] <= ' ' || b[i - 1] == ';' || b[i - 1] == '&' || b[i - 1] == '|' || b[i - 1] == '(' || b[i - 1] == '{'
@@ -32,7 +32,7 @@ pub fn same_inside(cmd: str) -> bool {
             while k < b.len() && b[k] != '\n' && b[k] != ';' && b[k] != '&' && b[k] != '|' {
                 if b[k] == '-' && b[k - 1] <= ' ' {
                     while k < b.len() && b[k] > ' ' && b[k] != ';' {
-                        if b[k] == 'x' || b[k] == 'v' || b[k] == 'n' || b[k] == 'T' || b[k] == 'E' { return false }
+                        if b[k] == 'x' || b[k] == 'v' || b[k] == 'n' || b[k] == 'r' || b[k] == 'T' || b[k] == 'E' { return false }
                         k += 1
                     }
                 } else { k += 1 }

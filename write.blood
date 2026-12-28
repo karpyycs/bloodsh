@@ -348,7 +348,20 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
                 if later != "" { out.push_str(later); g.mark = out.len() }
             }
         } else { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? }
-        if notes[k] != "" { put_all(notes[k], std.bytes.of_str(own.errs), .Append)? } else { said.push(own.errs) }
+        if notes[k] != "" {
+            put_all(notes[k], std.bytes.of_str(own.errs), .Append)?
+            if !last {
+                // Bash can go on from here: again would say it in the file twice.
+                out.truncate(out.len() - later.len())
+                out.push_str(said)
+                said = ""
+                out.push_str(later)
+                g.mark = out.len()
+                g.data = made.clone()
+                g.next = k + 1
+                g.worst = if own.code != 0 { own.code } else { worst }
+            }
+        } else { said.push(own.errs) }
         data = move made
         if own.code != 0 { worst = own.code }
         if n == 1 { own.errs = ""; own.piped = false; own.strict = false; st = own.clone() }
@@ -474,7 +487,7 @@ priv fn listen(ctx: Ctx, run: u64, stop: Stop, end: u64, tag: str, mut made: std
         let now = std.sys.Clock.now()
         if now >= end { return 2u8 }
         // All that is there first, then look at it.
-        let n = Info.next(run, if made.len() > seen && made.len() - seen < HELD { 0 } else if made.len() > seen { 0 } else { (end - now) / MS + 1 }, mut std.buf.slice_mut<u8>(mut room, 0, HELD))
+        let n = Info.next(run, if made.len() > seen { 0 } else { (end - now) / MS + 1 }, mut std.buf.slice_mut<u8>(mut room, 0, HELD))
         if n > 0 { made.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64())); if made.len() - seen < HELD { continue } }
         if n == 0 { return 0u8 }
         let to = made.len()

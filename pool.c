@@ -177,7 +177,7 @@ int32_t bloodsh_run_warm(const uint8_t *key, size_t key_len, const uint8_t *job,
     }
     ReleaseSRWLockExclusive(&lock);
     free(k);
-    if (!r.proc || !code_len) return -1;
+    if (!r.proc || !code_len) { if (r.proc) end(&r); return -1; }
     DWORD sent = 0, got = 0;
     OVERLAPPED at = {.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)};
     char said[256], more[256];

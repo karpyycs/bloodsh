@@ -1178,6 +1178,8 @@ echo esac case in; case in in in) echo in;; esac
 %%
 echo {a,b,c} x{1,2}y {1..5} {5..1} {a..e} {e..a}
 %%
+echo {1234567890..1234567892} {0000000001..3}
+%%
 echo {1..10..3} {10..1..3} {01..10} {001..3} {-3..3} {-1..-5..2} {a..i..2}
 %%
 echo {a} {} {a {,} {a,} {,,} a{,b}c {a,b}{c,d} {{a,b},c} {a,{b,c}d}e
@@ -1259,6 +1261,20 @@ f() { local x=in y; y=$x; echo $x $y; }; x=out; f; echo $x "[$y]"
 f() { local x=1; g; echo $x; }; g() { x=2; }; f; echo "[$x]"
 %%
 f() { local x; echo "[$x]"; }; x=out; f; echo $x
+%%
+x=1; f() { local x=9; true; }; f; echo $x
+%%
+x=1; f() { local x=9; echo a; pwd; }; f; echo $x
+%%
+f() { local x=9; [ 1 = 1 ]; y=2; }; f; echo "[$x$y]"
+%%
+x=1; f() { local x=9 z=3; for i in 1 2; do echo a; done; local w=5; echo b; }; f; f; echo "$x[$z$w]"
+%%
+x=1; f() { for i in 1 2; do local x=$i; echo a; done; }; f; echo $x
+%%
+x=1; f() { if true; then local x=9; echo a; fi; echo b; }; f; echo $x
+%%
+x=1; f() { local x=2; g; echo c; }; g() { local x=3; echo d; }; f; g; echo $x
 %%
 f() { local x=$1; [ $x -le 0 ] && return; echo $x; f $((x-1)); echo back $x; }; f 3
 %%
