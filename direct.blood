@@ -32,7 +32,7 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
     }
     let exe = ""
-    if find_exe(sh, args[0], cwd) is .Some(e) { exe = e } else {
+    if find_exe(sh, args[0], cwd) is .Some(e) { if of_git(sh, e) { return .None }; exe = e } else {
         given = batch(sh, args[0], cwd, given) ?? return .None
         exe = shell_of_windows(sh)
     }
@@ -136,6 +136,20 @@ pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.F
     look_for(sh, name, cwd)
 }
 
+/// Whether this is one of Git's own programs, which take words, paths and variables as Bash has them.
+pub fn of_git(sh: Shell, exe: str) -> bool { exe.starts_with("${sh.unix}\\") }
+
+/// Those of them that may start here. Shells are no programs like others, `ps` and `tty` show who started them, and
+/// some start what is only for Bash.
+priv fn may_be_git(sh: Shell, name: str) -> bool {
+    let w = if name.ends_with(".exe") { name[..name.len() - 4].clone() } else { name.clone() }
+    if has(["bash", "sh", "dash", "mintty", "git-bash", "git-cmd", "zsh", "ksh", "env", "winpty", "script", "nohup", "setsid", "cygstart", "exec", "stdbuf", "nice"], w) { return false }
+    sh.strict || !has(["ps", "tty", "stty", "kill", "pldd", "strace", "mount", "umount", "locale", "getconf"], w)
+}
+
+/// The command line for a program.
+pub fn line_for(sh: Shell, name: str, exe: str, given: Vec<str>) -> str { if of_git(sh, exe) { "${unix_args([name.clone()])} ${unix_args(given)}" } else { std.sys.win_build_command_line(exe, given) } }
+
 pub fn shell_of_windows(sh: Shell) -> str { "${of_vars(sh.direct, "SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe" }
 
 /// The words for `cmd.exe` that start `npm`, `npx`, `tsc` and others that are scripts for Bash with a `.cmd` for Windows
@@ -179,10 +193,10 @@ priv fn look_for(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.
         for dir in e[5..].clone().split(";") {
             if dir.len() == 0 { continue }
             let there = "$dir\\$name"
-            if std.sys.Fs.exists(there) catch { _ => true } { return if name.ends_with(".exe") && !(dir == sh.unix) && !dir.contains("WindowsApps") { .Some(there) } else { .None } }
+            if std.sys.Fs.exists(there) catch { _ => true } { return if name.ends_with(".exe") && (!(dir == sh.unix) || may_be_git(sh, name)) && !dir.contains("WindowsApps") { .Some(there) } else { .None } }
             if std.sys.Fs.exists("$there.exe") catch { _ => true } {
                 // Store programs are links of a special kind.
-                return if dir == sh.unix || dir.contains("WindowsApps") { .None } else { .Some("$there.exe") }
+                return if (dir == sh.unix && !may_be_git(sh, name)) || dir.contains("WindowsApps") { .None } else { .Some("$there.exe") }
             }
         }
     }

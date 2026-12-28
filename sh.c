@@ -247,6 +247,12 @@ static HANDLE file_for(const wchar_t *p, HANDLE own) {
     if (*p == '!') return to_pass(err);
     if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '&') {
+        HANDLE f = CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER none = {0};
+        if (f != INVALID_HANDLE_VALUE) SetFilePointerEx(f, none, NULL, FILE_END);
+        return f;
+    }
     if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '>') return CreateFileW(p + 1, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &yes, OPEN_EXISTING, 0, NULL);
     return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
@@ -305,6 +311,7 @@ static DWORD run_row(const wchar_t *t) {
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
         next = NULL;
         if (*t) CreatePipe(&next, &to, &yes, 65536);
+        else if (*part[1] == '&' && !wcscmp(part[1], part[2])) DuplicateHandle(GetCurrentProcess(), said, GetCurrentProcess(), &to, 0, TRUE, DUPLICATE_SAME_ACCESS);
         else to = file_for(part[1], out);
         HANDLE says = how & RUN_SILENT ? none : to, pass[3] = {read, says, how & RUN_QUIET ? none : how & RUN_MERGED ? says : said};
         proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job);

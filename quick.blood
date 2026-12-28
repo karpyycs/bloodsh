@@ -107,6 +107,8 @@ struct State {
     within: bool = false
     /// What a `$(...)` said on stderr where that goes with the output: it comes before what its command prints.
     early: str = ""
+    /// The exit codes of the `$(...)` that ran ahead of their command: see `run_ahead`.
+    codes: Vec<(str, u64)> = []
 }
 
 /// `whole` is the text that `body` has its places in.
@@ -209,7 +211,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) { known(name) } else { false },
             .Group { body, .. } => all_known(body),
-            .For { body, .. } => all_known(body),
+            .For { words, body, .. } => { let fine = all_known(body); for w in words { if !known_bits(w.bits) { fine = false } }; fine },
             .While { cond, body, .. } => all_known(cond) && all_known(body),
             .If { tests, bodies } => {
                 let fine = true
@@ -882,7 +884,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
         let ran = false
         for w in s.sets {
-            for b in w.word.bits { if b is .Run { .. } { ran = true } }
+            for b in w.word.bits { if b is .Run { .. } { ran = true }; if b is .Var { name, .. } { for c in st.codes { if c.0 == name { ran = true } } } }
             if w.bare && s.shared {
                 // `export x`: it keeps what it has.
                 if value(st, w.name) is .None { let _ = look(ctx, st, w.name)?; if has(st.gone, w.name) { fail Skip { why: "export of what was unset" } } }
@@ -1198,7 +1200,7 @@ priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
 priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     match b {
         .Text { s, .. } => s.clone(),
-        .Var { name, .. } => { let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip {} }; v ?? "" },
+        .Var { name, .. } => { for c in st.codes { if c.0 == name { st.code = c.1 } }; let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip {} }; v ?? "" },
         .All { .. } => std.text.join(st.args, " "),
         .Cut { name, op, text, to, .. } => {
             let had = look(ctx, st, name)?
@@ -1233,10 +1235,31 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
             st.code = own.code
             if own.errs != "" && !st.deaf { if st.strict { fail Skip {} }; if st.piped { st.errs.push(own.errs) } else { st.early.push(own.errs) } }
             if std.bytes.find_byte(out.view_of(), 0, out.len(), 0) < out.len() { fail Skip {} }
-            while out.len() > 0 && out.byte(out.len() - 1) == '\n' { out.truncate(out.len() - 1) }
+            trim_ends(mut out)
             std.bytes.Bytes.into_str(move out) catch { _ => fail Skip {} }
         },
     }
+}
+
+/// What `$(...)` drops at the end: every line end, with a `\r` in front of it.
+pub fn trim_ends(mut b: std.bytes.Bytes) {
+    while b.len() > 0 && b.byte(b.len() - 1) == '\n' { b.truncate(b.len() - (if b.len() > 1 && b.byte(b.len() - 2) == '\r' { 2 } else { 1 })) }
+}
+
+/// Whether a function is called in there.
+pub fn calls(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes { for s in p.steps {
+        if s.call { return true }
+        match s.act {
+            .Group { body, .. } => if calls(body) { return true },
+            .For { body, .. } => if calls(body) { return true },
+            .While { cond, body, .. } => if calls(cond) || calls(body) { return true },
+            .If { tests, bodies } => { for t in tests { if calls(t.list) { return true } }; for t in bodies { if calls(t.list) { return true } } },
+            .Case { arms, .. } => for a in arms { if calls(a.body) { return true } },
+            _ => {},
+        }
+    } } }
+    false
 }
 
 /// A word as one string, never split: after `=`, `<` and `<<`.

@@ -65,6 +65,7 @@ C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inner.txt'), encoding='utf-8').read().split('\n%%\n') if 'PATH' not in c and 'pwd' not in c]
 # What Bash and its tools complain about, and what else runs without Bash. Our own SHELL says something else.
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'native.txt'), encoding='utf-8').read().split('\n%%\n') if 'inc.sh' not in c]
+FILES['crlf.py'] = 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n'
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
 bad = []
 os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE])

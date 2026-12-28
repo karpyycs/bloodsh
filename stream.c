@@ -32,14 +32,27 @@ static DWORD WINAPI feed(void *a) {
     return 0;
 }
 
-// `=path` is a new file, `+path` goes on at the end of one, `<path` is read. Anything else is nowhere.
+// `=path` is a new file, `+path` goes on at the end of one, `<path` is read. Anything else is nowhere. `&path` is `+path`
+// for Git's own programs, which take a file that can only be added to for one they can't write. It has a place of its
+// own, so two that write there have to share one: see `same_file`.
 HANDLE new_file(const wchar_t *p) {
     SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
     DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '&') {
+        HANDLE f = CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER none = {0};
+        if (f != INVALID_HANDLE_VALUE) SetFilePointerEx(f, none, NULL, FILE_END);
+        return f;
+    }
     if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
+}
+
+HANDLE same_file(HANDLE h) {
+    HANDLE two = INVALID_HANDLE_VALUE;
+    return DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &two, 0, TRUE, DUPLICATE_SAME_ACCESS) ? two : INVALID_HANDLE_VALUE;
 }
 
 static void drop(Run *r) {
@@ -129,7 +142,7 @@ int32_t bloodsh_go(uint64_t run, const uint8_t *input, size_t input_len) {
         PROCESS_INFORMATION p = {0};
         out = NULL;
         if (i + 1 < r->count) ok = CreatePipe(&next, &out, NULL, 65536) && SetHandleInformation(out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-        else ok = ours ? make_pipe(&r->out, &out, 65536) : (out = new_file(r->to)) != INVALID_HANDLE_VALUE;
+        else ok = ours ? make_pipe(&r->out, &out, 65536) : (out = *r->to == '&' && !wcscmp(r->to, r->errs) ? same_file(err) : new_file(r->to)) != INVALID_HANDLE_VALUE;
         HANDLE says = m->how & SILENT ? none : out;
         ok = ok && start_in_job(m->exe, m->line, m->dir, m->vars, in, says, m->how & QUIET ? none : m->how & MERGED ? says : err, &r->job[i], &p);
         if (ok) r->proc[i] = p.hProcess, CloseHandle(p.hThread);

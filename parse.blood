@@ -6,7 +6,8 @@ pub enum Bit {
     Text { s: str, live: bool },
     Var { name: str, live: bool },
     Size { name: str },
-    Run { list: Vec<Chain>, live: bool },
+    /// `at..to` is where it stands in the text, with its `$(` and `)`.
+    Run { list: Vec<Chain>, live: bool, at: u64, to: u64 },
     /// `${name%text}` and its relatives; `to` is the new text of `${name/text/to}`.
     Cut { name: str, op: str, text: str, to: str, live: bool },
     Sum { expr: str },
@@ -210,7 +211,7 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
         let c = byte(b, p.i)
         if c == ';' {
             // Only a `case` goes on from there.
-            if byte(b, p.i + 1) == ';' { break }
+            if byte(b, p.i + 1) == ';' { if p.to == 0 { out[out.len() - 1].to = p.i }; break }
             p.i += 1
             if byte(b, p.i) == '&' { fail Skip {} }
         } else if p.i < b.len() && c != '\n' && c != ')' { fail Skip { why: if c == '|' && byte(b, p.i + 1) == '&' { "|&" } else { "syntax near `${here_is(b, p.i)}`" } } }
@@ -931,6 +932,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         w.bits.push(.Sum { expr: std.bytes.to_str(b[from..i]) catch { _ => fail Skip {} } })
         p.i = i + 2
     } else if c == '(' {
+        let from = p.i
         p.i += 2
         let pattern = p.pattern
         p.pattern = false
@@ -938,7 +940,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.pattern = pattern
         if list.len() == 0 || byte(b, p.i) != ')' { fail Skip { why: "$$(...) with an odd end" } }
         p.i += 1
-        w.bits.push(.Run { list, live })
+        w.bits.push(.Run { list, live, at: from, to: p.i })
     } else if c == '\'' && live {
         let t = std.bytes.Bytes.new()
         p.i += 2

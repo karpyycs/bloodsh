@@ -170,3 +170,165 @@ sleep 0.05 0.05; echo k
 sleep 0
 %%
 f() { sleep 0.1; echo in; }; f; f
+%%
+x=$(python say.py 1); echo "[$x]"
+%%
+echo "$(git --version)"
+%%
+ver=$(python -c 'print(1)'); echo "v$ver"
+%%
+branch=$(git branch --show-current 2>/dev/null); echo "[$branch] $?"
+%%
+x=$(python code.py 3); echo $?
+%%
+set -e; x=$(python code.py 2); echo no
+%%
+set -e; echo $(python code.py 2); echo yes
+%%
+echo "$(python say.py $(python -c 'print(5)'))"
+%%
+echo $(python say.py 1 2>&1)
+%%
+echo $(python say.py 1) 2>/dev/null
+%%
+x=$(python crlf.py); printf '%s' "$x" | od -c
+%%
+x=$(cat crlf.txt); printf '%s' "$x" | od -c
+%%
+x=$(python -c 'import sys; sys.stdout.buffer.write(b"a\0b\r\n\r\n")'); printf '%s' "$x" | od -c
+%%
+x=$(python -c 'import sys; sys.stdout.buffer.write(b"\xe9\xff")'); printf '%s' "$x" | od -c
+%%
+echo $(python -c 'print("a  b\nc *.txt")')
+%%
+echo "$(python -c 'print("a  b\nc")')"
+%%
+x=$(python count.py); cat runs.txt; echo $x
+%%
+x=$(python count.py; trap : EXIT; python count.py); cat runs.txt; echo "$x"
+%%
+echo $(python count.py) $(python count.py); trap : EXIT; cat runs.txt
+%%
+echo "$(python count.py)" "a[$(python count.py)]" [[:alpha:]] && cat runs.txt
+%%
+y=1; echo "$(python count.py)$(echo b)" ${y:0:1}; cat runs.txt
+%%
+x=$(echo hi > n.txt; cat n.txt); echo $x; ls
+%%
+x=$(mkdir q && cd q && pwd | wc -l); echo $x; ls
+%%
+for f in $(python -c 'print("a b c")'); do echo "<$f>"; done
+%%
+for f in $(git ls-files 2>/dev/null) x; do echo "<$f>"; done
+%%
+case $(python -c 'print("ab")') in a*) echo yes;; *) echo no;; esac
+%%
+if [ "$(python -c 'print(1)')" = 1 ]; then echo yes; fi
+%%
+[[ $(python -c 'print(1)') == 1 ]] && echo yes
+%%
+[ -n "$(python code.py 1)" ] && echo n
+%%
+if x=$(python code.py 1); then echo a; else echo "b $x $?"; fi
+%%
+a=$(python -c 'print(1)') b=$(python say.py $a); echo "$a $b"
+%%
+f() { python say.py "$1"; }; x=$(f 7); echo "$x"
+%%
+f() { local v=$(python code.py 4); echo "$? $v"; }; f
+%%
+export FOO=$(python -c 'print("z")'); python -c 'import os; print(os.environ["FOO"])'
+%%
+FOO=$(python -c 'print("z")') python -c 'import os; print(os.environ["FOO"])'
+%%
+python say.py $(python -c 'print("a b")') | head -1
+%%
+python say.py "$(cat a.txt)" "$(python -c 'print(2)')"
+%%
+echo $(python -c 'print(3)') > n.txt; cat n.txt
+%%
+python -c 'print(open(0).read())' <<< "$(python -c 'print(9)')"
+%%
+x=$(nosuch); echo "[$x] $?"
+%%
+x=$(nosuch 2>/dev/null) || echo no
+%%
+x=$(cd src && python m.py; pwd | wc -l); echo $x; ls a.txt
+%%
+x=$(python -c 'print(1)' | tr 1 2); echo $x
+%%
+x=$(exit 5); echo $?; x=$(python code.py 0; exit 6); echo $?
+%%
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); x=$(python -c "print($i)"); echo $x; done
+%%
+printf 'a\nb\n' | while read l; do echo "$l $(echo $l | cat)"; done
+%%
+echo a$(python -c 'print(1)')b$(python -c 'print(2)')c
+%%
+x="pre $(python -c 'print(1)') post"; echo "$x"
+%%
+echo $? $(python code.py 3) $?
+%%
+trap : EXIT; x=$(python -c 'print(1)'); echo $x
+%%
+tar -cf - a.txt | tar -tf -
+%%
+tar -czf q.tgz a.txt src && tar -tzf q.tgz && rm q.tgz
+%%
+tar -xf nope.tar; echo $?
+%%
+perl -e 'print qq(@ARGV\n)' /c/x C:/y 'a*' 'it"s' 'b\c' '' //FI --a=/c/x '@a.txt' '~' 'a b' '$HOME'
+%%
+perl -e 'print $ENV{FOO}, "\n"' ; FOO=/c/x perl -e 'print $ENV{FOO}, "\n"'
+%%
+export FOO=/c/x:/d/y; perl -e 'print $ENV{FOO}, "\n"'
+%%
+perl -e 'print $ENV{PWD} eq "" ? "none\n" : "some\n"; exit 3'; echo $?
+%%
+gzip -c a.txt | gunzip -c 2>/dev/null | cat; gzip -c a.txt | gzip -dc
+%%
+bzip2 -c a.txt | bzip2 -dc; xz -c a.txt | xz -dc
+%%
+diff a.txt b.txt; echo $?; diff -u a.txt a.txt && echo same
+%%
+cmp a.txt b.txt; echo $?
+%%
+printf 'a\n' > p1; printf 'b\n' > p2; diff -u p1 p2 | sed 1,2d
+%%
+iconv -f UTF-8 -t UTF-16LE a.txt | od -c | head -2
+%%
+cygpath -w /c/x; cygpath -u 'C:\x\y'; x=$(cygpath -m /c/a); echo $x
+%%
+perl -ne 'print uc' a.txt | head -1
+%%
+printf 'x\n' | perl -pe 's/x/y/'
+%%
+x=$(perl -e 'print 1+1'); echo $x
+%%
+yes | head -2
+%%
+expr 1 + 2; x=$(expr 3 \* 4); echo $x
+%%
+tar --version | head -1; ssh -V 2>&1 | cut -c1-7
+%%
+perl -e 'print STDERR "e\n"; print "o\n"' 2>/dev/null
+%%
+unzip -v 2>&1 | head -1 | cut -c1-5
+%%
+mktemp -d | grep -c tmp
+%%
+truncate -s 3 t.bin; od -c t.bin; split -l 1 a.txt part; ls part*
+%%
+echo a > n.txt; perl -e 'print "o\n"; print STDERR "e\n"' >> n.txt; perl -e 'print "p\n"' >> n.txt; cat n.txt
+%%
+perl -e '$|=1; print "o\n"; print STDERR "e\n"; print "p\n"' > n.txt 2>&1; cat n.txt
+%%
+perl -e 'print STDERR "e\n"' 2>> n.txt; perl -e 'print STDERR "f\n"' 2>> n.txt; cat n.txt
+%%
+python say.py 1 2>/dev/null | perl -pe 's/a/b/' >> n.txt; cat n.txt
+%%
+FOO=$(echo a; python count.py) echo $(python say.py b) [[:x:]]; cat runs.txt
+%%
+FOO=$(python -c 'print("a")') printf '%s\n' "$(python -c 'print("b")')" [[:x:]] "$(echo c)"
+%%
+x=$(printf ''; python -c 'print(1)'); printf '%s' "$x" | od -c
