@@ -147,6 +147,7 @@ priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs } {
     for v in vars.split("\0") {
         if v.len() < 5 || !v.starts_with("PWD=") { continue }
         let p = v[4..].clone()
+        if !p.starts_with("/") { return false }
         if std.text.ascii_lower_str(project(p)) != std.text.ascii_lower_str(project(cwd)) { return false }
         let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
         let known = where_now(ctx) catch { _ => return true }

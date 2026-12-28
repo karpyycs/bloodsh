@@ -97,14 +97,16 @@ static int run(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, void
     HANDLE job = CreateJobObjectW(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
     PROCESS_INFORMATION p = {0};
-    HANDLE pass[3] = {to_pass(in), to_pass(out), to_pass(err)};
-    STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}};
-    STARTUPINFOW *s = &x.StartupInfo;
-    if (how & RUN_MERGED) s->hStdError = s->hStdOutput;
+    HANDLE pass[3] = {to_pass(in), to_pass(out), NULL};
     if (how & RUN_QUIET) {
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
-        s->hStdError = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
+        pass[2] = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
+    } else if (how & RUN_MERGED) {
+        pass[2] = pass[1];
+    } else {
+        pass[2] = to_pass(err);
     }
+    STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}};
     // It gets these three and no second copy: a program it leaves running would keep that open, and whoever reads
     // our output would wait for it.
     for (int i = 0; i < 3; i++) SetHandleInformation(i == 0 ? in : i == 1 ? out : err, HANDLE_FLAG_INHERIT, 0);
@@ -113,10 +115,12 @@ static int run(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, void
     SIZE_T room = 0;
     InitializeProcThreadAttributeList(NULL, 1, 0, &room);
     x.lpAttributeList = malloc(room);
-    int ok = cmd && x.lpAttributeList && InitializeProcThreadAttributeList(x.lpAttributeList, 1, 0, &room);
+    int list_ok = cmd && x.lpAttributeList && InitializeProcThreadAttributeList(x.lpAttributeList, 1, 0, &room);
+    int ok = list_ok;
     if (ok && job) ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) && UpdateProcThreadAttribute(x.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL);
     SetConsoleCtrlHandler(stay, TRUE);
-    ok = ok && CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), vars, dir, s, &p);
+    ok = ok && CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), vars, dir, &x.StartupInfo, &p);
+    if (list_ok) DeleteProcThreadAttributeList(x.lpAttributeList);
     free(cmd), free(x.lpAttributeList);
     if (!ok) return 0;
     // Our copies would keep a pipe open that the program itself has closed.
@@ -306,7 +310,7 @@ static DWORD as_bash(DWORD c) {
     case 0xC0000409: case 0xC0000374: return 134;
     case 0xC0000005: case 0xC00000FD: return 139;
     }
-    if (c >= 0xC000008E && c <= 0xC0000095) return 136;
+    if (c >= 0xC000008E && c < 0xC0000095) return 136;
     return c & 0xFF;
 }
 
