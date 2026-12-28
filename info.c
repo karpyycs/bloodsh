@@ -30,6 +30,33 @@ uint64_t bloodsh_owner(const uint8_t *in, size_t in_len, uint8_t *out, size_t ou
     return n;
 }
 
+// What a program says that says the same each time (`uname -a`), under its command line. With `text` it is kept.
+uint64_t bloodsh_known(const uint8_t *key, size_t key_len, const uint8_t *text, size_t text_len, uint8_t *out, size_t out_len) {
+    static SRWLOCK lock = SRWLOCK_INIT;
+    static struct { uint8_t key[64], text[256]; size_t key_len, len; } all[16];
+    static size_t count;
+    size_t n = 0, i = 0;
+    if (key_len > sizeof all->key || text_len > sizeof all->text) return 0;
+    AcquireSRWLockExclusive(&lock);
+    while (i < count && (all[i].key_len != key_len || memcmp(all[i].key, key, key_len))) i++;
+    if (i < count && all[i].len <= out_len) memcpy(out, all[i].text, n = all[i].len);
+    else if (i == count && text_len && count < 16) {
+        memcpy(all[i].key, key, all[i].key_len = key_len);
+        memcpy(all[i].text, text, all[i].len = text_len);
+        count++;
+    }
+    ReleaseSRWLockExclusive(&lock);
+    return n;
+}
+
+// Removes a folder with nothing in it. 0 if it could not.
+int32_t bloodsh_rmdir(const uint8_t *path, size_t len) {
+    wchar_t *w = wide(path, len);
+    int ok = w && RemoveDirectoryW(w);
+    free(w);
+    return ok;
+}
+
 // PATH as a program started now would get it: the PC's, then yours. Cached until the registry
 // changes so every call does not re-read it. Returns its length, or 0.
 uint64_t bloodsh_path(uint8_t *out, size_t out_len) {

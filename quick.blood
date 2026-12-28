@@ -46,7 +46,22 @@ struct State {
     /// Those that programs see too.
     shared: Vec<str>
     cwd: str
-    /// How many loops we are in, and 1 after `break` or 2 after `continue` until the loop sees it.
+    /// Where `cd -` goes.
+    old: str = ""
+    /// Those that `unset` took away.
+    gone: Vec<str> = []
+    /// The functions made so far, the words after the name of the one that runs, what its `local` names had
+    /// before, and how deep it is.
+    funcs: Vec<Func> = []
+    args: Vec<str> = []
+    saved: Vec<Saved> = []
+    deep: u64 = 0
+    /// `set -e`, `-u` and `-o pipefail`. While `calm` a failure ends nothing: in an `if`, or before `&&`.
+    exits: bool = false
+    sure: bool = false
+    whole_pipe: bool = false
+    calm: u64 = 0
+    /// How many loops we are in, and why it does not go on here: 1 `break`, 2 `continue`, 3 `exit`, 4 `return`.
     loops: u64 = 0
     leave: u8 = 0u8
     /// Its output goes to the next program. What it says on stderr waits in `errs`.
@@ -55,6 +70,9 @@ struct State {
     /// Somewhere a word on stderr has to go another way: that is Bash's.
     strict: bool = false
 }
+
+struct Func { name: str, body: Vec<Chain>, src: str }
+struct Saved { name: str, had: Option<str> }
 
 /// What a step can read. In a loop, `read` takes one line at a time and the rest stays.
 struct Input { data: std.bytes.Bytes, pos: u64 = 0, feed: Feed, shared: bool = false }
@@ -86,9 +104,9 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         for w in s.words { if !known_bits(w.bits) { return false } }
         for w in s.sets { if !known_bits(w.word.bits) { return false } }
         for w in s.input { if !known_bits(w.bits) { return false } }
-        if s.write.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
+        if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
-            .Plain => if s.words.len() == 0 { true } else if fixed(s.words[0]) is .Some(name) { known(name) } else { false },
+            .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) { known(name) } else { false },
             .Group { body, .. } => all_known(body),
             .For { body, .. } => all_known(body),
             .While { cond, body, .. } => all_known(cond) && all_known(body),
@@ -103,6 +121,12 @@ priv fn all_known(list: Vec<Chain>) -> bool {
                 for c in conds { for w in c.words { if !known_bits(w.bits) { fine = false } } }
                 fine
             },
+            .Case { word, arms } => {
+                let fine = known_bits(word.bits)
+                for a in arms { for w in a.pats { if !known_bits(w.bits) { fine = false } }; if !all_known(a.body) { fine = false } }
+                fine
+            },
+            .Def { body, .. } => all_known(body),
         }
         if !ok { return false }
     } } }
@@ -127,7 +151,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         match s.act {
             .Plain => {
                 let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-                if name == "cd" || name == "break" || name == "sleep" { sets.push("/at") }
+                if s.call || has(["cd", "break", "sleep", "exit", "return", "set", "shift", "unset"], name) { sets.push("/at") }
                 if name == "continue" { sets.push("/go") }
                 if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
@@ -141,6 +165,11 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
                 for t in bodies { uses(t.list, mut reads, mut sets) }
             },
             .Test { conds } => for c in conds { for w in c.words { uses_bits(w.bits, mut reads, mut sets) } },
+            .Case { word, arms } => {
+                uses_bits(word.bits, mut reads, mut sets)
+                for a in arms { for w in a.pats { uses_bits(w.bits, mut reads, mut sets) }; uses(a.body, mut reads, mut sets) }
+            },
+            .Def { .. } => sets.push("/at"),
         }
     } } }
 }
@@ -153,6 +182,7 @@ priv fn uses_bits(bits: Vec<Bit>, mut reads: Vec<str>, mut sets: Vec<str>) {
             .Size { name } => reads.push(name.clone()),
             .Cut { name, .. } => reads.push(name.clone()),
             .Run { list, .. } => uses(list, mut reads, mut sets),
+            .All { .. } => {},
             .Sum { expr } => for w in names_in(expr) { reads.push(w.clone()) },
         }
     }
@@ -176,7 +206,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
     while from < list.len() {
         in_time(ctx)?
         let to = from + 1
-        if input.feed is .None {
+        if input.feed is .None && !st.exits {
             let reads: Vec<str> = []
             let sets: Vec<str> = []
             uses([list[from].clone()], mut reads, mut sets)
@@ -236,7 +266,18 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         let p = chain.pipes[i]
         let go = match p.link { .First => true, .And => st.code == 0, .Or => st.code != 0 }
         if !go { continue }
-        if p.steps.len() == 1 { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; if st.leave != 0u8 { return }; if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }; continue }
+        let last = i + 1 == chain.pipes.len()
+        if !last || p.flip { st.calm += 1 }
+        if p.steps.len() == 1 {
+            run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?
+            if !last || p.flip { st.calm -= 1 }
+            if st.leave != 0u8 { return }
+            if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+            if last && gives_up(st, p) { st.leave = 3u8; return }
+            continue
+        }
+        if st.whole_pipe && !reads_all(p) { fail Skip {} }
+        let worst: u64 = 0
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
         let said = ""
@@ -245,7 +286,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             own.loops = 0
             own.errs = ""
             own.piped = k + 1 < p.steps.len()
-            if own.piped && !(p.steps[k].act is .Plain) { own.strict = true }
+            if own.piped && (p.steps[k].call || !(p.steps[k].act is .Plain)) { own.strict = true }
             let made = std.bytes.Bytes.new()
             let sorted = k + 1 < p.steps.len() && sorts(p.steps[k + 1])
             if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
@@ -254,12 +295,44 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             }
             data = move made
             said.push(own.errs)
-            if k + 1 == p.steps.len() { st.code = own.code }
+            if own.code != 0 { worst = own.code }
+            if k + 1 == p.steps.len() { st.code = if st.whole_pipe { worst } else { own.code } }
         }
+        if !last || p.flip { st.calm -= 1 }
         if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
         if said != "" { if st.strict { fail Skip {} }; out.push_str(said) }
         out.push_bytes(data.view_of())
+        if last && gives_up(st, p) { st.leave = 3u8; return }
     }
+}
+
+/// Whether `set -e` ends it all after `p`, the last of its list. Loops and the like have ended it from inside.
+pub fn gives_up(st: State, p: Pipe) -> bool {
+    if !st.exits || st.calm > 0 || st.code == 0 || p.flip { return false }
+    if p.steps.len() > 1 { return true }
+    match p.steps[0].act { .Plain | .Test { .. } => true, .Group { apart, .. } => apart, _ => false }
+}
+
+/// Whether every program of a pipeline reads all that the one before prints. With `pipefail` the exit code
+/// says so when one does not, and that can depend on who is faster.
+pub fn reads_all(p: Pipe) -> bool {
+    for s in p.steps[1..] {
+        if !(s.act is .Plain) || s.words.len() == 0 || s.call || s.input.len() > 0 { return false }
+        let a: Vec<str> = []
+        for w in s.words { a.push(fixed(w) ?? return false) }
+        let words: u64 = 0
+        for x in a[1..] { if !x.starts_with("-") || x == "-" { words += 1 } }
+        let ok = match a[0] {
+            "cat" | "sort" | "wc" | "uniq" | "nl" | "tac" | "tail" | "cut" | "base64" | "md5sum" | "sha256sum" => words == 0,
+            "tr" | "tee" => true,
+            "sed" => words == 1 && !a[a.len() - 1].contains("q"),
+            "awk" => words == 1 && !a[a.len() - 1].contains("exit"),
+            "grep" => if grep_args(a) is .Some(g) { g.files.len() == 0 && !g.hush && !g.list && g.most == 0 && !g.recursive } else { false },
+            _ => false,
+        }
+        if !ok { return false }
+    }
+    true
 }
 
 /// `sort` without `-s` or `-u`: what it prints does not depend on the order it got.
@@ -294,10 +367,23 @@ priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool
 }
 
 priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if s.to_err {
+        if st.strict { fail Skip {} }
+        let all = s.clone()
+        all.to_err = false
+        let said = std.bytes.Bytes.new()
+        let piped = st.piped
+        st.piped = false
+        run_open(ctx, all, mut st, mut input, sorted, tag, mut said)?
+        st.piped = piped
+        if piped { st.errs.push(std.bytes.Bytes.into_str(move said) catch { _ => fail Skip {} }) } else { out.push_bytes(said.view_of()) }
+        return
+    }
     let mark = out.len()
-    if !(s.act is .Plain) && !(input.feed is .None) { input.shared = true }
+    let lone = s.act is .Plain && !s.call
+    if !lone && !(input.feed is .None) { input.shared = true }
     let was_strict = st.strict
-    if !(s.act is .Plain) && (s.quiet || s.silent || s.merge) { st.strict = true }
+    if !lone && (s.quiet || s.silent || s.merge) { st.strict = true }
     match s.act {
         .Plain => run_plain(ctx, s, mut st, mut input, sorted, tag, mut out)?,
         .Group { body, apart } => {
@@ -311,7 +397,9 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
         .If { tests, bodies } => {
             let done = false
             for i in 0..tests.len() {
+                st.calm += 1
                 run_list(ctx, tests[i].list, mut st, mut input, "$tag-t$i", mut out)?
+                st.calm -= 1
                 if st.leave != 0u8 { done = true; break }
                 if st.code == 0 {
                     run_list(ctx, bodies[i].list, mut st, mut input, "$tag-b$i", mut out)?
@@ -329,12 +417,16 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
             st.loops += 1
             loop {
                 in_time(ctx)?
+                st.calm += 1
                 run_list(ctx, cond, mut st, mut input, "$tag-t$n", mut out)?
+                st.calm -= 1
+                if st.leave > 2u8 { code = st.code; break }
                 if st.leave != 0u8 { let end = st.leave; st.leave = 0u8; code = 0; if end == 1u8 { break }; n += 1; continue }
                 if (st.code == 0) == flip { break }
                 run_list(ctx, body, mut st, mut input, "$tag-$n", mut out)?
                 code = st.code
                 n += 1
+                if st.leave > 2u8 { break }
                 let end = st.leave
                 st.leave = 0u8
                 if end == 1u8 { break }
@@ -351,9 +443,109 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
             st.code = code
         },
         .For { name, words, body } => run_for(ctx, name, words, body, mut st, mut input, tag, mut out)?,
+        .Case { word, arms } => {
+            let v = one(ctx, word.bits, mut st, "$tag-v")?
+            // The first line in there still sees the `$?` from before.
+            let ran = false
+            for i in 0..arms.len() {
+                let hit = false
+                for k in 0..arms[i].pats.len() { if !hit && fits(ctx, arms[i].pats[k].bits, v, mut st, "$tag-p$i-$k")? { hit = true } }
+                if hit { ran = arms[i].body.len() > 0; run_list(ctx, arms[i].body, mut st, mut input, "$tag-a$i", mut out)?; break }
+            }
+            if !ran { st.code = 0 }
+        },
+        .Def { name, body, src } => {
+            let kept: Vec<Func> = []
+            for f in st.funcs { if f.name != name { kept.push(f.clone()) } }
+            kept.push(Func { name: name.clone(), body: body.clone(), src: src.clone() })
+            st.funcs = kept
+            st.code = 0
+        },
     }
     st.strict = was_strict
-    if s.silent && !(s.act is .Plain) { out.truncate(mark) }
+    if s.silent && !lone { out.truncate(mark) }
+}
+
+/// Runs a function of this line: `args` are its name and its words.
+priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let found: Option<Func> = .None
+    for f in st.funcs { if f.name == args[0] { found = .Some(f.clone()) } }
+    let .Some(f) = found else { fail Skip {} }
+    if st.deep > 30 { fail Skip {} }
+    let args_before = st.args.clone()
+    let saved_before = st.saved.clone()
+    let loops = st.loops
+    st.args = args[1..].to_vec()
+    st.saved = []
+    st.loops = 0
+    st.deep += 1
+    run_list(ctx, f.body, mut st, mut input, "$tag-f", mut out)?
+    st.deep -= 1
+    if st.leave == 4u8 { st.leave = 0u8 }
+    for i in 0..st.saved.len() {
+        let old = st.saved[st.saved.len() - 1 - i].clone()
+        if old.had is .Some(v) { set(mut st, old.name, v) } else { drop_var(mut st, old.name) }
+    }
+    st.saved = saved_before
+    st.args = args_before
+    st.loops = loops
+}
+
+priv fn drop_var(mut st: State, name: str) {
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    for i in 0..st.names.len() { if st.names[i] != name { names.push(st.names[i].clone()); values.push(st.values[i].clone()) } }
+    st.names = names
+    st.values = values
+    let shared: Vec<str> = []
+    for n in st.shared { if n != name { shared.push(n.clone()) } }
+    st.shared = shared
+}
+
+/// Whether a program started here would get a variable of that name from outside.
+priv fn from_outside(ctx: Ctx, name: str) -> bool {
+    let up = std.text.ascii_upper_str(name)
+    for e in ctx.sh.direct { if std.text.ascii_upper_str(e.split("=")[0].clone()) == up { return true } }
+    false
+}
+
+/// `set -euo pipefail`
+priv fn set_flags(args: Vec<str>, mut st: State) fails { Skip } {
+    if args.len() < 2 { fail Skip {} }
+    let i: u64 = 1
+    while i < args.len() {
+        let b = std.bytes.of_str(args[i])
+        if b.len() < 2 || (b[0] != '-' && b[0] != '+') { fail Skip {} }
+        let on = b[0] == '-'
+        for c in b[1..] {
+            match c {
+                'e' => st.exits = on,
+                'u' => st.sure = on,
+                'o' => {
+                    i += 1
+                    if i >= args.len() { fail Skip {} }
+                    match args[i] { "pipefail" => st.whole_pipe = on, "errexit" => st.exits = on, "nounset" => st.sure = on, _ => fail Skip {} }
+                },
+                _ => fail Skip {},
+            }
+        }
+        i += 1
+    }
+}
+
+/// Where home is, as Bash says it.
+priv fn home(ctx: Ctx) -> str fails { Skip } {
+    for e in ctx.sh.direct {
+        if std.text.ascii_upper_str(e.split("=")[0].clone()) != "HOME" { continue }
+        let p = e.clone()[5..].clone().replace("\\", "/")
+        let b = std.bytes.of_str(p)
+        if b.len() < 4 || b[1] != ':' || b[2] != '/' || !letter(b[0]) || !std.bytes.is_ascii(b) || p.contains("//") || p.ends_with("/") { fail Skip {} }
+        // A home in the temporary folder has another name.
+        let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
+        if std.text.ascii_lower_str(p).starts_with(tmp) || std.text.ascii_lower_str(folder(folder(ctx.sh.unix))).replace("\\", "/").starts_with(std.text.ascii_lower_str(p)) { fail Skip {} }
+        return "/${std.text.ascii_lower_str(p[..1].clone())}${p[2..]}"
+    }
+    fail Skip {}
 }
 
 /// One condition of `[[ ]]`: nothing in it is split or turned into file names.
@@ -368,10 +560,14 @@ priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs
     }
     if n == 4 && args[1] != "!" { fail Skip {} }
     // The right side is a pattern where it was not quoted.
+    (fits(ctx, words[n - 1].bits, args[n - 2], mut st, tag)? != (op == "!=")) != (n == 4)
+}
+
+/// Whether `text` fits the pattern `bits`, as in `[[ ]]` and `case`.
+priv fn fits(ctx: Ctx, bits: Vec<Bit>, text: str, mut st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let p = std.bytes.Bytes.new()
     let star = false
     let dead = false
-    let bits = words[n - 1].bits
     for i in 0..bits.len() {
         let live = is_live(bits[i])
         for c in std.bytes.of_str(fill(ctx, bits[i], mut st, "$tag-c-$i")?) {
@@ -381,10 +577,9 @@ priv fn judge(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> bool needs
         }
     }
     if star && dead { fail Skip {} }
-    let left = std.bytes.of_str(args[n - 2])
+    let left = std.bytes.of_str(text)
     if star && !std.bytes.is_ascii(left) && std.bytes.find_byte(p.view_of(), 0, p.len(), '?') < p.len() { fail Skip {} }
-    let hit = if star { matches(p.view_of(), left) } else { std.bytes.eq(p.view_of(), left) }
-    (hit != (op == "!=")) != (n == 4)
+    if star { matches(p.view_of(), left) } else { std.bytes.eq(p.view_of(), left) }
 }
 
 priv fn is_live(b: Bit) -> bool {
@@ -403,7 +598,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     let kept: Vec<str> = []
     for x in sets { if x != "/go" { kept.push(x.clone()) } }
     // Rounds that leave nothing for the next one run side by side.
-    if input.feed is .None && !code && items.len() > 1 && !share(reads, kept) {
+    if input.feed is .None && !st.exits && !code && items.len() > 1 && !share(reads, kept) {
         let numbered: Vec<u64> = []
         for i in 0..items.len() { numbered.push(i) }
         let base = st.clone()
@@ -428,6 +623,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
         in_time(ctx)?
         set(mut st, name, items[i].clone())
         run_list(ctx, body, mut st, mut input, "$tag-$i", mut out)?
+        if st.leave > 2u8 { break }
         let end = st.leave
         st.leave = 0u8
         if end == 1u8 { break }
@@ -442,13 +638,27 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         for w in s.sets {
             for b in w.word.bits { if b is .Run { .. } { ran = true } }
             let v = one(ctx, w.word.bits, mut st, tag)?
+            if s.own {
+                if st.deep == 0 || (w.bare && st.sure) || has(st.shared, w.name) || from_outside(ctx, w.name) { fail Skip {} }
+                let twice = false
+                for x in st.saved { if x.name == w.name { twice = true } }
+                if twice && w.bare { continue }
+                if !twice { st.saved.push(Saved { name: w.name.clone(), had: value(st, w.name) }) }
+            }
             set(mut st, w.name, v)
             if s.shared && !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
         }
-        if !ran { st.code = 0 }
+        if !ran || s.shared || s.own { st.code = 0 }
         return
     }
     let args = expand(ctx, s.words, mut st, tag)?
+    if args.len() == 0 { fail Skip {} }
+    if s.call {
+        if s.sets.len() > 0 { fail Skip {} }
+        call_own(ctx, args, mut st, mut input, tag, mut out)?
+        return
+    }
+    if st.funcs.len() > 0 && (args[0] == "command" || args[0] == "which") { fail Skip {} }
     // These may look at what was exported, or start a program that does.
     if st.shared.len() > 0 && has(["awk", "gawk", "git", "find", "xargs", "rg", "date", "command"], args[0]) { fail Skip {} }
     // `IFS= read` keeps the spaces around a line. Other settings for one command are Bash's.
@@ -464,8 +674,42 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             return
         },
         "cd" => {
-            if args.len() != 2 || args[1].starts_with("-") { fail Skip {} }
-            st.cwd = move_to(ctx, args[1])?
+            let back = args.len() == 2 && args[1] == "-"
+            if args.len() > 2 || (args.len() == 2 && args[1].starts_with("-") && !back) || (back && st.old == "") { fail Skip {} }
+            let to = move_to(ctx, if back { st.old.clone() } else if args.len() == 2 { args[1].clone() } else { home(ctx)? })?
+            st.old = ctx.cwd.replace("\\", "/")
+            st.cwd = to
+            if back && !s.silent {
+                let there = ctx.clone()
+                there.cwd = st.cwd.clone()
+                out.push_str(where_now(there)?)
+                out.push_byte('\n')
+            }
+            st.code = 0
+            return
+        },
+        "exit" | "return" => {
+            if args.len() > 2 || (args[0] == "return" && st.deep == 0) { fail Skip {} }
+            if args.len() == 2 { let n = whole(args[1]) ?? fail Skip {}; if n < 0 { fail Skip {} }; st.code = n.to_u64() % 256 }
+            st.leave = if args[0] == "exit" { 3u8 } else { 4u8 }
+            return
+        },
+        "set" => { set_flags(args, mut st)?; st.code = 0; return },
+        "shift" => {
+            let n = if args.len() == 1 { 1 } else if args.len() == 2 { whole(args[1]) ?? fail Skip {} } else { fail Skip {} }
+            if n < 0 { fail Skip {} }
+            st.code = if n.to_u64() > st.args.len() { 1 } else { st.args = st.args[n.to_u64()..].to_vec(); 0 }
+            return
+        },
+        "unset" => {
+            if args.len() < 2 { fail Skip {} }
+            for n in args[1..] {
+                if n == "-v" { continue }
+                if !may_set(n) || name_at(std.bytes.of_str(n), 0) != n || st.saved.len() > 0 || from_outside(ctx, n) { fail Skip {} }
+                for f in st.funcs { if f.name == n { fail Skip {} } }
+                drop_var(mut st, n)
+                if !has(st.gone, n) { st.gone.push(n.clone()) }
+            }
             st.code = 0
             return
         },
@@ -534,6 +778,10 @@ priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
 
 priv fn value(st: State, name: str) -> Option<str> {
     if name == "?" { return .Some("${st.code}") }
+    if name == "#" { return .Some("${st.args.len()}") }
+    if name == "*" { return .Some(std.text.join(st.args, " ")) }
+    let first = if name.len() == 1 { name.byte(0) } else { 0u8 }
+    if first >= '1' && first <= '9' { let n = (first - '1').to_u64(); return if n < st.args.len() { .Some(st.args[n].clone()) } else { .None } }
     for i in 0..st.names.len() { if st.names[i] == name { return .Some(st.values[i].clone()) } }
     .None
 }
@@ -550,6 +798,8 @@ priv fn set(mut st: State, name: str, move v: str) {
 /// A variable, or `None` if Bash would not know it either. One from outside is Bash's to say.
 priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> fails { Skip } {
     if value(st, name) is .Some(v) { return .Some(v) }
+    if name == "HOME" { return .Some(home(ctx)?) }
+    if has(st.gone, name) { return .None }
     if !may_set(name) { fail Skip {} }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
@@ -590,9 +840,12 @@ priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
 priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     match b {
         .Text { s, .. } => s.clone(),
-        .Var { name, .. } => look(ctx, st, name)? ?? "",
+        .Var { name, .. } => { let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip {} }; v ?? "" },
+        .All { .. } => std.text.join(st.args, " "),
         .Cut { name, op, text, to, .. } => {
-            let v = look(ctx, st, name)? ?? ""
+            let had = look(ctx, st, name)?
+            if had is .None && st.sure && !op.starts_with(":") { fail Skip {} }
+            let v = had ?? ""
             // What `?` takes of a letter beyond ASCII depends on Bash's locale.
             if text.contains("?") && !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
             cut_text(v, op, text, to)
@@ -608,6 +861,9 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
             own.loops = 0
             own.strict = true
             own.piped = false
+            // A failure in there ends nothing.
+            own.exits = false
+            own.calm = 0
             let out = std.bytes.Bytes.new()
             run_list(ctx, list, mut own, mut nothing(), "$tag-r", mut out)?
             st.code = own.code
@@ -628,8 +884,25 @@ priv fn one(ctx: Ctx, bits: Vec<Bit>, mut st: State, tag: str) -> str needs { st
 /// Words as arguments: variables filled in and split at spaces, `*` and `?` filled in.
 priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let out: Vec<str> = []
+    let none = words.len() > 0
     for n in 0..words.len() {
         let w = words[n]
+        let all = false
+        for x in w.bits { if x is .All { .. } { all = true } }
+        if all {
+            // Only `"$@"` as a word of its own, and `$@` where there is nothing to split.
+            let live = false
+            let quoted = false
+            let more = false
+            for x in w.bits { match x { .All { live: l } => { if live || more { fail Skip {} }; live = l; more = true }, .Text { s, .. } => { if s.len() > 0 { fail Skip {} }; quoted = true }, _ => fail Skip {} } }
+            if live && quoted { fail Skip {} }
+            for a in st.args {
+                if live { if a.len() == 0 { fail Skip {} }; for c in std.bytes.of_str(a) { if c <= ' ' || c == '*' || c == '?' || c == '[' || c == '\\' { fail Skip {} } } }
+                out.push(a.clone())
+            }
+            continue
+        }
+        none = false
         let cur = std.bytes.Bytes.new()
         let begun = false
         // A live `*`, and one that was quoted. Both in one word would need escaping: that is Bash's.
@@ -662,7 +935,8 @@ priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> 
         }
         if begun { add(ctx, cur.view_of(), star, dead, mut out)? }
     }
-    if out.len() == 0 && words.len() > 0 { fail Skip {} }
+    // `for x in "$@"` may have none.
+    if out.len() == 0 && words.len() > 0 && !none { fail Skip {} }
     out
 }
 

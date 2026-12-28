@@ -6,8 +6,8 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 41] = ["xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
-const OWN: [str; 19] = ["which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
+const PROGRAMS: [str; 42] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const OWN: [str; 24] = ["set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "pwd"]
 
 pub fn known(name: str) -> bool {
     for p in PROGRAMS { if p == name { return true } }
@@ -48,8 +48,17 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     }
     if move mine is .Some(o) { return o }
     if !harmless(args) { fail Skip {} }
+    // These say the same as long as bloodsh runs.
+    let same = args[0] == "whoami" || args[0] == "uname"
+    let key = std.text.join(args, " ")
+    if same {
+        let room = std.buf.filled<u8>(256, 0)
+        let n = Info.known(std.bytes.of_str(key), [], mut std.buf.slice_mut<u8>(mut room, 0, 256))
+        if n > 0 { let b = std.bytes.Bytes.new(); b.push_bytes(std.buf.slice<u8>(room, 0, n)); return Out { data: move b, code: 0 } }
+    }
     let o = program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
     if args[0] == "ls" { learn_owner(ctx, o) }
+    if same && o.code == 0 { let none = std.buf.filled<u8>(1, 0); let _ = Info.known(std.bytes.of_str(key), o.data.view_of(), mut std.buf.slice_mut<u8>(mut none, 0, 0)) }
     o
 }
 
