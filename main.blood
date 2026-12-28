@@ -21,7 +21,8 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
   --help, -h             this text
   --stats [24h|7d|all]   what it did and how much output it saved
   --quick                skips extra Bash compatibility checks for speed
-  --strict-nobash        never starts Git Bash; what only Bash can do is an error
+  --strict-nobash        never starts Git Bash; what only Bash can do is an error:
+                         declare -A, trap, <(...), background &, getopts
   -c "command"           runs one command like bash.exe -c (bloodsh-sh.exe starts faster);
                          --compact, --quick and --strict-nobash go in front of it
   --compact              with -c: shorter lists of files and matches
