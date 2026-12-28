@@ -315,7 +315,7 @@ perl -e 'print STDERR "e\n"; print "o\n"' 2>/dev/null
 %%
 unzip -v 2>&1 | head -1 | cut -c1-5
 %%
-mktemp -d | grep -c tmp
+d=$(mktemp -d); [ -d "$d" ] && echo yes; rmdir "$d"; ls -d "$d" 2>/dev/null || echo gone
 %%
 truncate -s 3 t.bin; od -c t.bin; split -l 1 a.txt part; ls part*
 %%
@@ -559,3 +559,27 @@ rm -rf nope src/m.py; ls src; rm src; echo $?; rm -d src; echo $?
 while read l; do cp nope "$l"; echo "$l"; done < a.txt
 %%
 timeout 3 grep -c o a.txt b.txt; timeout 3 cp a.txt z.txt; cat z.txt; printf 'b\na\n' | timeout 3 sort
+%%
+mkdir -p gd; grep -c foo gd; echo $?
+%%
+mkdir -p gd; grep -c foo nope gd b.txt; echo $?
+%%
+mkdir -p gd; grep -ch foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -cH foo gd; echo $?
+%%
+mkdir -p gd; grep -cv foo gd; echo $?
+%%
+mkdir -p gd; grep -cl foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -L foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -cq foo gd; echo $?
+%%
+mkdir -p gd; grep -c -m1 foo gd; echo $?
+%%
+mkdir -p gd; grep -c -s foo gd; echo $?
+%%
+mkdir -p gd; grep -E -c '[a-z]+ foo' gd a.txt; echo $?
+%%
+mkdir -p gd; grep -c foo gd 2>&1 | cat; echo $?

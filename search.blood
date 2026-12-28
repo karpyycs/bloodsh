@@ -621,6 +621,11 @@ priv fn grep_text(ctx: Ctx, g: Grep, look: Look, input: std.bytes.Bytes) -> Opti
             mix.push_bytes(out.view_of()[done..])
             done = out.len()
             mix.push_str("grep: $f: $why\n")
+            // A folder counts as an empty file.
+            if g.count && !g.list && !g.hush && why == "Is a directory" {
+                if named { out.push_str(f); out.push_byte(':') }
+                out.push_str("0\n")
+            }
             continue
         }
         let data = if f == "-" { input.clone() } else { read(ctx, f)? }
