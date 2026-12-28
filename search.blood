@@ -124,7 +124,7 @@ pub fn grep_args(args: Vec<str>) -> Option<Grep> {
     .Some(g)
 }
 
-priv fn holds(s: str, any: str) -> bool {
+pub fn holds(s: str, any: str) -> bool {
     for c in std.bytes.of_str(s) { if std.bytes.find_byte(any, 0, any.len(), c) < any.len() { return true } }
     false
 }

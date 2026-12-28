@@ -61,10 +61,84 @@ priv fn finishes(s: Step) -> bool {
     false
 }
 
+/// What stops reading before the end: `head -2`, `grep -m1 x`, `sed 5q`. `through` are the filters in between.
+struct Stop { lines: u64 = 0, bytes: u64 = 0, hits: u64 = 0, grep: Vec<str> = [], through: Vec<Vec<str>> = [] }
+
+/// Bash's programs hold back this much before they pass it on, so a filter has the one before it run that long.
+const HELD: u64 = 65_536
+/// The pipe closes this long after the reader has enough: as long as Bash's `head` takes to end.
+const GRACE_MS: u64 = 20
+
+/// Who after step `k` stops early. An empty one when nobody does, `None` when that is not certain.
+priv fn stop_after(p: Pipe, k: u64) -> Option<Stop> {
+    let s = Stop {}
+    for i in k + 1..p.steps.len() {
+        let q = p.steps[i]
+        if !(q.act is .Plain) || q.words.len() == 0 || q.input.len() > 0 { return .None }
+        let a: Vec<str> = []
+        for w in q.words { a.push(fixed(w) ?? "\0") }
+        let open = false
+        for x in a { if x == "\0" { open = true } }
+        match a[0] {
+            "head" => {
+                if open || a.len() > 3 { return .None }
+                let n = if a.len() == 1 { "10" } else if a.len() == 3 { if a[1] != "-n" && a[1] != "-c" { return .None }; a[2].clone() } else if a[1].starts_with("-n") || a[1].starts_with("-c") { a[1][2..].clone() } else if a[1].starts_with("-") { a[1][1..].clone() } else { return .None }
+                let .Some(most) = number(n) else { return .None }
+                if most == 0 { return .None }
+                if a.len() > 1 && a[1].starts_with("-c") { s.bytes = most } else { s.lines = most }
+                return .Some(s)
+            },
+            "sed" => {
+                if open { return .None }
+                if a.len() == 2 && a[1].ends_with("q") {
+                    if number(a[1][..a[1].len() - 1].clone()) is .Some(n) { if n > 0 { s.lines = n; return .Some(s) } }
+                }
+                // A lone `s/a/b/` treats every line alike; others count lines, or may never print one.
+                if a.len() != 2 || !a[1].starts_with("s") || holds(a[1], ";\n{}") { return .None }
+            },
+            "grep" => {
+                if open { return .None }
+                let .Some(g) = grep_args(a) else { return .None }
+                if g.recursive || g.files.len() > 0 || g.rest.len() > 0 { if stops(q) { return .None }; return .Some(Stop {}) }
+                // Lines that don't fit are dropped as they come, so a search that never ends stays small. That
+                // needs the first place in line, and no numbers or lines around a hit.
+                if i > k + 1 || g.number || g.count || g.invert { return .None }
+                if g.hush || g.list || g.most > 0 {
+                    if g.only { return .None }
+                    s.hits = if g.hush || g.list { 1 } else { g.most }
+                    s.grep = a
+                    return .Some(s)
+                }
+            },
+            "cat" | "cut" => { if open || (a[0] == "cat" && a.len() > 1) { return .None }; for x in a[1..] { if x.starts_with("-s") || x.starts_with("--") { return .None } } },
+            // It must leave the line ends alone.
+            "tr" => { if open { return .None }; for x in a[1..] { if x.contains("\\n") || x.contains("\\0") || x.contains("[:") || x.contains("\n") || (x.starts_with("-") && x != "-d") { return .None } } },
+            "awk" | "gawk" | "rg" => return .None,
+            // Any other reads to the end, but there is no telling with a program.
+            _ => {
+                if starts(q) { return .None }
+                return .Some(Stop {})
+            },
+        }
+        s.through.push(a)
+    }
+    .Some(Stop {})
+}
+
+/// Whether anything after step `k` may stop before the end. Any other program may.
+priv fn may_stop(p: Pipe, k: u64) -> bool {
+    for s in p.steps[k + 1..] {
+        let name = if s.act is .Plain && s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
+        if !(s.act is .Plain) || starts(s) || name == "head" || name == "rg" || ((name == "sed" || name == "grep" || name == "awk") && stops(s)) { return true }
+    }
+    false
+}
+
+priv fn never(s: Stop) -> bool { s.lines == 0 && s.bytes == 0 && s.hits == 0 }
+
 /// Whether a line is one for here.
 priv fn may_write(list: Vec<Chain>) -> bool {
     for c in list { for p in c.pipes {
-        let endless = false
         for k in 0..p.steps.len() {
             let s = p.steps[k]
             let last = k + 1 == p.steps.len()
@@ -72,13 +146,11 @@ priv fn may_write(list: Vec<Chain>) -> bool {
             let bare = s.clone()
             bare.write = []
             let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-            // Bash would stop a program that prints for ever once `head` has enough.
-            let early = !(s.act is .Plain) || name == "head" || name == "rg" || ((name == "sed" || name == "grep" || name == "awk") && stops(s))
-            if endless && early { return false }
             if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return false } } }
             if writer(s) { if p.steps.len() > 1 { return false } } else if starts(s) {
                 if p.flip || s.words.len() == 0 { return false }
-                if !finishes(s) && !(k == 0 && only_version(s)) { endless = true }
+                // Bash would stop a program that prints for ever once `head` has enough.
+                if !finishes(s) && !(k == 0 && only_version(s)) && stop_after(p, k) is .None && may_stop(p, k) { return false }
                 for w in s.words { if !known_bits(w.bits) { return false } }
                 for w in s.sets { if !known_bits(w.word.bits) { return false } }
                 for w in s.input { if !known_bits(w.bits) { return false } }
@@ -170,6 +242,8 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
     }
     let data = std.bytes.Bytes.new()
     let said = ""
+    // What a program says once nobody reads it any more.
+    let later = ""
     for k in 0..n {
         let s = p.steps[k].clone()
         let last = k + 1 == n
@@ -183,6 +257,8 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         let made = std.bytes.Bytes.new()
         let input = if k == 0 { nothing() } else { Input { data: move data, feed: .Pipe } }
         if starts(s) || writer(s) {
+            // Another program starts long after that was said, so it stays in front.
+            later = ""
             if s.input.len() > 0 {
                 let text = one(here, s.input[0].bits, mut own, tag)?
                 input = if s.here { let b = std.bytes.Bytes.new(); b.push_str(text); Input { data: move b, feed: .Pipe } } else if text == "/dev/null" { nothing() } else { Input { data: read(here, text)?, feed: .File } }
@@ -200,13 +276,15 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
                 env.push("${w.name}=$val")
             }
             let args = expand(here, s.words, mut own, tag)?
-            if writer(s) { write_tool(here, args, mut g)? } else { launch(here, args, env, input, s, own.piped, mut own.code, mut own.errs, mut g, "$tag-$k", mut made)? }
+            if writer(s) { write_tool(here, args, mut g)? } else { launch(here, args, env, input, s, own.piped, if last { Stop {} } else { stop_after(p, k) ?? Stop {} }, mut own.code, mut own.errs, mut later, mut g, "$tag-$k", mut made)? }
             if writer(s) { own.code = 0 } else if !last {
                 // From here on Bash can take over with what this printed.
                 if own.errs != "" { out.push_str(own.errs); own.errs = "" }
                 g.mark = out.len()
                 g.data = made.clone()
                 g.next = k + 1
+                // In case Bash takes over.
+                if later != "" { out.push_str(later); g.mark = out.len() }
             }
         } else { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? }
         said.push(own.errs)
@@ -215,8 +293,11 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         if last { st.code = own.code }
     }
     if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+    // What it said after the reader had enough comes after what the reader printed.
+    if later != "" { out.truncate(out.len() - later.len()) }
     out.push_str(said)
-    if to == "" { out.push_bytes(data.view_of()) } else {
+    if to == "" { out.push_bytes(data.view_of()); out.push_str(later) } else {
+        out.push_str(later)
         // Written here, so a failure is one to tell about, not to run again.
         if end.append { put_all(to, data.view_of(), .Append)? } else { put_all(to, data.view_of(), .Truncate)? }
     }
@@ -231,7 +312,7 @@ priv fn put_all(path: str, b: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } f
 }
 
 /// Starts a program with its output in files. Once it has started, it has happened.
-priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, piped: bool, mut code: u64, mut errs: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, piped: bool, stop: Stop, mut code: u64, mut errs: str, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     // `timeout 5 x` has a clock of its own.
     let own: u64 = if args[0] == "timeout" { time_of(s) ?? fail Skip {} } else { 0 }
     let from: u64 = if own > 0 { 2 } else { 0 }
@@ -255,7 +336,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
         vars = kept
         vars.push(e.clone())
     }
-    c.env = .Some(vars)
+    c.env = .Some(vars.clone())
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
     let all = ctx.until - now
@@ -266,6 +347,34 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     c.stdout = if s.silent { .Null } else { .File { path: "$log.out" } }
     c.stderr = if s.quiet { .Null } else if apart || s.silent { .File { path: "$log.err" } } else { .File { path: "$log.out" } }
     defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
+    if !never(stop) && !s.silent {
+        let how: u64 = if input.feed is .None { 0 } else { 1 }
+        if s.merge { how += 2 }
+        let errs_to = if s.quiet || s.merge { "" } else { "$log.err" }
+        let run = Info.open(std.bytes.of_str(exe), std.bytes.of_str(std.sys.win_build_command_line(exe, given)), std.bytes.of_str(c.cwd), std.sys.win_build_env_block(vars), input.data.view_of(), std.bytes.of_str(errs_to), how)
+        if run == 0 { fail Skip {} }
+        g.wrote = true
+        let end = now + c.timeout_ns
+        let had = listen(ctx, run, stop, end, "$tag-s", mut made)
+        // `had`: 0 it is done, 1 the reader has enough, 2 the time ran out.
+        let before: u64 = if errs_to != "" && had == 1 { std.sys.Fs.stat(errs_to)?.len catch { _ => 0 } } else { 0 }
+        let t = std.sys.Clock.now()
+        let left: u64 = if had == 2 || t >= end { 0 } else { (end - t) / MS + 1 }
+        // Quick mode does not wait for a program that nobody reads.
+        if fast && had == 1 { left = std.num.min(left, 100) }
+        let left_code = std.buf.filled<u64>(1, 1)
+        let cut = Info.close(run, left, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)) == 1
+        code = exit_code(std.sys.win_exit_code_to_exit(left_code[0].to_u32()))
+        if errs_to != "" {
+            let e = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(errs_to, mut e) catch { _ => {} }
+            let at = if had == 1 { std.num.min(before, e.len()) } else { e.len() }
+            errs = std.sys.decode_utf8_lossy(e.view_of()[..at].to_vec())
+            later.push(std.sys.decode_utf8_lossy(e.view_of()[at..].to_vec()))
+        }
+        if cut && !(fast && had == 1) { code = 124; if !short { fail Skip { late: true } } }
+        return
+    }
     g.wrote = true
     let late = false
     try {
@@ -284,6 +393,56 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
         errs = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move e))
     }
     if late { code = 124; if !short { fail Skip { late: true } } }
+}
+
+/// Takes `from..to` out.
+priv fn forget(mut b: std.bytes.Bytes, from: u64, to: u64) {
+    let tail = b.view_of()[to..].to_vec()
+    b.truncate(from)
+    b.push_bytes(tail)
+}
+
+/// Reads what a program prints until it ends or `stop` has enough.
+priv fn listen(ctx: Ctx, run: u64, stop: Stop, end: u64, tag: str, mut made: std.bytes.Bytes) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+    let room = std.buf.filled<u8>(HELD, 0)
+    let seen: u64 = 0
+    let lines: u64 = 0
+    let passed: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return 2u8 }
+        // All that is there first, then look at it.
+        let n = Info.next(run, if made.len() > seen && made.len() - seen < HELD { 0 } else if made.len() > seen { 0 } else { (end - now) / MS + 1 }, mut std.buf.slice_mut<u8>(mut room, 0, HELD))
+        if n > 0 { made.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64())); if made.len() - seen < HELD { continue } }
+        if n == 0 { return 0u8 }
+        let to = made.len()
+        while to > seen && made.byte(to - 1) != '\n' { to -= 1 }
+        if stop.bytes > 0 && stop.through.len() == 0 { if made.len() >= stop.bytes { break } } else if to > seen {
+            let part = std.bytes.Bytes.new()
+            part.push_bytes(made.view_of()[seen..to])
+            for i in 0..stop.through.len() {
+                part = try { run_step(ctx, stop.through[i], part.clone(), .Pipe, true, false, "$tag$i")?.data.clone() } catch { Skip { .. } => part.clone() }
+            }
+            passed += part.len()
+            if part.len() == 0 && stop.through.len() > 0 && stop.through[0][0] == "grep" { forget(mut made, seen, to); to = seen }
+            if stop.hits > 0 && part.len() > 0 {
+                let o: Option<Out> = try { .Some(run_step(ctx, stop.grep, part.clone(), .Pipe, true, false, "${tag}g")?) } catch { Skip { .. } => .None }
+                if o is .Some(r) { if r.data.len() == 0 && r.code != 0 { forget(mut made, seen, to); to = seen }; lines += if r.data.len() == 0 && r.code == 0 { 1 } else { std.bytes.count_byte(r.data.view_of(), '\n') } }
+            } else { lines += std.bytes.count_byte(part.view_of(), '\n') }
+            let full = if stop.hits > 0 { lines >= stop.hits } else if stop.bytes > 0 { passed >= stop.bytes } else { lines >= stop.lines }
+            if full && (stop.through.len() == 0 || passed >= HELD) { break }
+        }
+        // No line yet to keep: wait for more.
+        if to == seen && n < 0 {
+            let more = Info.next(run, (end - now) / MS + 1, mut std.buf.slice_mut<u8>(mut room, 0, HELD))
+            if more == 0 { return 0u8 }
+            if more > 0 { made.push_bytes(std.buf.slice<u8>(room, 0, more.to_u64())) }
+            continue
+        }
+        seen = to
+    }
+    // Nothing is read here: a program with much more to say has to wait, and finds the pipe closed.
+    if Info.next(run, GRACE_MS, mut std.buf.slice_mut<u8>(mut room, 0, 0)) == 0 { 0u8 } else { 1u8 }
 }
 
 // Files.

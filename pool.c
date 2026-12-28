@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <windows.h>
+#include "file.h"
 
 #define MOST 4
 // What to start: Bash, its command line, the folder and the environment. `key` tells one such set from the next.
@@ -15,7 +16,7 @@ static Ready ready[MOST];
 static int waiting, starting;
 static Set *now;
 
-static wchar_t *wide(const uint8_t *t, size_t n) {
+wchar_t *wide(const uint8_t *t, size_t n) {
     int len = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)t, (int)n, NULL, 0) : 0;
     wchar_t *w = calloc((size_t)len + 2, sizeof *w);
     if (w && len) MultiByteToWideChar(CP_UTF8, 0, (const char *)t, (int)n, w, len);
@@ -34,44 +35,60 @@ static void end(Ready *r) {
     *r = (Ready){0};
 }
 
-static int start_one(const Set *set, Ready *r) {
+// A pipe that can be read and waited for together with a process: `r` is ours, `w` the program's.
+int make_pipe(HANDLE *r, HANDLE *w, DWORD room) {
     static volatile LONG number;
-    wchar_t name[80], *cmd = _wcsdup(set->line);
-    HANDLE in = NULL, out = INVALID_HANDLE_VALUE, none = INVALID_HANDLE_VALUE;
+    wchar_t name[80];
     SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
-    PROCESS_INFORMATION p = {0};
+    swprintf(name, 80, L"\\\\.\\pipe\\bloodsh-%lu-%ld-%lu", GetCurrentProcessId(), InterlockedIncrement(&number), GetTickCount());
+    *r = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, room, room, 0, NULL);
+    if (*r == INVALID_HANDLE_VALUE) { *r = NULL; return 0; }
+    *w = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &yes, OPEN_EXISTING, 0, NULL);
+    if (*w == INVALID_HANDLE_VALUE) { CloseHandle(*r); *r = *w = NULL; return 0; }
+    return 1;
+}
+
+// Starts a program with these three, which it alone gets, in a group that ends with `job`.
+int start_in_job(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE in, HANDLE out, HANDLE err, HANDLE *job, PROCESS_INFORMATION *p) {
     SIZE_T room = 0;
     int ok = 0;
-    *r = (Ready){0};
     InitializeProcThreadAttributeList(NULL, 1, 0, &room);
     LPPROC_THREAD_ATTRIBUTE_LIST list = malloc(room);
-    // A pipe with a name can be read and waited for together with the process.
-    swprintf(name, 80, L"\\\\.\\pipe\\bloodsh-%lu-%ld-%lu", GetCurrentProcessId(), InterlockedIncrement(&number), GetTickCount());
-    r->out = CreateNamedPipeW(name, PIPE_ACCESS_INBOUND | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_REJECT_REMOTE_CLIENTS, 1, 4096, 4096, 0, NULL);
-    if (r->out == INVALID_HANDLE_VALUE) r->out = NULL;
-    if (r->out) out = CreateFileW(name, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &yes, OPEN_EXISTING, 0, NULL);
-    none = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
-    if (cmd && list && out != INVALID_HANDLE_VALUE && none != INVALID_HANDLE_VALUE && CreatePipe(&in, &r->in, NULL, 65536) && SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) &&
-        InitializeProcThreadAttributeList(list, 1, 0, &room)) {
-        HANDLE pass[3] = {in, out, none};
-        STARTUPINFOEXW s = {.StartupInfo = {.cb = sizeof s, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in, .hStdOutput = out, .hStdError = none}, .lpAttributeList = list};
+    wchar_t *cmd = _wcsdup(line);
+    *job = NULL;
+    if (cmd && list && InitializeProcThreadAttributeList(list, 1, 0, &room)) {
+        HANDLE pass[3] = {in, out, err};
+        STARTUPINFOEXW s = {.StartupInfo = {.cb = sizeof s, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in, .hStdOutput = out, .hStdError = err}, .lpAttributeList = list};
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
-        r->job = CreateJobObjectW(NULL, NULL);
-        ok = r->job && SetInformationJobObject(r->job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
-             UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, pass, sizeof pass, NULL, NULL) &&
-             CreateProcessW(set->exe, cmd, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, set->vars, set->dir, &s.StartupInfo, &p);
+        *job = CreateJobObjectW(NULL, NULL);
+        ok = *job && SetInformationJobObject(*job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
+             UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, pass, (out == err ? 2 : 3) * sizeof *pass, NULL, NULL) &&
+             CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, (void *)vars, dir, &s.StartupInfo, p);
         // In the group before it runs, so that nothing it starts can be outside.
-        if (ok) {
-            r->proc = p.hProcess, r->thread = p.hThread;
-            ok = AssignProcessToJobObject(r->job, p.hProcess) && ResumeThread(p.hThread) != (DWORD)-1;
-            if (!ok) TerminateProcess(p.hProcess, 1);
+        if (ok && (!AssignProcessToJobObject(*job, p->hProcess) || ResumeThread(p->hThread) == (DWORD)-1)) {
+            TerminateProcess(p->hProcess, 1);
+            CloseHandle(p->hProcess), CloseHandle(p->hThread);
+            ok = 0;
         }
         DeleteProcThreadAttributeList(list);
     }
-    if (in) CloseHandle(in);
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
-    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
+    if (!ok && *job) CloseHandle(*job), *job = NULL;
     free(cmd), free(list);
+    return ok;
+}
+
+static int start_one(const Set *set, Ready *r) {
+    HANDLE in = NULL, out = NULL, none;
+    SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
+    PROCESS_INFORMATION p = {0};
+    *r = (Ready){0};
+    none = CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
+    int ok = none != INVALID_HANDLE_VALUE && make_pipe(&r->out, &out, 4096) && CreatePipe(&in, &r->in, NULL, 65536) && SetHandleInformation(in, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) &&
+             start_in_job(set->exe, set->line, set->dir, set->vars, in, out, none, &r->job, &p);
+    if (ok) r->proc = p.hProcess, r->thread = p.hThread;
+    if (in) CloseHandle(in);
+    if (out) CloseHandle(out);
+    if (none != INVALID_HANDLE_VALUE) CloseHandle(none);
     if (!ok) end(r);
     return ok;
 }
