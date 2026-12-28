@@ -86,6 +86,8 @@ def one(x):
         out = m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
         # `curl ... &d`: which of the two speaks first is chance, in Bash as well.
         if c.endswith('a?b=c&d'): out = '\n'.join(sorted(out.replace('\r', '').split('\n')))
+        # When a program notices that `head` has gone is chance too: what it says then goes last. The rest stays in order.
+        if 'loop.py' in c and '|' in c and '2>&1' not in c and 'closed' in out: out = re.sub(r'closed\r?\n?', '', out, count=1).rstrip('\n') + '\nclosed'
         got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
     if got[0] != got[1]: bad.append((c, *got))
     for side in 'pq': shutil.rmtree(os.path.join(top, side, str(i)), onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
