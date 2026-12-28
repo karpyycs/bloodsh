@@ -136,7 +136,7 @@ check('and out again', code == 0 and path() is None and not os.path.exists(at(r'
 # bloodsh as the shell of an app: the Shell tab.
 h, env = home()
 OC, PI, KEPT = at(r'.config\opencode\opencode.json'), at(r'.pi\agent\settings.json'), at(r'.bloodsh\shell-backup.json')
-SH = at(r'.bloodsh\bloodsh-sh.exe')
+SH, SH6 = at(r'.bloodsh\sh\bash.exe'), at(r'.bloodsh\bloodsh-sh.exe')  # the second one was it up to 0.6.0
 oc = {'shell': 'C:\\Program Files\\Git\\bin\\bash.exe', 'theme': 'é', 'mcp': {'servers': {'other': {'command': 'x'}}}, 'n': 1.50}
 pi = {'theme': 'dark', 'packages': []}
 code, out = run(env, '--shell-list'); check('shell: no app, no line', (code, out) == (0, ''), out)
@@ -148,7 +148,7 @@ code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
 check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
 check('shell: Pi has it, and the rest is as it was', load(PI) == {**pi, 'shellPath': SH}, get(PI))
-check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe')))
+check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
 check('shell: no app got an MCP server', run(env, '--list')[1] == 'opencode: ready\nPi: ready\n' and not os.path.exists(at(r'.config\opencode\AGENTS.md')))
 U = lambda p: p.replace('\\', '/')
 kept = {U(OC): {'key': 'shell', 'was': oc['shell']}, U(PI): {'key': 'shellPath', 'absent': True}}
@@ -172,6 +172,31 @@ code, out = run(env, '--shell-remove')
 check('shell: all as it was', code == 0 and json.dumps(load(OC)) == json.dumps(oc) and json.dumps(load(PI)) == json.dumps(pi), (get(OC), get(PI)))
 check('shell: nothing of ours is left', not os.path.exists(at('.bloodsh')) and path() is None, path())
 check('shell: twice does nothing', run(env, '--shell-remove')[1] == 'opencode: not installed\nPi: not installed\n')
+# 0.6.0 set bloodsh-sh.exe: that is an old one, and what it kept is still what comes back.
+put(OC, json.dumps({**oc, 'shell': SH6})); put(PI, json.dumps({**pi, 'shellPath': SH6})); put(SH6, 'old'); put(KEPT, json.dumps(kept))
+check('0.6.0: an update is there', run(env, '--shell-list')[1] == 'opencode: old\nPi: old\n')
+run(env, '--shell-install', 'pi'); check('0.6.0: for each app', run(env, '--shell-list')[1] == 'opencode: old\nPi: installed\n' and load(OC)['shell'] == SH6)
+run(env, '--shell-install'); check('0.6.0: updated, the first one stays kept', load(OC)['shell'] == load(PI)['shellPath'] == SH and load(KEPT) == kept, get(KEPT))
+run(env, '--shell-remove'); check('0.6.0: all as it was', load(OC) == oc and load(PI) == pi and not os.path.exists(at('.bloodsh')), (get(OC), get(PI)))
+put(OC, json.dumps({**oc, 'shell': SH6})); put(SH6, 'old'); put(KEPT, json.dumps({U(OC): kept[U(OC)]}))
+run(env, '--shell-remove'); check('0.6.0: away without an update', load(OC) == oc and not os.path.exists(at('.bloodsh')), get(OC))
+# Claude Code has it inside `env`, beside others of yours, and its servers in another file.
+CC, KEY1 = at(r'.claude\settings.json'), 'CLAUDE_CODE_GIT_BASH_PATH'
+os.makedirs(at('.claude'))
+for was in (None, {'model': 'x', 'n': 1.50}, {'env': {}}, {'env': {'A': 'é', 'B': '2'}, 'hooks': {'x': [1]}}, {'env': {'A': '1', KEY1: 'C:\\Git\\bin\\bash.exe', 'B': '2'}, 'z': None}):
+    if was is not None: put(CC, json.dumps(was, ensure_ascii=False))
+    run(env, '--shell-install', 'claude code'); now = load(CC)
+    check(f'Claude Code: set in {was}', now == {**(was or {}), 'env': {**(was or {}).get('env', {}), KEY1: SH}} and run(env, '--shell-list', 'claude code')[1] == 'Claude Code: installed\n', now)
+    check('Claude Code: no server', not os.path.exists(at('.claude.json')) and os.listdir(at('.claude')) == [f for f in os.listdir(at('.claude')) if f.startswith('settings.json')], os.listdir(at('.claude')))
+    run(env, '--shell-install', 'claude code'); run(env, '--shell-remove', 'claude code')
+    check(f'Claude Code: back to {was}', (json.dumps(load(CC)) == json.dumps(was)) if was else not os.path.exists(CC), get(CC))
+put(CC, '{"model": "x"}'); run(env, '--shell-install', 'claude code'); put(CC, json.dumps({'env': {KEY1: SH, 'MINE': '1'}})); run(env, '--shell-remove', 'claude code')
+check('Claude Code: what you added stays', load(CC) == {'env': {'MINE': '1'}}, get(CC))
+put(CC, '{"env": "text"}'); code, out = run(env, '--shell-install', 'claude code'); check('Claude Code: no object there', code == 1 and get(CC) == '{"env": "text"}' and not os.path.exists(at('.bloodsh')), out)
+there = {**env, 'CLAUDE_CONFIG_DIR': at('cc')}; os.makedirs(at('cc')); run(there, '--shell-install', 'claude code'); check('Claude Code: elsewhere', load(at(r'cc\settings.json')) == {'env': {KEY1: SH}})
+run(there, '--shell-remove', 'claude code'); check('Claude Code: and gone there', os.listdir(at('cc')) == [f for f in os.listdir(at('cc')) if 'before' in f], os.listdir(at('cc')))
+for f in os.listdir(at('.claude')): os.remove(at('.claude\\' + f))
+os.rmdir(at('.claude'))
 # An app without settings, a shell that is not text, and one you changed yourself in between.
 for was in (None, ['bash', '-l'], None):
     put(OC, json.dumps({**({'shell': was} if was else {}), 'a': 1})) if was or os.path.exists(OC) else None

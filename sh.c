@@ -1,4 +1,5 @@
-// `bloodsh-sh.exe -c "command"`, for apps that let you choose their shell. It hands the command to a bloodsh that
+// `bloodsh-sh.exe -c "command"`, for apps that let you choose their shell. Some take only a file named bash, so it is
+// there as `sh\bash.exe` too: not beside bloodsh.exe, whose folder is on PATH, where others would find it. It hands the command to a bloodsh that
 // is running (daemon.c) and passes on what that says. All else, and whatever goes wrong before the command has
 // begun, is real Bash with the same words and the same input and output.
 #include <stdio.h>
@@ -146,27 +147,58 @@ static int our_folder(wchar_t *dir, DWORD room) {
     return n > 0;
 }
 
-// Whether lists are to be shorter. BLOODSH_COMPACT says so, or `--compact`, or a file `compact` beside this program:
+// The folder with bloodsh.exe, its tools and settings: ours, or the one above when this is `sh\bash.exe`.
+static int root_folder(wchar_t *dir, DWORD room) {
+    wchar_t up[640];
+    if (room > 600 || !our_folder(dir, room)) return 0;
+    if (there(wcscat(wcscpy(up, dir), L"bloodsh.exe"))) return 1;
+    size_t n = wcslen(dir) - 1;
+    while (n && dir[n - 1] != '\\') n--;
+    if (n && there(wcscat(wcsncat(wcscpy(up, L""), dir, n), L"bloodsh.exe"))) dir[n] = 0;
+    return 1;
+}
+
+// Whether lists are to be shorter. BLOODSH_COMPACT says so, or `--compact`, or a file `compact` beside bloodsh.exe:
 // some apps take a path as their shell and nothing else. BLOODSH_COMPACT=0 beats them all.
 static int compacts(int flag) {
     wchar_t v[8], file[620];
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_COMPACT", v, 8);
     if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
-    return flag || (our_folder(file, 600) && there(wcscat(file, L"compact")));
+    return flag || (root_folder(file, 600) && there(wcscat(file, L"compact")));
 }
 
-// `$SHELL` in a script means Bash. And our `rg` is there as it is for the commands that bloodsh runs.
+// Whether a path is this program under one of its names, in any spelling. `v` is in small letters.
+static int is_us(const wchar_t *v) {
+    static const wchar_t *names[] = {L"bloodsh-sh", L"bloodsh", L"bash"};
+    wchar_t p[700], me[700], *b = p;
+    if (wcslen(v) >= 690) return 0;
+    // `/c/x` as Bash has it.
+    if (v[0] == '/' && v[1] && v[2] == '/') swprintf(p, 700, L"%lc:%ls", v[1], v + 2);
+    else wcscpy(p, v);
+    for (wchar_t *q = p; *q; q++) if (*q == '/') *q = '\\';
+    for (wchar_t *q = p; *q; q++) if (*q == '\\') b = q + 1;
+    size_t n = wcslen(b);
+    if (n > 4 && !wcscmp(b + n - 4, L".exe")) b[n -= 4] = 0;
+    for (int i = 0; i < 2; i++) if (!wcscmp(b, names[i])) return 1;
+    if (wcscmp(b, names[2])) return 0;
+    if (wcsstr(p, L"\\.bloodsh\\")) return 1;
+    n = GetModuleFileNameW(NULL, me, 690);
+    if (!n || n >= 690) return 0;
+    _wcslwr(me);
+    if (n > 4) me[n - 4] = 0;
+    return !wcscmp(p, me);
+}
+
+// `$SHELL` in a script means Bash, or it would come back here for ever. And our `rg` is there as it is for the commands that bloodsh runs.
 static void set_vars(void) {
     static wchar_t v[32767], dir[600];
     DWORD n = GetEnvironmentVariableW(L"SHELL", v, 32767);
     if (n && n < 32767) {
         _wcslwr(v);
-        const wchar_t *b = v;
-        for (const wchar_t *p = v; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
-        if (!wcscmp(b, L"bloodsh-sh.exe") || !wcscmp(b, L"bloodsh-sh") || !wcscmp(b, L"bloodsh.exe") || !wcscmp(b, L"bloodsh")) SetEnvironmentVariableW(L"SHELL", L"/usr/bin/bash");
+        if (is_us(v)) SetEnvironmentVariableW(L"SHELL", L"/usr/bin/bash");
     }
     n = GetEnvironmentVariableW(L"PATH", v, 32767);
-    if (n && our_folder(dir, 580) && n + wcslen(dir) + 8 < 32767) {
+    if (n && root_folder(dir, 580) && n + wcslen(dir) + 8 < 32767) {
         wcscat(v, L";"), wcscat(v, dir), wcscat(v, L"tools");
         SetEnvironmentVariableW(L"PATH", v);
     }
@@ -202,7 +234,7 @@ static int is_mine(HANDLE pipe) {
 // could remove.
 static HANDLE start_daemon(void) {
     wchar_t dir[600], exe[620], line[640], home[300];
-    if (!our_folder(dir, 600) || !GetSystemDirectoryW(home, 300)) return NULL;
+    if (!root_folder(dir, 600) || !GetSystemDirectoryW(home, 300)) return NULL;
     swprintf(exe, 620, L"%lsbloodsh.exe", dir), swprintf(line, 640, L"\"%ls\" --daemon", exe);
     if (!there(exe)) return NULL;
     STARTUPINFOW s = {.cb = sizeof s};

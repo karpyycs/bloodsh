@@ -39,9 +39,11 @@ for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; d
 for p in $pids; do wait $p; done
 d=dist/bloodsh-$v
 rm -rf "$d"
-mkdir -p "$d/tools"
+mkdir -p "$d/tools" "$d/sh"
 cp bloodsh-setup.exe dist/
 cp -r bloodsh.exe bloodsh-sh.exe LICENSE agent "$d/"
+# The same program under the only name some apps take.
+cp bloodsh-sh.exe "$d/sh/bash.exe"
 cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist

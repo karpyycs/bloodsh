@@ -1,4 +1,4 @@
-/// The apps that can run their own shell commands with bloodsh-sh.exe, and how to give them back the shell they had.
+/// The apps that can run their own shell commands with our `bash.exe`, and how to give them back the shell they had.
 namespace setup
 
 pub struct ShellApp {
@@ -6,39 +6,55 @@ pub struct ShellApp {
     at: u64
     app: App
     file: str
-    /// The setting with the path of its shell.
+    /// The setting with the path of its shell; `.` goes into an object.
     key: str
 }
 
-/// Only apps that take any program as their shell. Claude Code has a setting too, but it takes only a file named bash or sh.
+fn ShellApp.keys(s: ShellApp) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in s.key.split(".") { out.push(k.clone()) }
+    out
+}
+
+/// Only apps that let you choose the program. Claude Code takes none that is not named bash or sh.
 pub fn shells() -> Vec<ShellApp> {
     let out: Vec<ShellApp> = []
     let all = apps()
     for i in 0..all.len() {
         if all[i].name == "opencode" { out.push(ShellApp { at: i, app: all[i].clone(), file: "opencode.json", key: "shell" }) }
+        if all[i].name == "Claude Code" { out.push(ShellApp { at: i, app: all[i].clone(), file: "settings.json", key: "env.CLAUDE_CODE_GIT_BASH_PATH" }) }
         if all[i].name == "Pi" { out.push(ShellApp { at: i, app: all[i].clone(), file: "settings.json", key: "shellPath" }) }
     }
     out
 }
 
-pub fn shell_exe() -> str needs { std.sys.Env } { "${target()}\\bloodsh-sh.exe" }
+pub fn shell_exe() -> str needs { std.sys.Env } { "${target()}\\$SHIM" }
 
-fn ShellApp.path(s: ShellApp) -> str needs { std.sys.Env, std.sys.Fs } { "${s.app.folder()}\\${s.file}" }
+fn ShellApp.path(s: ShellApp) -> str needs { std.sys.Env, std.sys.Fs } {
+    // Its MCP servers are in your home folder, this is not.
+    if s.app.name == "Claude Code" && std.sys.Env.var(s.app.env) is .None { return full("~\\.claude\\${s.file}") }
+    "${s.app.folder()}\\${s.file}"
+}
 
 /// The shell it has now, as it is written in its settings.
 fn ShellApp.now(s: ShellApp) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     let text = read_text(s.path()) catch { _ => return .None }
-    field_at(text, [s.key.clone()])
+    field_at(text, s.keys())
 }
 
-fn is_ours(value: str) -> bool needs { std.sys.Env } {
+fn is_ours(value: str) -> bool needs { std.sys.Env } { is_new(value) || is_file(value, "${target()}\\bloodsh-sh.exe") }
+
+/// Up to 0.6.0 it was `bloodsh-sh.exe`. That still works, but not every app takes it for a Bash.
+fn is_new(value: str) -> bool needs { std.sys.Env } { is_file(value, shell_exe()) }
+
+fn is_file(value: str, file: str) -> bool {
     let path = std.json.decode<str>(value) catch { _ => return false }
-    std.text.ascii_lower_str(path.replace("/", "\\")) == std.text.ascii_lower_str(shell_exe())
+    std.text.ascii_lower_str(path.replace("/", "\\")) == std.text.ascii_lower_str(file)
 }
 
 pub fn shell_status(s: ShellApp, fresh: bool) -> Status needs { std.sys.Env, std.sys.Fs } {
-    if s.now() is .Some(v) { if is_ours(v) { return if fresh { .Installed } else { .Old } } }
-    if s.app.here() { .Ready } else { .Missing }
+    if s.now() is .Some(v) { if is_ours(v) { return if fresh && is_new(v) { .Installed } else { .Old } } }
+    if s.app.here() || exists(parent(s.path())) { .Ready } else { .Missing }
 }
 
 pub fn shell_install(s: ShellApp, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
@@ -47,7 +63,7 @@ pub fn shell_install(s: ShellApp, p: Pack) needs { Win, std.sys.Env, std.sys.Fs 
     let new = shell_edit(s, std.json.encode<str>(shell_exe()))?
     let was = s.now()
     let had = if was is .Some(v) { is_ours(v) } else { false }
-    let kept = if had { "" } else { with_kept(path, if was is .Some(v) { "{\"key\":\"${s.key}\",\"was\":$v}" } else { "{\"key\":\"${s.key}\",\"absent\":true}" })? }
+    let kept = if had { "" } else { with_kept(path, if was is .Some(v) { "{\"key\":\"${s.key}\",\"was\":$v}" } else { "{\"key\":\"${s.key}\",\"absent\":true${if s.keys().len() > 1 && s.outer() is .None { ",\"made\":true" } else { "" }}}" })? }
     put_files(p)?
     on_path(true)
     // The old shell is safe before the new one is in.
@@ -68,11 +84,24 @@ pub fn shell_remove(s: ShellApp) needs { Win, std.sys.Env, std.sys.Fs } fails { 
     clean_up()
 }
 
-/// Its settings with `value` as the shell. Empty takes the setting out.
+/// The object that the setting is in, if that is not the whole file.
+fn ShellApp.outer(s: ShellApp) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let text = read_text(s.path()) catch { _ => return .None }
+    field_at(text, [s.keys()[0].clone()])
+}
+
+/// Its settings with `value` as the shell. Empty takes the setting out, and the object around it if we made that.
 fn shell_edit(s: ShellApp, value: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Oops } {
     let path = s.path()
     let old = json_text(s.app, path)?
-    let new = with_member(old, s.key, value) catch { _ => fail mistake(s.app, path) }
+    let keys = s.keys()
+    let new = {
+        if keys.len() == 1 { with_member(old, s.key, value)? } else {
+            let inner = with_member(member(old, keys[0])? ?? "{}", keys[1], value)?
+            if inner == "{}" && field_at(kept_text()?, [kept_key(path), "made"]) is .Some(_) { inner = "" }
+            with_member(old, keys[0], inner)?
+        }
+    } catch { std.json.Bad { .. } => fail mistake(s.app, path), Oops { why } => fail Oops { why } }
     if new == "{}" { "" } else { pretty(new)? }
 }
 
@@ -100,12 +129,13 @@ fn shell_used() -> bool needs { std.sys.Env, std.sys.Fs } {
     } catch { _ => return true }
     for f in files {
         let text = read_text(f) catch { _ => continue }
-        if std.text.ascii_lower_str(text.replace("\\\\", "/").replace("\\", "/")).contains(".bloodsh/bloodsh-sh.exe") { return true }
+        let t = std.text.ascii_lower_str(text.replace("\\\\", "/").replace("\\", "/"))
+        if t.contains(".bloodsh/bloodsh-sh.exe") || t.contains(".bloodsh/sh/bash.exe") { return true }
     }
     false
 }
 
-/// With this file beside it, bloodsh-sh.exe gives shorter output.
+/// With this file beside bloodsh.exe, the shell gives shorter output.
 fn compact_file() -> str needs { std.sys.Env } { "${target()}\\compact" }
 pub fn is_compact() -> bool needs { std.sys.Env, std.sys.Fs } { exists(compact_file()) }
 
@@ -115,7 +145,7 @@ pub fn set_compact(on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
     write(compact_file(), [])?
 }
 
-/// Puts the path of bloodsh-sh.exe on the clipboard, and the program there if it isn't yet.
+/// Puts the path of the shell on the clipboard, and the program there if it isn't yet.
 pub fn copy_path(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     if !exists(shell_exe()) { put_files(p)? }
     if Win.copy(std.bytes.of_str(shell_exe())) != 1 { fail Oops { why: "Couldn't copy it. Try again." } }

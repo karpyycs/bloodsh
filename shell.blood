@@ -133,7 +133,7 @@ pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, 
         if upper == "BLOOD_THREADS" && value == "16" { continue }
         if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" {
             // A script that starts `$$SHELL` means Bash, not us.
-            env.push(if raw && upper == "SHELL" && is_ours(value) { "$key=/usr/bin/bash" } else { "$key=$value" })
+            env.push(if raw && upper == "SHELL" && (is_ours(value) || is_shim(value)) { "$key=/usr/bin/bash" } else { "$key=$value" })
         }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
@@ -176,6 +176,16 @@ pub fn is_ours(path: str) -> bool {
     let p = std.text.ascii_lower_str(path).replace("\\", "/")
     if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
     p == "bloodsh" || p == "bloodsh-sh" || p.ends_with("/bloodsh") || p.ends_with("/bloodsh-sh")
+}
+
+/// `sh\bash.exe` below a folder with bloodsh.exe in it: that is `bloodsh-sh.exe` too.
+priv fn is_shim(path: str) -> bool needs { std.sys.Fs } {
+    let p = std.text.ascii_lower_str(path).replace("\\", "/")
+    if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
+    if !p.ends_with("/bash") { return false }
+    if p.contains("/.bloodsh/") { return true }
+    if p.len() > 3 && p.byte(0) == '/' && p.byte(2) == '/' { p = "${p[1..2]}:${p[2..]}" }
+    std.sys.Fs.exists("${folder(folder(p))}/bloodsh.exe") catch { _ => false }
 }
 
 /// The folder a Windows path is in.

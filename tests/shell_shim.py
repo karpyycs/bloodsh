@@ -167,6 +167,15 @@ def variables():
     r = run(mine, ['-c', 'ls -la; echo e >&2; false'], env=e); check('code and stderr stay', r == (1, short, b'e\n'), r)
     big = run(mine, ['-c', 'cat a.txt; grep foo a.txt'], env=e); check('what a file holds stays', big == run(BASH, ['-c', 'cat a.txt; grep foo a.txt']), big)
     os.remove(os.path.join(own, 'compact')); check('and off again', run(mine, ['-c', 'ls -la'], env=e) == full)
+    # As `sh\\bash.exe`, one folder below: with the same daemon, settings and tools, and without bloodsh.exe there as plain Bash.
+    os.mkdir(os.path.join(own, 'sh')); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash)
+    stop_host(e['BLOODSH_PIPE']); check('sh\\bash.exe', run(asbash, ['-c', 'ls -la'], env=e) == full); check('and it has the daemon', host(e['BLOODSH_PIPE']))
+    open(os.path.join(own, 'compact'), 'w').close(); r = run(asbash, ['-c', 'ls -la'], env=e); check('sh\\bash.exe: the file above', r == (0, short, b''), r); os.remove(os.path.join(own, 'compact'))
+    os.mkdir(os.path.join(own, 'tools')); open(os.path.join(own, 'tools', 'ours.exe'), 'wb').write(open(sys.executable, 'rb').read())
+    for c in ('command -v ours', 'trap : EXIT; command -v ours'): r = run(asbash, ['-c', c], env=e); check('sh\\bash.exe: tools above: ' + c, r[1].lower().endswith(b'/own/tools/ours\n'), r)
+    for s in (asbash, asbash.replace('\\', '/'), asbash.upper(), '/' + asbash[0].lower() + asbash[2:-4].replace('\\', '/')):
+        for c in ('$SHELL -c "echo ok"', 'trap : EXIT; echo $SHELL', 'python -c "import os; print(os.environ[\'SHELL\'])"; echo ok', 'python -c "import os; print(os.environ[\'SHELL\'])" | cat; echo ok'):
+            r = run(asbash, ['-c', c], env={**e, 'SHELL': s}); check(f'SHELL={s}: {c}', r[0] == 0 and b'own' not in r[1].lower() and r[1].strip().endswith((b'ok', b'bash')) and r[2] == b'', r)
     stop_host(e['BLOODSH_PIPE'])
     stats = os.path.join(top, 'stats.txt')
     for c in ('echo hi', 'python say.py', 'case x in [x]) exit 3;; esac', 'trap : EXIT; exit 4'): run(SH, ['-c', c], env={'BLOODSH_STATS': stats})

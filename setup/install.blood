@@ -100,9 +100,9 @@ fn App.files(a: App) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
 
 /// Whether the programs that are installed are those in here.
 pub fn current(p: Pack) -> bool needs { std.sys.Env, std.sys.Fs } {
-    for f in ["bloodsh.exe", "bloodsh-sh.exe"] {
+    for f in ["bloodsh.exe", "bloodsh-sh.exe", SHIM] {
         let now = std.sys.Fs.read("${target()}\\$f") catch { _ => [] }
-        if now != p.get(f) { return false }
+        if now != p.get(if f == SHIM { "bloodsh-sh.exe" } else { f }) { return false }
     }
     true
 }
@@ -370,15 +370,21 @@ fn write(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Oops } {
     } catch { _ => fail Oops { why: "Can't write $path." } }
 }
 
+/// bloodsh-sh.exe once more, for apps that only take a shell of this name. Not beside the others: that folder is
+/// on PATH, and a program that looks for `bash` there must not get ours.
+const SHIM: str = "sh\\bash.exe"
+
 /// The programs. One that runs can be renamed but not overwritten.
 fn put_files(p: Pack) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
     let to = target()
-    for dir in [to.clone(), "$to\\tools"] {
+    for dir in [to.clone(), "$to\\tools", "$to\\sh"] {
         for e in std.sys.Fs.list(dir) catch { _ => [] } {
             if e.name.ends_with(".old") { std.sys.Fs.remove("$dir\\${e.name}") catch { _ => {} } }
         }
     }
-    for f in p.files {
+    let all = p.files.clone()
+    all.push((SHIM, p.get("bloodsh-sh.exe")))
+    for f in all {
         if f.0 == "version" || f.0.starts_with("agent/") { continue }
         let path = "$to\\${f.0.replace("/", "\\")}"
         if exists(path) {
