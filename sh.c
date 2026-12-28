@@ -310,7 +310,7 @@ static DWORD as_bash(DWORD c) {
     case 0xC0000409: case 0xC0000374: return 134;
     case 0xC0000005: case 0xC00000FD: return 139;
     }
-    if (c >= 0xC000008E && c < 0xC0000095) return 136;
+    if (c >= 0xC000008E && c <= 0xC0000095) return 136;
     return c & 0xFF;
 }
 
