@@ -142,7 +142,8 @@ pub fn of_git(sh: Shell, exe: str) -> bool { exe.starts_with("${sh.unix}\\") }
 /// Those of them that may start here. Shells are no programs like others, `ps` and `tty` show who started them, and
 /// some start what is only for Bash.
 priv fn may_be_git(sh: Shell, name: str) -> bool {
-    let w = if name.ends_with(".exe") { name[..name.len() - 4].clone() } else { name.clone() }
+    let w = std.text.ascii_lower_str(name)
+    if w.ends_with(".exe") { w = w[..w.len() - 4].clone() }
     if has(["bash", "sh", "dash", "mintty", "git-bash", "git-cmd", "zsh", "ksh", "env", "winpty", "script", "nohup", "setsid", "cygstart", "exec", "stdbuf", "nice"], w) { return false }
     sh.strict || !has(["ps", "tty", "stty", "kill", "pldd", "strace", "mount", "umount", "locale", "getconf"], w)
 }
