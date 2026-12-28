@@ -1,0 +1,585 @@
+nosuch
+%%
+
+
+nosuch
+%%
+echo a |
+ nosuch
+%%
+for i in 1; do
+nosuch
+done
+%%
+nosuch \
+ x
+nosuch
+%%
+cat <<E
+x
+E
+nosuch
+%%
+x=$(nosuch
+nosuch)
+%%
+eval "nosuch"
+%%
+
+eval "nosuch
+nosuch"
+%%
+f() { nosuch; }
+
+f
+%%
+f() {
+ cd nope
+ echo $?
+}
+
+f; f 2>/dev/null
+%%
+./nope
+%%
+src/nope a; echo $?
+%%
+cd nope
+%%
+cd a.txt || echo no
+%%
+cd a.txt/b
+%%
+cd nope/x && echo y
+%%
+cd nope 2>/dev/null; echo $?
+%%
+cd nope 2>&1 | cat
+%%
+if nosuch
+then :
+fi
+%%
+nosuch 2>/dev/null || echo ok
+%%
+set -e; nosuch; echo no
+%%
+set -e; cd nope; echo no
+%%
+set -euo pipefail; nosuch | cat; echo no
+%%
+nosuch 2>&1 | cat
+%%
+nosuch > n.txt; echo $?; cat n.txt
+%%
+nosuch 2> n.txt; cat n.txt
+%%
+nosuch &> n.txt; cat n.txt
+%%
+echo a | nosuch | cat; echo $?
+%%
+{ eval 'echo a
+
+nosuch'; } && echo x
+%%
+. ./inc.sh
+%%
+
+. ./inc.sh; nosuch
+%%
+! nosuch; echo $?
+%%
+nosuch >&2
+%%
+nosuch-x.y a b; echo "$?"
+%%
+python say.py 1; nosuch
+%%
+rm nope
+%%
+rm a.txt nope b.txt; ls
+%%
+rm src; echo $?
+%%
+rm -r nope; rm src a.txt; ls
+%%
+rm nope 2>/dev/null || echo gone
+%%
+rm nope 2>&1 | cat
+%%
+rm nope; echo b > c
+%%
+set -e; rm nope; echo no
+%%
+mkdir src; echo $?
+%%
+mkdir a.txt; mkdir q src w; ls
+%%
+mkdir nodir/x || echo no
+%%
+mkdir src 2>/dev/null; echo ok > src/k
+%%
+rm "no pe" "it's"
+%%
+rm nope/
+%%
+rm nope > o 2>&1; cat o
+%%
+rm nope 2> o; cat o
+%%
+grep -c a nope
+%%
+grep a nope; echo $?
+%%
+grep o a.txt nope
+%%
+grep -n o a.txt nope b.txt 2>/dev/null; echo $?
+%%
+grep -r a nope
+%%
+grep -q a nope || echo e
+%%
+grep -s a nope
+%%
+grep -c o a.txt nope 2>&1 | head -5
+%%
+grep -v o nope a.txt
+%%
+grep -i -l O nope a.txt
+%%
+echo $SHELL "$SHELL" ${SHELL}
+%%
+printf '\u00e9' | od -c
+%%
+printf '\u0041\U00000042\u20ac\U0001F600|\u41x\n'
+%%
+printf '\ue9 %s\n' a b | od -c
+%%
+echo a; sleep 0.1; echo b
+%%
+sleep 0.05 && echo k
+%%
+for i in 1 2; do echo $i; sleep 0.05s; done
+%%
+x=$(sleep 0.1; echo hi); echo $x
+%%
+echo a | sleep 0.1; echo $?
+%%
+sleep 0.05 0.05; echo k
+%%
+sleep 0
+%%
+f() { sleep 0.1; echo in; }; f; f
+%%
+x=$(python say.py 1); echo "[$x]"
+%%
+echo "$(git --version)"
+%%
+ver=$(python -c 'print(1)'); echo "v$ver"
+%%
+branch=$(git branch --show-current 2>/dev/null); echo "[$branch] $?"
+%%
+x=$(python code.py 3); echo $?
+%%
+set -e; x=$(python code.py 2); echo no
+%%
+set -e; echo $(python code.py 2); echo yes
+%%
+echo "$(python say.py $(python -c 'print(5)'))"
+%%
+echo $(python say.py 1 2>&1)
+%%
+echo $(python say.py 1) 2>/dev/null
+%%
+x=$(python crlf.py); printf '%s' "$x" | od -c
+%%
+x=$(cat crlf.txt); printf '%s' "$x" | od -c
+%%
+x=$(python -c 'import sys; sys.stdout.buffer.write(b"a\0b\r\n\r\n")'); printf '%s' "$x" | od -c
+%%
+x=$(python -c 'import sys; sys.stdout.buffer.write(b"\xe9\xff")'); printf '%s' "$x" | od -c
+%%
+echo $(python -c 'print("a  b\nc *.txt")')
+%%
+echo "$(python -c 'print("a  b\nc")')"
+%%
+x=$(python count.py); cat runs.txt; echo $x
+%%
+x=$(python count.py; trap : EXIT; python count.py); cat runs.txt; echo "$x"
+%%
+echo $(python count.py) $(python count.py); trap : EXIT; cat runs.txt
+%%
+echo "$(python count.py)" "a[$(python count.py)]" [[:alpha:]] && cat runs.txt
+%%
+y=1; echo "$(python count.py)$(echo b)" ${y:0:1}; cat runs.txt
+%%
+x=$(echo hi > n.txt; cat n.txt); echo $x; ls
+%%
+x=$(mkdir q && cd q && pwd | wc -l); echo $x; ls
+%%
+for f in $(python -c 'print("a b c")'); do echo "<$f>"; done
+%%
+for f in $(git ls-files 2>/dev/null) x; do echo "<$f>"; done
+%%
+case $(python -c 'print("ab")') in a*) echo yes;; *) echo no;; esac
+%%
+if [ "$(python -c 'print(1)')" = 1 ]; then echo yes; fi
+%%
+[[ $(python -c 'print(1)') == 1 ]] && echo yes
+%%
+[ -n "$(python code.py 1)" ] && echo n
+%%
+if x=$(python code.py 1); then echo a; else echo "b $x $?"; fi
+%%
+a=$(python -c 'print(1)') b=$(python say.py $a); echo "$a $b"
+%%
+f() { python say.py "$1"; }; x=$(f 7); echo "$x"
+%%
+f() { local v=$(python code.py 4); echo "$? $v"; }; f
+%%
+export FOO=$(python -c 'print("z")'); python -c 'import os; print(os.environ["FOO"])'
+%%
+FOO=$(python -c 'print("z")') python -c 'import os; print(os.environ["FOO"])'
+%%
+python say.py $(python -c 'print("a b")') | head -1
+%%
+python say.py "$(cat a.txt)" "$(python -c 'print(2)')"
+%%
+echo $(python -c 'print(3)') > n.txt; cat n.txt
+%%
+python -c 'print(open(0).read())' <<< "$(python -c 'print(9)')"
+%%
+x=$(nosuch); echo "[$x] $?"
+%%
+x=$(nosuch 2>/dev/null) || echo no
+%%
+x=$(cd src && python m.py; pwd | wc -l); echo $x; ls a.txt
+%%
+x=$(python -c 'print(1)' | tr 1 2); echo $x
+%%
+x=$(exit 5); echo $?; x=$(python code.py 0; exit 6); echo $?
+%%
+i=0; while [ $i -lt 3 ]; do i=$((i+1)); x=$(python -c "print($i)"); echo $x; done
+%%
+printf 'a\nb\n' | while read l; do echo "$l $(echo $l | cat)"; done
+%%
+echo a$(python -c 'print(1)')b$(python -c 'print(2)')c
+%%
+x="pre $(python -c 'print(1)') post"; echo "$x"
+%%
+echo $? $(python code.py 3) $?
+%%
+trap : EXIT; x=$(python -c 'print(1)'); echo $x
+%%
+tar -cf - a.txt | tar -tf -
+%%
+tar -czf q.tgz a.txt src && tar -tzf q.tgz && rm q.tgz
+%%
+tar -xf nope.tar; echo $?
+%%
+perl -e 'print qq(@ARGV\n)' /c/x C:/y 'a*' 'it"s' 'b\c' '' //FI --a=/c/x '@a.txt' '~' 'a b' '$HOME'
+%%
+perl -e 'print $ENV{FOO}, "\n"' ; FOO=/c/x perl -e 'print $ENV{FOO}, "\n"'
+%%
+export FOO=/c/x:/d/y; perl -e 'print $ENV{FOO}, "\n"'
+%%
+perl -e 'print $ENV{PWD} eq "" ? "none\n" : "some\n"; exit 3'; echo $?
+%%
+gzip -c a.txt | gunzip -c 2>/dev/null | cat; gzip -c a.txt | gzip -dc
+%%
+bzip2 -c a.txt | bzip2 -dc; xz -c a.txt | xz -dc
+%%
+diff a.txt b.txt; echo $?; diff -u a.txt a.txt && echo same
+%%
+cmp a.txt b.txt; echo $?
+%%
+printf 'a\n' > p1; printf 'b\n' > p2; diff -u p1 p2 | sed 1,2d
+%%
+iconv -f UTF-8 -t UTF-16LE a.txt | od -c | head -2
+%%
+cygpath -w /c/x; cygpath -u 'C:\x\y'; x=$(cygpath -m /c/a); echo $x
+%%
+perl -ne 'print uc' a.txt | head -1
+%%
+printf 'x\n' | perl -pe 's/x/y/'
+%%
+x=$(perl -e 'print 1+1'); echo $x
+%%
+yes | head -2
+%%
+expr 1 + 2; x=$(expr 3 \* 4); echo $x
+%%
+tar --version | head -1; ssh -V 2>&1 | cut -c1-7
+%%
+perl -e 'print STDERR "e\n"; print "o\n"' 2>/dev/null
+%%
+unzip -v 2>&1 | head -1 | cut -c1-5
+%%
+d=$(mktemp -d); [ -d "$d" ] && echo yes; rmdir "$d"; ls -d "$d" 2>/dev/null || echo gone
+%%
+truncate -s 3 t.bin; od -c t.bin; split -l 1 a.txt part; ls part*
+%%
+echo a > n.txt; perl -e 'print "o\n"; print STDERR "e\n"' >> n.txt; perl -e 'print "p\n"' >> n.txt; cat n.txt
+%%
+perl -e '$|=1; print "o\n"; print STDERR "e\n"; print "p\n"' > n.txt 2>&1; cat n.txt
+%%
+perl -e 'print STDERR "e\n"' 2>> n.txt; perl -e 'print STDERR "f\n"' 2>> n.txt; cat n.txt
+%%
+python say.py 1 2>/dev/null | perl -pe 's/a/b/' >> n.txt; cat n.txt
+%%
+FOO=$(echo a; python count.py) echo $(python say.py b) [[:x:]]; cat runs.txt
+%%
+FOO=$(python -c 'print("a")') printf '%s\n' "$(python -c 'print("b")')" [[:x:]] "$(echo c)"
+%%
+x=$(printf ''; python -c 'print(1)'); printf '%s' "$x" | od -c
+%%
+a=(one "two three" four); echo "${a[0]}|${a[1]}|${a[2]}|${a[3]}|$a|${#a[@]}|${#a[*]}|${#a}"
+%%
+a=(one "two three" four); printf '<%s>' "${a[@]}"; echo; printf '<%s>' ${a[@]}; echo; printf '<%s>' "${a[*]}"; echo; printf '<%s>' ${a[*]}
+%%
+a=(); echo "${#a[@]}"; printf '<%s>' "${a[@]}"; echo; for x in "${a[@]}"; do echo no; done; for x in ${a[@]}; do echo no; done; echo "[${a[@]}]" "[$a]"
+%%
+a=(1 2); a+=(3 "4 5"); a[1]=new; a[4]=end; printf '<%s>' "${a[@]}" "${#a[@]}"
+%%
+a=(1 2 3); i=1; echo ${a[i]} ${a[$i]} ${a[i+1]} "${a[$i-1]}"; a[i]=x; echo "${a[@]}"
+%%
+a=(1 2 3); for i in 0 1 2; do echo "$i ${a[$i]}"; done; for x in "${a[@]}"; do echo "$x"; done
+%%
+a=(x y); echo "pre${a[@]}post" "pre${a[*]}post"; printf '<%s>' "pre${a[@]}post" pre${a[@]}post
+%%
+e=(); printf '<%s>' "pre${e[@]}post" "${e[@]}" a; echo; f() { echo $#; }; f "${e[@]}"; f ${e[@]+"${e[@]}"}; e=("" b); f "${e[@]}"; f ${e[@]+"${e[@]}"}
+%%
+f() { local -a a=(1 2); a+=(3); echo "${a[@]}"; }; a=(out); f; echo "${a[@]}"
+%%
+f() { local -a a=(); a+=("$1"); echo "${#a[@]} ${a[0]}"; }; f "x y"; echo "[${a[@]}]"
+%%
+f() { local -a a; a+=("$1"); echo "${#a[@]}"; }; f z
+%%
+f() { local a=(1 2); local b=x; echo "${a[1]} $b"; }; b=(p q); f; echo "${b[@]}"
+%%
+f() { a=(5 6); }; a=(1); f; echo "${a[@]}"; g() { declare -a a=(9); echo "$a"; }; g; echo "$a"
+%%
+declare -a a=(1 "2 3"); echo "${#a[@]}"; typeset -a b=(); echo "${#b[@]}"
+%%
+a=(*.txt); echo "${#a[@]} ${a[@]}"; a=("*.txt"); echo "${a[@]}" ; echo ${a[@]}
+%%
+a=(p{1,2,3} {a..c}); echo "${a[@]}"
+%%
+x="b c"; a=($x "$x" '$x' \$x); printf '<%s>' "${a[@]}"
+%%
+a=(
+  one   # first
+  "two"
+
+  three
+)
+echo "${#a[@]}: ${a[*]}"
+%%
+a=($(cat a.txt)); echo "${#a[@]}"; b=("$(cat a.txt)"); echo "${#b[@]}"
+%%
+a=($(python say.py 1 2>/dev/null)); printf '<%s>' "${a[0]}"; a+=("$(python -c 'print(2)')"); echo "${#a[@]}"
+%%
+a=(1 2); unset a; echo "[${a[@]}] ${#a[@]}"; a=(3); unset -v a; echo "[$a]"
+%%
+a=(1 2 3); a=x; echo "${a[@]}"; a+=y; echo "$a"; s=1; s+=2; echo $s; s+=(3); echo "${s[@]}"
+%%
+s=abc; echo "${s[0]} ${#s[@]} ${s[@]} [${s[1]}]"
+%%
+set -u; a=(); echo "[${a[@]}]" "${#a[@]}"; for x in "${a[@]}"; do echo no; done; echo ok
+%%
+set -u; a=(1); echo "${a[0]}"; echo "${a[3]}"; echo no
+%%
+a=(1 2 3); python say.py "${a[@]}" x 2>/dev/null; echo "${a[@]}" > n.txt; cat n.txt
+%%
+a=(-n foo); grep "${a[@]}" a.txt b.txt; grep ${a[*]} a.txt
+%%
+a=(1 2); trap : EXIT; echo "${a[1]} ${#a[@]}"
+%%
+a=(1 "it's" $'x\ny' ''); python count.py; trap : EXIT; printf '<%s>' "${a[@]}" "${#a[@]}"
+%%
+f() { local -a l=(1 "b c"); python count.py; trap : EXIT; echo "${l[1]} ${#l[@]}"; }; l=(o); f; echo "${l[@]}"
+%%
+a=(1 2 3); echo $(( ${#a[@]} + 1 )); [[ ${a[1]} == 2 ]] && echo yes; [ "${#a[@]}" -eq 3 ] && echo three; case "${a[0]}" in 1) echo one;; esac
+%%
+a=(x y z); i=0; while [ $i -lt ${#a[@]} ]; do echo "${a[$i]}"; i=$((i+1)); done
+%%
+a=(b c a); printf '%s\n' "${a[@]}" | sort; cat <<< "${a[*]}"; cat <<E
+${a[0]} ${a[@]} ${#a[@]}
+E
+%%
+a=(1 2 3 4); echo "${a[@]:1:2}" "${a[-1]}"
+%%
+declare -A m=([a]=1 [b]=2); echo "${m[a]}"
+%%
+a=(1 2); a[5]=x; echo "${#a[@]} ${!a[@]}"
+%%
+a=([2]=x y); echo "${#a[@]}"
+%%
+echo "${BASH_SOURCE[0]}" "${FUNCNAME[0]}" "${PIPESTATUS[0]}"; false | true; echo "${PIPESTATUS[@]}"
+%%
+a=(1 2); a[0]+=5; echo "${a[@]}"; unset 'a[0]'; echo "${#a[@]}"
+%%
+a=(1 2); export a; python -c 'import os; print(os.environ.get("a"))'
+%%
+a=(1 2); (a+=(3); echo "${a[@]}"); echo "${a[@]}"; x=$(a+=(4); echo "${a[@]}"); echo "$x"
+%%
+a=(1 2) b=(3); c=$b d=("${a[@]}" "${b[@]}"); echo "$c ${d[@]}"
+%%
+local_f() { local a; a=(1 2); echo "${#a[@]}"; }; local_f; local_g() { local a; a+=(1); echo "${#a[@]}"; }; local_g
+%%
+a=(false); "${a[@]}"; echo $?; c=(echo hi "a b"); "${c[@]}"
+%%
+a=($(false)); echo $?; a=(1); echo $?; a=(1 $(exit 3) 2); echo "$? ${#a[@]}"
+%%
+a[0]=x; a[1]="y z"; printf '<%s>' "${a[@]}"
+%%
+while read -r l; do a+=("$l"); done < a.txt; printf '<%s>' "${a[@]}"
+%%
+for f in *.txt; do l+=("$f"); done; echo "${#l[@]} ${l[@]}"
+%%
+a=(1 2 3); for i in 0 1; do a[$i]=z; done; echo "${a[@]}"; for x in 7 8; do a=("$x" "${a[@]}"); done; echo "${a[@]}"
+%%
+a=("a  b" "c"); x="${a[@]}"; y=${a[*]}; echo "$x|$y"
+%%
+timeout 5 python -c 'print(1)'; echo $?
+%%
+timeout 1 python -c 'import time; print(1, flush=True); time.sleep(9)'; echo $?
+%%
+timeout 1s sleep 5; echo $?; timeout 1m python code.py 3; echo $?
+%%
+x=$(timeout 1 python -c 'import time; print(2, flush=True); time.sleep(9)'); echo "$x $?"
+%%
+timeout 5 python say.py a 2>/dev/null | cat
+%%
+timeout 2 cat a.txt; timeout 5 nosuch; echo $?
+%%
+a=(1 2 3); echo $(( ${#a[@]} + 1 )) $((a[1]*5)) $((${a[2]} - ${a[0]})); a[${#a[@]}]=z; echo "${a[${#a[@]}-1]}" "${#a[@]}"; i=1; echo $((${i}+1)) "${a[${i}]}"
+%%
+python code.py 3 | cat; echo "$PIPESTATUS"; python code.py 4 | cat; echo "${PIPESTATUS[*]}"
+%%
+python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)" | cat
+%%
+x=$(python -c "import time; print(1, flush=True); time.sleep(.3); print(2, flush=True); time.sleep(.3); print(3)"); echo $x
+%%
+rm nope 2>&1 | cat
+%%
+mkdir q r | cat; ls
+%%
+rm "no pe" "it's"
+%%
+cat "it's"; ls "it's"
+%%
+echo a \
+  b
+%%
+echo "a \
+b"; echo 'a \
+b'
+%%
+python say.py x \
+  y 2>/dev/null | \
+  cat
+%%
+touch nodir/x; echo $?
+%%
+rmdir nope; echo $?; mkdir e; rmdir e; echo $?; mkdir -p e/f; rmdir e; echo $?
+%%
+cp nope x; echo $?; mv nope x; echo $?
+%%
+cp a.txt nodir/x; echo $?; cp src x; echo $?
+%%
+cp -r src s2; ls s2; mv s2 s3; ls s3; cp a.txt n.txt; cat n.txt
+%%
+ln -s a.txt l 2>/dev/null; chmod +x a.txt; echo $?; ln a.txt h; cat h
+%%
+c=(python say.py "a b"); "${c[@]}" 2>/dev/null; c=(echo hi "a b"); "${c[@]}"
+%%
+c=python; $c say.py 1 2>/dev/null; $c code.py 3; echo $?
+%%
+timeout 2 cat a.txt; timeout 5 echo hi; echo $?
+%%
+timeout 5 nosuch; echo $?; timeout 0.5 sleep 3; echo $?
+%%
+a=(1 2); a[0]+=5; echo "${a[@]} ${#a[0]}"
+%%
+touch x.txt; ls; date +%Y | wc -c; stat -c %s a.txt; du -s src | wc -l; tee o.txt < a.txt; md5sum a.txt; sha256sum a.txt | cut -c1-8; basename /a/b.c .c; dirname /a/b; realpath a.txt | grep -c a; readlink -f a.txt | grep -c a
+%%
+f() { local c=(python say.py "$@"); "${c[@]}" 2>/dev/null; }; f "a b" c; for c in echo printf; do $c x; done
+%%
+g() { echo "g $1"; }; c=g; $c 1; c="echo -n a"; $c b; "$c" 2>/dev/null; echo $?
+%%
+c=nosuch; $c x; echo $?; c=; $c echo hi; echo $?
+%%
+python count.py; c=trap; $c : EXIT; cat runs.txt
+%%
+c=python; x=$($c say.py 4 2>/dev/null); echo "${x:-none}" | wc -l; $c code.py 0 | cat; $c code.py 5 || echo "no $?"
+%%
+git --version \
+  | cut -c1-3 \
+  && echo yes \
+  || echo no
+%%
+cat <<E \
+  | sort
+b \
+c
+a
+E
+%%
+for f in a.txt \
+         b.txt; do
+  echo "$f" \
+    x
+done; if [ -f a.txt ] \
+  && [ -f b.txt ]; then echo both; fi
+%%
+x=a\
+b; echo "$x" ec\
+ho; echo 'a\
+b' "c\\
+d" # e \
+echo f
+%%
+a=(1 \
+  2 \
+); echo "${#a[@]}"
+%%
+echo a \
+%%
+cp a.txt b.txt nodir; echo $?; cp a.txt a.txt; echo $?; mv a.txt a.txt; echo $?
+%%
+cp -p a.txt c.txt && cmp a.txt c.txt && echo same; cp -v a.txt d.txt; mv -v d.txt e.txt; rm -v e.txt
+%%
+mkdir -v q; rmdir -v q; touch -d 2020-01-02 t; date -r t +%Y; ls -l t | wc -l
+%%
+mkdir -p q/r; cp a.txt q; rm -r q | cat; ls -d q; cp -r src q 2>&1 | wc -l; ls q
+%%
+rm -rf nope src/m.py; ls src; rm src; echo $?; rm -d src; echo $?
+%%
+while read l; do cp nope "$l"; echo "$l"; done < a.txt
+%%
+timeout 3 grep -c o a.txt b.txt; timeout 3 cp a.txt z.txt; cat z.txt; printf 'b\na\n' | timeout 3 sort
+%%
+mkdir -p gd; grep -c foo gd; echo $?
+%%
+mkdir -p gd; grep -c foo nope gd b.txt; echo $?
+%%
+mkdir -p gd; grep -ch foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -cH foo gd; echo $?
+%%
+mkdir -p gd; grep -cv foo gd; echo $?
+%%
+mkdir -p gd; grep -cl foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -L foo gd b.txt; echo $?
+%%
+mkdir -p gd; grep -cq foo gd; echo $?
+%%
+mkdir -p gd; grep -c -m1 foo gd; echo $?
+%%
+mkdir -p gd; grep -c -s foo gd; echo $?
+%%
+mkdir -p gd; grep -E -c '[a-z]+ foo' gd a.txt; echo $?
+%%
+mkdir -p gd; grep -c foo gd 2>&1 | cat; echo $?

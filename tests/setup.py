@@ -10,6 +10,7 @@ def check(name, ok, seen=''):
     bad += not ok
     if not ok: print('FAIL', name, repr(seen)[:900])
 KEY = r'Software\bloodsh-test'  # stands in for the key with your PATH
+PIPE = f'setup-life-{os.getpid()}'  # never your own daemon
 def path(*new):
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, KEY) as k:
         if new: winreg.SetValueEx(k, 'Path', 0, new[1], new[0])
@@ -18,7 +19,7 @@ def path(*new):
 def home():
     h = temp_dir('bloodsh-setup-')
     env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|BLOODSH', k)}
-    return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local', 'BLOODSH_SETUP_KEY': KEY}
+    return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local', 'BLOODSH_SETUP_KEY': KEY, 'BLOODSH_PIPE': PIPE}
 def put(p, s):
     os.makedirs(os.path.dirname(p), exist_ok=True)
     open(p, 'wb').write(s.encode())
@@ -145,6 +146,7 @@ load = lambda p: json.loads(get(p))
 code, out = run(env, '--shell-list'); check('shell: both are ready', (code, out) == (0, 'opencode: ready\nPi: ready\n'), out)
 code, out = run(env, '--shell-compact', 'on'); check('shell: nothing to make compact yet', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: nor to keep Bash out of', code == 1 and not os.path.exists(at('.bloodsh')), out)
+code, out = run(env, '--shell-quick', 'on'); check('shell: nor to make quick', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
 check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
@@ -157,13 +159,51 @@ check('shell: the old ones are kept', load(KEPT) == kept, get(KEPT))
 code, out = run(env, '--shell-install'); check('shell: once more keeps the first', code == 0 and load(KEPT) == kept, get(KEPT))
 code, out = run(env, '--shell-compact', 'on'); check('shell: compact on', code == 0 and os.path.exists(at(r'.bloodsh\compact')), out)
 code, out = run(env, '--shell-compact', 'off'); check('shell: compact off', code == 0 and not os.path.exists(at(r'.bloodsh\compact')), out)
-SAY = lambda **k: subprocess.run([SH, '-c', 'a=(1 2); echo ${a[1]}'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
+# The daemon: `--start`, `--status` and `--stop`.
+from watch_bash import snap, path as exe_of
+B = at(r'.bloodsh\bloodsh.exe')
+def life(*a, **k):
+    r = subprocess.run([B, *a], env={**env, **k}, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL); return r.returncode, r.stdout
+def ours():  # what runs from the made-up home, and each Bash below it
+    s = snap(); mine = {p for p, (pp, n) in s.items() if n in ('bloodsh.exe', 'bloodsh-sh.exe', 'bash.exe') and exe_of(p).startswith(at('.bloodsh').lower())}
+    return [(p, n) for p, (pp, n) in s.items() if p in mine or (n in ('bash.exe', 'sh.exe') and pp in mine)]
+check('life: stopped', life('--status') == (0, 'daemon: stopped\nsettings: none\n') and life('--stop') == (0, 'already stopped\n'), life('--status'))
+code, out = life('--start'); pid = int(re.search(r'PID (\d+)', out)[1]) if 'PID' in out else 0
+check('life: started', code == 0 and out.startswith('started (PID ') and [p for p, n in ours()] == [pid], (out, ours()))
+check('life: not twice', life('--start') == (0, f'already running (PID {pid})\n') and len(ours()) == 1, ours())
+for s in ('quick', 'compact', 'nobash'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
+check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: quick, compact, nobash\n'), life('--status'))
+for s in ('quick', 'compact', 'nobash'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
+for _ in range(4): subprocess.run([SH, '-c', 'trap "echo bye" EXIT; echo hi'], env=env, capture_output=True, stdin=subprocess.DEVNULL)  # now a Bash waits
+end = time.time() + 5
+while time.time() < end and not any(n == 'bash.exe' for p, n in ours()): time.sleep(.05)
+busy = [subprocess.Popen([SH, '-c', 'for i in 1 2 3; do echo $i; done; echo end'], env=env, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) for _ in range(8)]
+said = [p.communicate(timeout=30)[0] for p in busy]
+code, out = life('--stop'); check('life: stopped, and nothing is left', (code, out) == (0, 'stopped\n') and ours() == [], (out, ours()))
+check('life: those before it had their answer', all(s == b'1\n2\n3\nend\n' for s in said), said)
+check('life: no pipe', PIPE not in os.listdir('\\\\.\\pipe\\') and life('--status')[1].startswith('daemon: stopped'))
+# Calls that come while it ends go to the next one.
+life('--start'); mix = [subprocess.Popen([SH, '-c', f'echo {i}'], env=env, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) if i != 6 else subprocess.Popen([B, '--stop'], env=env, stdout=subprocess.PIPE) for i in range(16)]
+said = [p.communicate(timeout=30)[0] for p in mix]
+check('life: stopped in a burst', all(s == b'%d\n' % i for i, s in enumerate(said) if i != 6), said)
+check('life: and gone', life('--stop')[0] == 0 and ours() == [], ours())
+# An MCP server that answers shells only stops doing that.
+m = subprocess.Popen([B], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE); end = time.time() + 10
+while PIPE not in os.listdir('\\\\.\\pipe\\') and time.time() < end: time.sleep(.05)
+code, out = life('--stop'); check('life: an MCP server stays', code == 0 and out.startswith('stopped answering shells') and m.poll() is None and PIPE not in os.listdir('\\\\.\\pipe\\'), out)
+m.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n'); m.stdin.flush(); check('life: and works', b'"id":1' in m.stdout.readline()); m.stdin.close(); m.wait(10)
+# The file `quick`, and BLOODSH_QUICK before it.
+open(at(r'.bloodsh\quick'), 'w').close(); put(at('n.py'), 'import sys\nprint(sys.argv[1:])\n')
+seen = lambda **k: subprocess.run([SH, '-c', 'cat nope.txt; printf "a\\0b" > z.bin; grep -c a z.bin'], cwd=h, env={**env, **k}, capture_output=True, stdin=subprocess.DEVNULL).returncode
+check('quick: runs with it', seen() == seen(BLOODSH_QUICK='0') == 0)
+os.remove(at(r'.bloodsh\quick')); life('--stop')
+SAY = lambda **k: subprocess.run([SH, '-c', 'declare -A m=([a]=2); echo ${m[a]}'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: no Bash on', code == 0 and os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: and then there is none', r.returncode == 199 and r.stderr.startswith(b'bloodsh (--strict-nobash): '), r)
 r = SAY(BLOODSH_NOBASH='0'); check('shell: BLOODSH_NOBASH=0 beats the file', (r.returncode, r.stdout) == (0, b'2\n'), r)
 code, out = run(env, '--shell-nobash', 'off'); check('shell: no Bash off', code == 0 and not os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: Bash is back', (r.returncode, r.stdout) == (0, b'2\n'), r)
-check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-what')[0] == 2)
+check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-quick')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-what')[0] == 2)
 # MCP comes and goes without touching the shell, and the other way round.
 code, out = run(env, '--install'); both = load(OC)
 check('shell: MCP beside it', code == 0 and both['shell'] == SH and 'bloodsh' in both['mcp']['servers'], both)
@@ -234,11 +274,14 @@ run(moved, '--shell-remove', 'pi'); check('shell: back there too', load(at(r'els
 
 # The window, drawn without showing it. A PC without a graphics card may not be able to.
 os.makedirs(at('.cursor'), exist_ok=True)
-for tab in ('mcp', 'shell'):
+for tab in ('mcp', 'shell', 'settings'):
     shot = os.path.join(h, tab + '.png')
     r = subprocess.run([EXE], env={**env, 'BLOODSH_SETUP_SHOT': shot, 'BLOODSH_SETUP_TAB': tab}, timeout=60).returncode
     if os.environ.get('CI') and r: print('no window here:', r)
     else: check(f'the {tab} tab draws', r == 0 and os.path.getsize(shot) > 5000, r)
+if os.environ.get('SHOTS'):
+    import shutil
+    for tab in ('mcp', 'shell', 'settings'): shutil.copy(os.path.join(h, tab + '.png'), os.environ['SHOTS'])
 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, KEY)
 print('FAILED' if bad else 'setup: all passed')
 sys.exit(bool(bad))

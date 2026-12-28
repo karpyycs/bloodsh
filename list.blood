@@ -153,7 +153,7 @@ pub fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.C
     for n in names {
         if !std.bytes.is_ascii(std.bytes.of_str(n)) { return .None }
         // A pattern that found nothing. Windows has no such names.
-        if holds(n, "*?") && !n.contains("'") { err.push("ls: cannot access '$n': $NO_FILE\n"); continue }
+        if holds(n, "*?") { let name = shown_name(n) catch { _ => "" }; if name != "" { err.push("ls: cannot access $name: $NO_FILE\n"); continue } }
         let why = what_is(ctx, n)?
         if why == NO_FILE { err.push("ls: cannot access '$n': $NO_FILE\n"); continue }
         let dir = why != ""

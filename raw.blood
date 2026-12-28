@@ -84,7 +84,7 @@ priv fn never_reads(list: Vec<Chain>) -> bool {
         let s = p.steps[k]
         // `$(...)` reads it as well.
         for w in s.words { if has_run(w.bits) { return false } }
-        for w in s.sets { if has_run(w.word.bits) { return false } }
+        for x in s.sets { for w in words_in(x) { if has_run(w.bits) { return false } } }
         if k > 0 || s.input.len() > 0 { continue }
         let ok = match s.act {
             .Plain => s.words.len() == 0 || (!s.call && has(["source", ".", "shopt", "alias", "unalias", "unset", "set", "hash", "typeset", "pwd", "true", "false", ":", "echo", "printf", "cd", "[", "test", "exit", "ls", "date", "which", "basename", "dirname", "mkdir", "touch", "sleep"], fixed(s.words[0]) ?? "")),
@@ -121,7 +121,7 @@ pub fn leaves_some(cmd: str) -> bool {
 pub fn may_read(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
     for a in args { if a == "-" || a.contains("stdin") { return true } }
     match args[0] {
-        "echo" | "printf" | "pwd" | "true" | "false" | ":" | "[" | "test" | "cd" | "ls" | "basename" | "dirname" | "date" | "which" | "command" | "whoami" | "uname" | "stat" | "du" | "df" | "realpath" | "readlink" | "find" | "git" | "seq" | "set" | "unset" | "export" => return false,
+        "echo" | "printf" | "pwd" | "true" | "false" | ":" | "[" | "test" | "cd" | "ls" | "basename" | "dirname" | "date" | "which" | "command" | "whoami" | "uname" | "sleep" | "stat" | "du" | "df" | "realpath" | "readlink" | "find" | "git" | "seq" | "set" | "unset" | "export" => return false,
         "grep" => if grep_args(args) is .Some(g) { return !g.recursive && g.files.len() == 0 },
         "tr" | "xargs" | "tee" | "rg" => return true,
         _ => {},

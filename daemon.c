@@ -44,6 +44,10 @@ static Client *first, *last;
 static volatile LONG active, owed; // here at all, and those that still wait for something from us
 static volatile ULONGLONG busy;
 static ULONGLONG idle;
+static int hosted_for_good;           // an MCP server, which has more to do than this
+static volatile ULONGLONG leave;      // when it was told to end
+// How long those that are here have for their answer then.
+#define DRAIN_MS 10000
 
 static void queue(Client *c) {
     AcquireSRWLockExclusive(&lock);
@@ -187,6 +191,22 @@ static void CALLBACK meet(PTP_CALLBACK_INSTANCE i, void *a) {
     Ask *k = &c->ask;
     int ok = c->wrote && hear_all(c, k, sizeof *k) && k->magic == ASK_MAGIC && k->dir < ASK_MOST && k->cmd < ASK_MOST && k->vars < ASK_MOST && k->words < ASK_MOST && k->input < ASK_MOST && !(k->vars & 1);
     size_t all = ok ? (size_t)k->dir + k->cmd + k->vars + k->words + k->input : 0;
+    if (ok && k->how & ASK_STOP) {
+        // Only this user gets as far as here: see `only_me`.
+        uint32_t says = hosted_for_good ? WILL_STAY : WILL_END;
+        uint8_t frame[9] = {SAY_CODE, 4};
+        memcpy(frame + 5, &says, 4);
+        DWORD n;
+        OVERLAPPED at = {.hEvent = c->wrote};
+        ResetEvent(c->wrote);
+        if (WriteFile(c->pipe, frame, 9, NULL, &at) || GetLastError() == ERROR_IO_PENDING) GetOverlappedResult(c->pipe, &at, &n, TRUE), FlushFileBuffers(c->pipe);
+        // No new caller from here on. It ends in `bloodsh_next`, once the others have their answer.
+        if (!leave) leave = GetTickCount64();
+        SetEvent(stop);
+        done_with(c);
+        ReleaseSemaphore(news, 1, NULL);
+        return;
+    }
     ok = ok && all <= ASK_MOST && (c->text = malloc(all + 2)) && hear_all(c, c->text, (DWORD)all);
     if (ok) {
         // As text for Blood. What is no text there has no place in a command either.
@@ -246,7 +266,7 @@ static DWORD WINAPI listen_on(void *a) {
 
 // Opens the pipe and listens. 0 when another bloodsh does already, or it can't be done safely. `ms` is how long
 // `bloodsh_next` waits without a caller before it gives up; 0 is for ever.
-int32_t bloodsh_host(uint64_t ms) {
+int32_t bloodsh_host(uint64_t ms, int32_t is_server) {
     wchar_t sid[200], who[600];
     int high = 0;
     if (!pipe_name(name, 256) || !user_sid(GetCurrentProcess(), sid, 200, &high)) return 0;
@@ -258,6 +278,7 @@ int32_t bloodsh_host(uint64_t ms) {
     stop = CreateEventW(NULL, TRUE, FALSE, NULL);
     news = CreateSemaphoreW(NULL, 0, 0x7FFFFFFF, NULL);
     idle = ms;
+    hosted_for_good = is_server;
     busy = GetTickCount64();
     if (!stop || !news) { CloseHandle(ear); return 0; }
     for (int i = 0; i < EARS; i++) {
@@ -274,10 +295,16 @@ int32_t bloodsh_host(uint64_t ms) {
 uint64_t bloodsh_next(uint64_t *facts, size_t n) {
     for (;;) {
         ULONGLONG t = GetTickCount64(), end = busy + idle;
-        DWORD ms = !idle ? INFINITE : active ? 1000 : end > t ? (DWORD)(end - t < 60000 ? end - t : 60000) : 0;
-        if (WaitForSingleObject(news, ms) == WAIT_OBJECT_0) break;
+        if (leave) {
+            AcquireSRWLockShared(&lock);
+            int more = first != NULL;
+            ReleaseSRWLockShared(&lock);
+            if (!more && (owed <= 0 || t > leave + DRAIN_MS)) { if (active) Sleep(20); return 0; }
+        }
+        DWORD ms = leave ? 10 : !idle ? INFINITE : active ? 1000 : end > t ? (DWORD)(end - t < 60000 ? end - t : 60000) : 0;
+        if (WaitForSingleObject(news, ms) == WAIT_OBJECT_0 && first) break;
         // One that connects right now is told nothing and comes again.
-        if (idle && !active && GetTickCount64() >= busy + idle) { SetEvent(stop); return 0; }
+        if (!leave && idle && !active && GetTickCount64() >= busy + idle) { SetEvent(stop); return 0; }
     }
     AcquireSRWLockExclusive(&lock);
     Client *c = first;

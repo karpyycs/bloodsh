@@ -2,6 +2,7 @@
 // there as `sh\bash.exe` too: not beside bloodsh.exe, whose folder is on PATH, where others would find it. It hands the command to a bloodsh that
 // is running (daemon.c) and passes on what that says. All else, and whatever goes wrong before the command has
 // begun, is real Bash with the same words and the same input and output.
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -246,6 +247,12 @@ static HANDLE file_for(const wchar_t *p, HANDLE own) {
     if (*p == '!') return to_pass(err);
     if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '&') {
+        HANDLE f = CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER none = {0};
+        if (f != INVALID_HANDLE_VALUE) SetFilePointerEx(f, none, NULL, FILE_END);
+        return f;
+    }
     if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '>') return CreateFileW(p + 1, GENERIC_WRITE | FILE_READ_ATTRIBUTES, 0, &yes, OPEN_EXISTING, 0, NULL);
     return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
@@ -253,9 +260,9 @@ static HANDLE file_for(const wchar_t *p, HANDLE own) {
 static void let_go(HANDLE h) { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 
 // One program with these three and no other of our handles.
-static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE pass[3], HANDLE job) {
+static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE pass[3], HANDLE job, HANDLE own) {
     SIZE_T room = 0;
-    HANDLE only[3];
+    HANDLE only[3], jobs[2] = {job, own};
     int n = 0;
     PROCESS_INFORMATION p = {0};
     for (int i = 0; i < 3; i++) {
@@ -269,7 +276,7 @@ static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *
     if (list && cmd && InitializeProcThreadAttributeList(list, 2, 0, &room)) {
         STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}, .lpAttributeList = list};
         if (!((!n || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, n * sizeof *only, NULL, NULL)) &&
-              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL) &&
+              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, (own ? 2 : 1) * sizeof *jobs, NULL, NULL) &&
               CreateProcessW(exe, cmd, NULL, NULL, n > 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), (void *)vars, dir, &x.StartupInfo, &p))) p.hProcess = NULL;
         DeleteProcThreadAttributeList(list);
     }
@@ -281,7 +288,8 @@ static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *
 // Starts the programs of a `SAY_START` in a row, waits for all of them and returns the exit code of the last.
 static DWORD run_row(const wchar_t *t) {
     static HANDLE job;
-    HANDLE proc[8], next = NULL;
+    HANDLE proc[8], next = NULL, own = NULL;
+    DWORD limit = 0;
     const wchar_t *part[3];
     DWORD code = NOT_STARTED;
     int n = 0;
@@ -300,13 +308,16 @@ static DWORD run_row(const wchar_t *t) {
         const wchar_t *exe = t + 2, *line = exe + wcslen(exe) + 1, *dir = line + wcslen(line) + 1, *vars = dir + wcslen(dir) + 1;
         for (t = vars; *t; t += wcslen(t) + 1) {}
         t++;
+        // `|5|C:\\x.exe` may take 5 seconds: a group of its own, so that what it started ends with it.
+        if (*exe == '|') limit = wcstoul(exe + 1, (wchar_t **)&exe, 10), exe++, own = CreateJobObjectW(NULL, NULL);
         HANDLE to = NULL;
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
         next = NULL;
         if (*t) CreatePipe(&next, &to, &yes, 65536);
+        else if (*part[1] == '&' && !wcscmp(part[1], part[2])) DuplicateHandle(GetCurrentProcess(), said, GetCurrentProcess(), &to, 0, TRUE, DUPLICATE_SAME_ACCESS);
         else to = file_for(part[1], out);
         HANDLE says = how & RUN_SILENT ? none : to, pass[3] = {read, says, how & RUN_QUIET ? none : how & RUN_MERGED ? says : said};
-        proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job);
+        proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job, own);
         let_go(to), let_go(read);
         read = next;
         if (!proc[n]) break;
@@ -315,10 +326,12 @@ static DWORD run_row(const wchar_t *t) {
     }
     let_go(read), let_go(said), let_go(none);
     for (int i = 0; i < n; i++) {
-        WaitForSingleObject(proc[i], INFINITE);
-        if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = as_bash(code);
+        int late = WaitForSingleObject(proc[i], own ? limit * 1000 : INFINITE) == WAIT_TIMEOUT;
+        if (late) TerminateJobObject(own, 1), WaitForSingleObject(proc[i], 5000);
+        if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = late ? 124 : as_bash(code);
         CloseHandle(proc[i]);
     }
+    let_go(own);
     return code;
 }
 
@@ -425,10 +438,11 @@ static int is_mine(HANDLE pipe) {
 
 // Starts a daemon that has nothing of ours: not the output, which would never end, nor the folder, which nobody
 // could remove.
+static int to_stay; // `--start`: one that doesn't end when nobody calls
 static HANDLE start_daemon(void) {
     wchar_t dir[600], exe[620], line[640], home[300];
     if (!root_folder(dir, 600) || !GetSystemDirectoryW(home, 300)) return NULL;
-    swprintf(exe, 620, L"%lsbloodsh.exe", dir), swprintf(line, 640, L"\"%ls\" --daemon", exe);
+    swprintf(exe, 620, L"%lsbloodsh.exe", dir), swprintf(line, 640, L"\"%ls\" --daemon%ls", exe, to_stay ? L" --stay" : L"");
     if (!there(exe)) return NULL;
     STARTUPINFOW s = {.cb = sizeof s};
     PROCESS_INFORMATION p;
@@ -496,6 +510,9 @@ static int same_file(HANDLE a, HANDLE b) {
            x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
 }
 
+// Whether a file of this name beside bloodsh.exe turns something on: see `bloodsh-setup.exe`.
+static int has_file(const wchar_t *name) { wchar_t file[620]; return root_folder(file, 600) && there(wcscat(file, name)); }
+
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
 static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *size) {
@@ -514,9 +531,10 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         if (t->fed) a->how |= ASK_FED;
         else if (has_input()) a->how |= ASK_TYPED;
         if (strict) a->how |= ASK_NOBASH;
-        if (quick) a->how |= ASK_QUICK;
         if (same_file(out, err)) a->how |= ASK_MERGED;
         if (login) a->how |= ASK_LOGIN;
+        // BLOODSH_QUICK beats the flag and the file.
+        if (!GetEnvironmentVariableW(L"BLOODSH_QUICK", NULL, 0) && (quick || has_file(L"quick"))) a->how |= ASK_QUICK;
         if (is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true")) a->how |= ASK_QUICK;
         if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
         if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
@@ -699,6 +717,87 @@ int32_t bloodsh_sh(void) {
     int plain = out && err && out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && !is_console(out) && !is_console(err);
     int code = ready && (plain || strict) ? ask(&task, login && cmd, flag, set[2]) : -1;
     return code >= 0 ? code : with_bash(tail);
+}
+
+static void line_of(const char *how, ...) {
+    char t[400];
+    va_list a;
+    va_start(a, how);
+    int n = vsnprintf(t, sizeof t, how, a);
+    va_end(a);
+    if (n > 0) put(GetStdHandle(STD_OUTPUT_HANDLE), t, (DWORD)n);
+}
+
+// One from before `ASK_STOP` answers that with something else. It may be ended if it is only a daemon, no MCP server.
+static int is_plain_daemon(HANDLE p) {
+    typedef LONG(WINAPI * Query)(HANDLE, int, void *, ULONG, ULONG *);
+    Query query = (Query)(void *)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    struct { USHORT len, most; wchar_t *text; wchar_t room[2000]; } line = {0};
+    ULONG n;
+    return query && query(p, 60, &line, sizeof line, &n) >= 0 && line.len < 3900 && wcsstr(line.text, L"bloodsh.exe") && wcsstr(line.text, L" --daemon");
+}
+
+// The pipe if someone listens there, and who that is. 0 if nobody does, -1 if that is another user.
+static int find_daemon(HANDLE *pipe, ULONG *id) {
+    wchar_t name[256];
+    if (!pipe_name(name, 256)) return 0;
+    for (ULONGLONG end = GetTickCount64() + 4000;;) {
+        *pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+        if (*pipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() == ERROR_FILE_NOT_FOUND) return 0;
+        if (GetLastError() != ERROR_PIPE_BUSY || GetTickCount64() > end) return -1;
+        WaitNamedPipeW(name, 200);
+    }
+    if (is_mine(*pipe) && GetNamedPipeServerProcessId(*pipe, id)) return 1;
+    CloseHandle(*pipe);
+    return -1;
+}
+
+// `bloodsh --status` (0), `--start` (1) and `--stop` (2).
+int32_t bloodsh_life(int32_t what) {
+    static const wchar_t *files[] = {L"quick", L"compact", L"nobash"};
+    HANDLE pipe = NULL;
+    ULONG id = 0;
+    int found = find_daemon(&pipe, &id);
+    if (found < 0) { line_of("bloodsh: something else listens there\n"); return 1; }
+    if (what == 0) {
+        if (found) line_of("daemon: running (PID %lu)\n", id), CloseHandle(pipe);
+        else line_of("daemon: stopped\n");
+        line_of("settings:");
+        int n = 0;
+        for (int i = 0; i < 3; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
+        line_of(n ? "\n" : " none\n");
+        return 0;
+    }
+    if (what == 1) {
+        if (found) { line_of("already running (PID %lu)\n", id); CloseHandle(pipe); return 0; }
+        to_stay = 1;
+        pipe = call_daemon();
+        if (!pipe || !GetNamedPipeServerProcessId(pipe, &id)) { line_of("bloodsh: could not start the daemon\n"); return 1; }
+        CloseHandle(pipe);
+        line_of("started (PID %lu)\n", id);
+        // Said as it is: an app can keep all that it starts in a group that ends with it.
+        BOOL held = FALSE;
+        HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+        if (p && IsProcessInJob(p, NULL, &held) && held) line_of("It may end with the program you started it from. Use another terminal, or bloodsh-setup.exe, to avoid that.\n");
+        if (p) CloseHandle(p);
+        return 0;
+    }
+    if (!found) { line_of("already stopped\n"); return 0; }
+    HANDLE p = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+    Ask a = {.magic = ASK_MAGIC, .how = ASK_STOP};
+    uint8_t head[5] = {0};
+    uint32_t says = 0;
+    // One that is ending already just hangs up.
+    int told = put(pipe, &a, sizeof a) && get(pipe, head, 5) && head[0] == SAY_CODE && get(pipe, &says, 4);
+    CloseHandle(pipe);
+    if (told && says == WILL_STAY) { line_of("stopped answering shells. PID %lu is the MCP server of an app and ends with that.\n", id); if (p) CloseHandle(p); return 0; }
+    int ended = !p || (told && says != WILL_END ? 0 : WaitForSingleObject(p, 12000) == WAIT_OBJECT_0);
+    if (!ended && is_plain_daemon(p)) ended = TerminateProcess(p, 0) && WaitForSingleObject(p, 2000) == WAIT_OBJECT_0;
+    if (p) CloseHandle(p);
+    if (!ended) { line_of("bloodsh: PID %lu did not end\n", id); return 1; }
+    line_of("stopped\n");
+    return 0;
 }
 
 #ifdef BLOODSH_SH

@@ -178,6 +178,11 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
     let real = "${ctx.sh.unix}\\grep.exe"
     let .Some(g) = grep_args(args) else { return program(ctx, real, args, input, feed, quiet, tag)? }
     let kind = kind_of(g)
+    if g.recursive && g.files.len() > 0 {
+        let said = ""
+        for f in g.files { if (try { no_read(ctx, f)? } catch { Skip { .. } => "" }) == "No such file or directory" { said.push("grep: $f: No such file or directory\n") } else { said = ""; break } }
+        if said != "" { return Out { data: std.bytes.Bytes.new(), code: 2, err: said.clone(), mix: said } }
+    }
     if g.recursive && !leaves_out(g) {
         if grep_known(ctx, g, kind)? is .Some(o) { return o }
         if grep_small(ctx, g, kind)? is .Some(o) { return o }
@@ -612,11 +617,15 @@ priv fn grep_text(ctx: Ctx, g: Grep, look: Look, input: std.bytes.Bytes) -> Opti
     for f in files {
         let why = no_read(ctx, f)?
         if why != "" {
-            if g.count || g.hush { fail Skip {} }
             err.push("grep: $f: $why\n")
             mix.push_bytes(out.view_of()[done..])
             done = out.len()
             mix.push_str("grep: $f: $why\n")
+            // A folder counts as an empty file.
+            if g.count && !g.list && !g.hush && why == "Is a directory" {
+                if named { out.push_str(f); out.push_byte(':') }
+                out.push_str("0\n")
+            }
             continue
         }
         let data = if f == "-" { input.clone() } else { read(ctx, f)? }
@@ -647,7 +656,7 @@ priv fn grep_text(ctx: Ctx, g: Grep, look: Look, input: std.bytes.Bytes) -> Opti
     }
     if err != "" {
         mix.push_bytes(out.view_of()[done..])
-        return .Some(Out { data: move out, code: 2, err, mix: std.bytes.Bytes.into_str(move mix) catch { _ => fail Skip {} } })
+        return .Some(Out { data: move out, code: if g.hush && hit { 0 } else { 2 }, err, mix: std.bytes.Bytes.into_str(move mix) catch { _ => fail Skip {} } })
     }
     .Some(Out { data: move out, code: if hit { 0 } else { 1 } })
 }

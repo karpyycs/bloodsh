@@ -2,12 +2,13 @@
 // closed, and the program finds out when it next writes, as it does in Bash. Several can stand in a row, each reading
 // what the one before prints. They start here, or in the shell client that asked (daemon.c): then they can have its
 // own input and output.
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "file.h"
 
 #define ROW 8
-typedef struct { int how; wchar_t *exe, *line, *dir, *vars; size_t vars_len; } Member;
+typedef struct { int how; unsigned limit; wchar_t *exe, *line, *dir, *vars; size_t vars_len; } Member;
 typedef struct {
     uint64_t client;
     wchar_t *in, *to, *errs; // see `new_file`
@@ -32,14 +33,27 @@ static DWORD WINAPI feed(void *a) {
     return 0;
 }
 
-// `=path` is a new file, `+path` goes on at the end of one, `<path` is read. Anything else is nowhere.
+// `=path` is a new file, `+path` goes on at the end of one, `<path` is read. Anything else is nowhere. `&path` is `+path`
+// for Git's own programs, which take a file that can only be added to for one they can't write. It has a place of its
+// own, so two that write there have to share one: see `same_file`.
 HANDLE new_file(const wchar_t *p) {
     SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
     DWORD all = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
     if (*p == '=') return CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (*p == '+') return CreateFileW(p + 1, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (*p == '&') {
+        HANDLE f = CreateFileW(p + 1, GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER none = {0};
+        if (f != INVALID_HANDLE_VALUE) SetFilePointerEx(f, none, NULL, FILE_END);
+        return f;
+    }
     if (*p == '<') return CreateFileW(p + 1, GENERIC_READ, all, &yes, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     return CreateFileW(L"NUL", GENERIC_READ | GENERIC_WRITE, all, &yes, OPEN_EXISTING, 0, NULL);
+}
+
+HANDLE same_file(HANDLE h) {
+    HANDLE two = INVALID_HANDLE_VALUE;
+    return DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &two, 0, TRUE, DUPLICATE_SAME_ACCESS) ? two : INVALID_HANDLE_VALUE;
 }
 
 static void drop(Run *r) {
@@ -60,12 +74,13 @@ uint64_t bloodsh_row(uint64_t client, const uint8_t *in, size_t in_len, const ui
     return (uint64_t)(uintptr_t)r;
 }
 
-// One more of them. `how`: 1 is `2>/dev/null`, 2 is `2>&1` and 4 is `>/dev/null`.
+// One more of them. `how`: 1 is `2>/dev/null`, 2 is `2>&1` and 4 is `>/dev/null`; what is
+// above the lowest byte are the seconds it may take, which only a client looks at.
 void bloodsh_add(uint64_t run, const uint8_t *exe, size_t exe_len, const uint8_t *line, size_t line_len, const uint8_t *dir, size_t dir_len, const uint16_t *vars, size_t vars_len, uint64_t how) {
     Run *r = (Run *)(uintptr_t)run;
     if (r->count == ROW) { r->started = -1; return; }
     Member *m = &r->row[r->count++];
-    *m = (Member){(int)how, wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), calloc(vars_len + 2, 2), vars_len};
+    *m = (Member){(int)(how & 255), (unsigned)(how >> 8), wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), calloc(vars_len + 2, 2), vars_len};
     if (!m->exe || !m->line || !m->dir || !m->vars) r->started = -1;
     else memcpy(m->vars, vars, vars_len * 2);
 }
@@ -84,7 +99,10 @@ static uint8_t *as_text(Run *r, const wchar_t *out, size_t *size) {
         for (int i = 0; i < r->count; i++) {
             Member *m = &r->row[i];
             wchar_t how[2] = {(wchar_t)('0' + m->how), 0};
-            n = join(b, n, how, 2), n = join(b, n, m->exe, wcslen(m->exe) + 1), n = join(b, n, m->line, wcslen(m->line) + 1), n = join(b, n, m->dir, wcslen(m->dir) + 1);
+            n = join(b, n, how, 2);
+            wchar_t limit[16];
+            if (m->limit) n = join(b, n, limit, (size_t)_snwprintf(limit, 16, L"|%u|", m->limit));
+            n = join(b, n, m->exe, wcslen(m->exe) + 1), n = join(b, n, m->line, wcslen(m->line) + 1), n = join(b, n, m->dir, wcslen(m->dir) + 1);
             // Two zeros end the variables.
             size_t v = 0;
             while (m->vars[v]) v += wcslen(m->vars + v) + 1;
@@ -129,7 +147,7 @@ int32_t bloodsh_go(uint64_t run, const uint8_t *input, size_t input_len) {
         PROCESS_INFORMATION p = {0};
         out = NULL;
         if (i + 1 < r->count) ok = CreatePipe(&next, &out, NULL, 65536) && SetHandleInformation(out, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-        else ok = ours ? make_pipe(&r->out, &out, 65536) : (out = new_file(r->to)) != INVALID_HANDLE_VALUE;
+        else ok = ours ? make_pipe(&r->out, &out, 65536) : (out = *r->to == '&' && !wcscmp(r->to, r->errs) ? same_file(err) : new_file(r->to)) != INVALID_HANDLE_VALUE;
         HANDLE says = m->how & SILENT ? none : out;
         ok = ok && start_in_job(m->exe, m->line, m->dir, m->vars, in, says, m->how & QUIET ? none : m->how & MERGED ? says : err, &r->job[i], &p);
         if (ok) r->proc[i] = p.hProcess, CloseHandle(p.hThread);

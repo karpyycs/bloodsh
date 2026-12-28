@@ -4,7 +4,7 @@
 namespace bloodsh
 
 pub shareable extern service Door {
-    fn host(ms: u64) -> i32 = "bloodsh_host"
+    fn host(ms: u64, is_server: i32) -> i32 = "bloodsh_host"
     fn next(mut facts: [u64]) -> u64 = "bloodsh_next"
     fn part(client: u64, which: u64, mut out: [u8]) = "bloodsh_part"
     fn say(client: u64, kind: u64, data: [u8]) = "bloodsh_say"
@@ -50,13 +50,13 @@ pub struct Known { text: str, key: str, sh: Shell, id: u64, uses: u64, at: u64 }
 pub struct Shared { known: Vec<Known> = [], made: u64 = 0, notes: Vec<Pending> = [] }
 pub struct Pending { client: u64, note: Note, stats: str }
 
-/// `bloodsh --daemon`
-pub fn run_daemon() -> u8 needs { std.sys.Host, std.sys.FsSys, std.tasks.Tasks, Info, Warm, Door } {
-    let ms = IDLE_MS
+/// `bloodsh --daemon`, and with `--stay` one that doesn't end when nobody calls: `bloodsh --start`.
+pub fn run_daemon(stay: bool) -> u8 needs { std.sys.Host, std.sys.FsSys, std.tasks.Tasks, Info, Warm, Door } {
+    let ms = if stay { 0 } else { IDLE_MS }
     if std.sys.Env.var("BLOODSH_IDLE_MS") is .Some(v) { ms = std.text.parse_u64(v) catch { _ => IDLE_MS } }
     let .Some(sh) = shell_of(own_vars(), false) else { return 1 }
     // Another one is there already.
-    if Door.host(std.num.max(ms, 1)) == 0 { return 0 }
+    if Door.host(if stay { ms } else { std.num.max(ms, 1) }, 0) == 0 { return 0 }
     let queue = std.sync.Channel.unbounded<Call>()
     serve_shells(sh.tmp, queue)
     std.sync.Channel.release(move queue)

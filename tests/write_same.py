@@ -63,6 +63,9 @@ C += ['python say.py 1; exit 3; echo no', 'echo a > n; exit 4', 'python code.py 
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'compound.txt'), encoding='utf-8').read().split('\n%%\n') if not re.search(r'(^|; )env\b|echo \$0', c)]
 # `eval` and `source`. What prints PATH has our own tools in it.
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'inner.txt'), encoding='utf-8').read().split('\n%%\n') if 'PATH' not in c and 'pwd' not in c]
+# What Bash and its tools complain about, and what else runs without Bash. Our own SHELL says something else.
+C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'native.txt'), encoding='utf-8').read().split('\n%%\n') if 'inc.sh' not in c]
+FILES['crlf.py'] = 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n'
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
 bad = []
 os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE])
@@ -83,6 +86,8 @@ def one(x):
         out = m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
         # `curl ... &d`: which of the two speaks first is chance, in Bash as well.
         if c.endswith('a?b=c&d'): out = '\n'.join(sorted(out.replace('\r', '').split('\n')))
+        # When a program notices that `head` has gone is chance too: what it says then goes last. The rest stays in order.
+        if 'loop.py' in c and '|' in c and '2>&1' not in c and 'closed' in out: out = re.sub(r'closed\r?\n?', '', out, count=1).rstrip('\n') + '\nclosed'
         got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
     if got[0] != got[1]: bad.append((c, *got))
     for side in 'pq': shutil.rmtree(os.path.join(top, side, str(i)), onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))

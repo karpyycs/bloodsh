@@ -485,23 +485,33 @@ priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// Only as long as the whole line may take.
-priv fn sleep(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } fails { Skip } {
-    // For a shell what came before it has to show at once, and it ends with its caller.
-    if args.len() != 2 || ctx.sh.raw { fail Skip {} }
-    let parts = args[1].split(".")
-    let .Some(s) = number(if parts[0].len() == 0 { "0" } else { parts[0].clone() }) else { fail Skip {} }
-    let ms = s * 1000
-    if parts.len() > 2 || s > 1_000_000 { fail Skip {} }
-    if parts.len() == 2 {
-        if parts[1].len() == 0 || parts[1].len() > 3 { fail Skip {} }
-        let .Some(f) = number(parts[1]) else { fail Skip {} }
-        ms += match parts[1].len() { 1 => f * 100, 2 => f * 10, _ => f }
+priv fn sleep(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock, Info } fails { Skip } {
+    if args.len() < 2 { fail Skip {} }
+    let ms: u64 = 0
+    for a in args[1..] {
+        let one: u64 = if a.ends_with("m") { 60 } else if a.ends_with("h") { 3_600 } else if a.ends_with("d") { 86_400 } else { 1 }
+        let t = if one > 1 || a.ends_with("s") { a[..a.len() - 1].clone() } else { a.clone() }
+        let parts = t.split(".")
+        if t.len() == 0 || t == "." || parts.len() > 2 || (parts.len() == 2 && parts[1].len() > 3) { fail Skip {} }
+        let .Some(s) = number(if parts[0].len() == 0 { "0" } else { parts[0].clone() }) else { fail Skip {} }
+        if s > 1_000_000 { fail Skip {} }
+        let n = s * 1000
+        if parts.len() == 2 && parts[1].len() > 0 {
+            let .Some(f) = number(parts[1]) else { fail Skip {} }
+            n += match parts[1].len() { 1 => f * 100, 2 => f * 10, _ => f }
+        }
+        ms += n * one
     }
-    let now = std.sys.Clock.now()
-    let left = if ctx.until > now { (ctx.until - now) / 1_000_000 } else { 0 }
-    std.sys.Clock.sleep(std.time.millis(std.num.min(ms, left).to_i64()))
-    if ms > left { fail Skip { late: true } }
-    text_out("")
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= end { return text_out("") }
+        if now >= ctx.until { fail Skip { late: true } }
+        // It ends with who waits for it.
+        if ctx.sh.client != 0 && Info.here(ctx.sh.client) == 0 { fail Skip { lost: true, why: "nobody waits for it" } }
+        let left = (std.num.min(end, ctx.until) - now) / 1_000_000 + 1
+        std.sys.Clock.sleep(std.time.millis(std.num.min(left, if ctx.sh.client != 0 { 20 } else { left }).to_i64()))
+    }
 }
 
 /// The characters of `a-z`, `[:upper:]`, `\n` and the like.
