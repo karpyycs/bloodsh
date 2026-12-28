@@ -66,7 +66,7 @@ static void forget(Client *c) {
     for (wchar_t *p = c->clean, *e; p && *p; p = e) {
         e = p + wcscspn(p, L"|");
         if (*e) *e++ = 0;
-        DeleteFileW(p);
+        if (*p) DeleteFileW(p);
     }
     free(c->clean), free(c->text), free(c->vars), free(c->say), free(c->run), free(c->key), free(c->job), free(c);
 }

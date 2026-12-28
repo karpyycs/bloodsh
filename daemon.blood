@@ -142,6 +142,19 @@ priv fn shell_for(text: str, all: Mutex<Shared>, mut often: bool) -> Option<Shel
     .Some(k.sh)
 }
 
+/// Whether the caller's PWD says the folder in another way than Bash does by itself. Bash keeps that.
+priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs } {
+    for v in vars.split("\0") {
+        if v.len() < 5 || !v.starts_with("PWD=") { continue }
+        let p = v[4..].clone()
+        if std.text.ascii_lower_str(project(p)) != std.text.ascii_lower_str(project(cwd)) { return false }
+        let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
+        let known = where_now(ctx) catch { _ => return true }
+        return p != known
+    }
+    false
+}
+
 priv fn asked(c: Call, bit: u64) -> bool { c.how / bit % 2 == 1 }
 
 priv fn let_bash(c: Call) needs { Door } {
@@ -164,6 +177,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
     let log = "${sh.tmp}\\${sh.pid}-$id"
     let job = Job { cmd, cwd: cwd.clone(), timeout_ms: RAW_MS, keep: false, id }
     let r = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: cwd.clone() }
+    if own_name(sh, text, cwd) { let_bash(c); return }
     if sh.login {
         // Only Bash knows what your profile sets.
         sh.known = "${sh.known} login"
@@ -190,9 +204,10 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             let whole = r.todo is .Whole && !long
             if sh.mode == "only" { Door.answer(c.client, SAY_CODE, 199, none, none, none, [], none, none, none); return }
             let waits = std.bytes.Bytes.new()
-            let clean = ""
+            // What a pipe had so far, for Bash to go on with.
+            let clean = if r.todo is .Rest { "$log-rest.txt" } else { "" }
             if raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
-                clean = "$log.out|$log.err"
+                clean = "$clean|$log.out|$log.err"
                 waits = warm_job(r.cmd, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
             }
             let key = std.bytes.of_str(sh.known)
@@ -201,7 +216,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
                 if long || line.len() > LONG_CMD {
                     let script = "$log.sh"
                     std.sys.write_text(script, r.cmd) catch { _ => {} }
-                    clean = if clean == "" { script.clone() } else { "$clean|$script" }
+                    clean = "$clean|$script"
                     line = unix_args(["-c", "eval \"$$(<'${script.replace("\\", "/")}')\""])
                 }
                 if sh.login { line = "-l $line" }

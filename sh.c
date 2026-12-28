@@ -97,22 +97,30 @@ static int run(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, void
     HANDLE job = CreateJobObjectW(NULL, NULL);
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
     PROCESS_INFORMATION p = {0};
-    STARTUPINFOW s = {.cb = sizeof s, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = to_pass(in), .hStdOutput = to_pass(out), .hStdError = to_pass(err)};
-    if (how & RUN_MERGED) s.hStdError = s.hStdOutput;
+    HANDLE pass[3] = {to_pass(in), to_pass(out), to_pass(err)};
+    STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}};
+    STARTUPINFOW *s = &x.StartupInfo;
+    if (how & RUN_MERGED) s->hStdError = s->hStdOutput;
     if (how & RUN_QUIET) {
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
-        s.hStdError = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
+        s->hStdError = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
     }
+    // It gets these three and no second copy: a program it leaves running would keep that open, and whoever reads
+    // our output would wait for it.
+    for (int i = 0; i < 3; i++) SetHandleInformation(i == 0 ? in : i == 1 ? out : err, HANDLE_FLAG_INHERIT, 0);
     wchar_t *cmd = _wcsdup(line);
-    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    // It is made in the group. Put there only later, it would stay if we were stopped in between.
+    SIZE_T room = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &room);
+    x.lpAttributeList = malloc(room);
+    int ok = cmd && x.lpAttributeList && InitializeProcThreadAttributeList(x.lpAttributeList, 1, 0, &room);
+    if (ok && job) ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) && UpdateProcThreadAttribute(x.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL);
     SetConsoleCtrlHandler(stay, TRUE);
-    int ok = cmd && CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), vars, dir, &s, &p);
-    free(cmd);
+    ok = ok && CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), vars, dir, s, &p);
+    free(cmd), free(x.lpAttributeList);
     if (!ok) return 0;
-    if (job) AssignProcessToJobObject(job, p.hProcess);
-    ResumeThread(p.hThread);
     // Our copies would keep a pipe open that the program itself has closed.
-    HANDLE ours[6] = {in, out, err, s.hStdInput, s.hStdOutput, s.hStdError};
+    HANDLE ours[6] = {in, out, err, pass[0], pass[1], pass[2]};
     for (int i = 0; i < 6; i++) {
         int twice = !ours[i] || ours[i] == INVALID_HANDLE_VALUE;
         for (int k = 0; k < i; k++) if (ours[k] == ours[i]) twice = 1;
@@ -261,7 +269,8 @@ static uint8_t *question(const wchar_t *cmd, int login, DWORD *size) {
     static wchar_t dir[2000];
     DWORD d = GetCurrentDirectoryW(2000, dir);
     wchar_t *vars = GetEnvironmentStringsW();
-    if (!d || d >= 2000 || !vars) return NULL;
+    // A folder on another PC has a name of its own in Bash.
+    if (!d || d >= 2000 || !vars || dir[1] != ':') return NULL;
     size_t v = 0;
     while (vars[v]) v += wcslen(vars + v) + 1;
     size_t room = sizeof(Ask) + 6000 + wcslen(cmd) * 3 + 3 + v * 2;

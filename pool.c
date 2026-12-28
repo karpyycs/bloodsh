@@ -62,24 +62,20 @@ int make_pipe(HANDLE *r, HANDLE *w, DWORD room) {
 int start_in_job(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE in, HANDLE out, HANDLE err, HANDLE *job, PROCESS_INFORMATION *p) {
     SIZE_T room = 0;
     int ok = 0;
-    InitializeProcThreadAttributeList(NULL, 1, 0, &room);
+    InitializeProcThreadAttributeList(NULL, 2, 0, &room);
     LPPROC_THREAD_ATTRIBUTE_LIST list = malloc(room);
     wchar_t *cmd = _wcsdup(line);
     *job = NULL;
-    if (cmd && list && InitializeProcThreadAttributeList(list, 1, 0, &room)) {
+    if (cmd && list && InitializeProcThreadAttributeList(list, 2, 0, &room)) {
         HANDLE pass[3] = {in, out, err};
         STARTUPINFOEXW s = {.StartupInfo = {.cb = sizeof s, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = in, .hStdOutput = out, .hStdError = err}, .lpAttributeList = list};
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
         *job = CreateJobObjectW(NULL, NULL);
         ok = *job && SetInformationJobObject(*job, JobObjectExtendedLimitInformation, &limit, sizeof limit) &&
              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, pass, (out == err ? 2 : 3) * sizeof *pass, NULL, NULL) &&
-             CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, (void *)vars, dir, &s.StartupInfo, p);
-        // In the group before it runs, so that nothing it starts can be outside.
-        if (ok && (!AssignProcessToJobObject(*job, p->hProcess) || ResumeThread(p->hThread) == (DWORD)-1)) {
-            TerminateProcess(p->hProcess, 1);
-            CloseHandle(p->hProcess), CloseHandle(p->hThread);
-            ok = 0;
-        }
+             UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, job, sizeof *job, NULL, NULL) &&
+             CreateProcessW(exe, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, (void *)vars, dir, &s.StartupInfo, p);
+        // It is made in the group. Put there only later, it would stay for ever if we ended in between.
         DeleteProcThreadAttributeList(list);
     }
     if (!ok && *job) CloseHandle(*job), *job = NULL;
