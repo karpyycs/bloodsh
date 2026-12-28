@@ -115,7 +115,7 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 
 - Works without Bash: pipes, loops, functions, `$(...)` with any program in it, arrays like `a=(one two)`, `sleep`, `timeout`, `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
 - Tools that come with Git, like `tar`, `gzip`, `perl`, `diff` and `ssh`, are started directly.
-- Not there: associative arrays, `${a[@]:1}`, `"${cmd[@]}"` as a command, `trap`, `<(...)`, `(( ))`, background jobs, `getopts`, `[[ =~ ]]`, and starting `bash` or `sh`.
+- Not there: associative arrays, `${a[@]:1}`, `trap`, `<(...)`, `(( ))`, background jobs, `getopts`, `[[ =~ ]]`, and starting `bash` or `sh`.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
 - You still need Git for Windows: some of its tools are used directly.
