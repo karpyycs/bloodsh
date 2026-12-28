@@ -174,7 +174,7 @@ pub fn windows_paths(cmd: str) -> str {
     std.bytes.Bytes.into_str(move out) catch { _ => cmd.clone() }
 }
 
-pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let begun = std.sys.Clock.now()
     let job = asked.clone()
     job.cmd = windows_paths(asked.cmd)
@@ -234,7 +234,8 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     let done = Done { text: "", code: 0, ms: 0, timed_out: false }
     let started = std.sys.Clock.now()
     let problem = ""
-    try {
+    let warm: Option<u64> = if own is .None && !job.keep && !long { run_warm(sh, todo.cmd, todo.cwd, log, job.timeout_ms, mut done.timed_out) } else { .None }
+    if warm is .Some(n) { done.code = n } else { try {
         if long { std.sys.write_text(script, todo.cmd)? }
         if job.keep {
             done.code = exit_code(run_kept(c, job.timeout_ms, mut done.running)?)
@@ -252,7 +253,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
                 problem = "bloodsh could not start the command: $path: ${kind.message()}"
             }
         },
-    }
+    } }
     if long { std.sys.Fs.remove(script) catch { _ => {} } }
     if half {
         std.sys.Fs.remove("$log.ahead") catch { _ => {} }
@@ -267,7 +268,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     done.cut = !whole && problem.len() == 0
     done.log = log.clone()
     // A cut output stays on disk for the agent to read; so does one a kept program still writes.
-    if whole && !job.keep { std.sys.Fs.remove(log) catch { _ => {} } }
+    if (whole || problem != "") && !job.keep { std.sys.Fs.remove(log) catch { _ => {} } }
     done
 }
 

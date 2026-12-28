@@ -119,6 +119,11 @@ test "quick mode turns Bash's paths into Windows ones" {
     for a in ["", "/", "/c", "/usr/bin", "x/c/y", "a=b", "--flag=/usr", "--flag=x/c/y", "../c/x", "=/c/x", "s/c/d/", "https://x.y/c/d", "-abc/c/x"] { assert quick_arg(a) == a }
 }
 
+test "what a waiting Bash may run" {
+    for c in ["case x in x) echo ok;; esac", "set -e; echo", "set -euo pipefail\nmake", "./run.sh", "reset -x", "ls .", "echo 1. 2"] { assert same_inside(c) }
+    for c in ["set -x; ls", "set -eux", "set -e -x", "echo; set -ev", "trap 'x' EXIT", ". ./env.sh", "cd a && . env.sh", "source env.sh", "echo $$_", "echo $${BASH_SOURCE[0]}", "set -o xtrace"] { assert !same_inside(c) }
+}
+
 test "new folders go before our tools" {
     assert add_folders("C:\\git;C:\\A\\;C:\\tools", "c:\\a;;C:\\New Dir;C:\\tools\\") == "C:\\git;C:\\A\\;C:\\New Dir;C:\\tools"
 }

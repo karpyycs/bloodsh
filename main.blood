@@ -35,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     }
     if quick_flag && sh.mode == "" { sh.mode = "quick" }
     if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
-    provide { std.tasks.PoolTasks, Info } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
+    provide { std.tasks.PoolTasks, Info, Warm } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
 
@@ -47,7 +47,7 @@ priv struct Request {
 
 /// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
 /// in one agent never blocks another.
-priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let out = Mutex.new("")
     let queue = std.sync.Channel.unbounded<Request>()
     scope {
@@ -63,7 +63,7 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     let _ = Mutex.into_inner(move out)
 }
 
-priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     while (try queue.recv()).ok() is .Some(r) { answer(sh, stats, r.line, r.seq, out) }
 }
 
@@ -98,7 +98,7 @@ priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
 }
 
 /// Handles one message and writes the reply, if it needs one. `out` holds the name of the app.
-priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let begun = std.sys.Clock.now()
     let note = Note {}
     note.client = out.with { mut app => app.clone() }
@@ -119,7 +119,7 @@ priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) need
 }
 
 /// The reply to one JSON-RPC message, or `""` for a notification.
-pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let id = "null"
     try {
         let msg = std.json.Cursor.new(line)
@@ -146,8 +146,9 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
     }
 }
 
-priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { std.json.Bad } {
+priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } fails { std.json.Bad } {
     if with_new_programs(sh) is .Some(more) { return call(more, id, p, seq, mut note)? }
+    keep_warm(sh)
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?
