@@ -405,7 +405,7 @@ pub fn code_for(why: str) -> u64 { if why.starts_with("syntax error") { 2 } else
 /// `why`, or a guess at it from the look of the command.
 pub fn strict_why(cmd: str, why: str) -> str {
     if why != "" { return why.clone() }
-    for k in [("<(", "process substitution <(...)"), (">(", "process substitution >(...)"), ("=(", "bash arrays"), ("[@]", "bash arrays"), ("((", "a (( )) command"), ("<<<", "a <<< here-string in this place"), ("coproc ", "coproc"), ("select ", "select"), ("2>", "a redirect of stderr in this place"), ("<<", "a here-document in this place"), ("[[", "a [[ ]] test of this kind")] { if cmd.contains(k.0) { return k.1.clone() } }
+    for k in [("<(", "process substitution <(...)"), (">(", "process substitution >(...)"), ("=(", "an array in this place"), ("[@]", "an array in this place"), ("((", "a (( )) command"), ("<<<", "a <<< here-string in this place"), ("coproc ", "coproc"), ("select ", "select"), ("2>", "a redirect of stderr in this place"), ("<<", "a here-document in this place"), ("[[", "a [[ ]] test of this kind")] { if cmd.contains(k.0) { return k.1.clone() } }
     let one = cmd.trim().split("\n")[0].clone()
     let short = ""
     for c in one.chars() { if short.len() < 80 { short.push_char(c) } }

@@ -332,3 +332,127 @@ FOO=$(echo a; python count.py) echo $(python say.py b) [[:x:]]; cat runs.txt
 FOO=$(python -c 'print("a")') printf '%s\n' "$(python -c 'print("b")')" [[:x:]] "$(echo c)"
 %%
 x=$(printf ''; python -c 'print(1)'); printf '%s' "$x" | od -c
+%%
+a=(one "two three" four); echo "${a[0]}|${a[1]}|${a[2]}|${a[3]}|$a|${#a[@]}|${#a[*]}|${#a}"
+%%
+a=(one "two three" four); printf '<%s>' "${a[@]}"; echo; printf '<%s>' ${a[@]}; echo; printf '<%s>' "${a[*]}"; echo; printf '<%s>' ${a[*]}
+%%
+a=(); echo "${#a[@]}"; printf '<%s>' "${a[@]}"; echo; for x in "${a[@]}"; do echo no; done; for x in ${a[@]}; do echo no; done; echo "[${a[@]}]" "[$a]"
+%%
+a=(1 2); a+=(3 "4 5"); a[1]=new; a[4]=end; printf '<%s>' "${a[@]}" "${#a[@]}"
+%%
+a=(1 2 3); i=1; echo ${a[i]} ${a[$i]} ${a[i+1]} "${a[$i-1]}"; a[i]=x; echo "${a[@]}"
+%%
+a=(1 2 3); for i in 0 1 2; do echo "$i ${a[$i]}"; done; for x in "${a[@]}"; do echo "$x"; done
+%%
+a=(x y); echo "pre${a[@]}post" "pre${a[*]}post"; printf '<%s>' "pre${a[@]}post" pre${a[@]}post
+%%
+e=(); printf '<%s>' "pre${e[@]}post" "${e[@]}" a; echo; f() { echo $#; }; f "${e[@]}"; f ${e[@]+"${e[@]}"}; e=("" b); f "${e[@]}"; f ${e[@]+"${e[@]}"}
+%%
+f() { local -a a=(1 2); a+=(3); echo "${a[@]}"; }; a=(out); f; echo "${a[@]}"
+%%
+f() { local -a a=(); a+=("$1"); echo "${#a[@]} ${a[0]}"; }; f "x y"; echo "[${a[@]}]"
+%%
+f() { local -a a; a+=("$1"); echo "${#a[@]}"; }; f z
+%%
+f() { local a=(1 2); local b=x; echo "${a[1]} $b"; }; b=(p q); f; echo "${b[@]}"
+%%
+f() { a=(5 6); }; a=(1); f; echo "${a[@]}"; g() { declare -a a=(9); echo "$a"; }; g; echo "$a"
+%%
+declare -a a=(1 "2 3"); echo "${#a[@]}"; typeset -a b=(); echo "${#b[@]}"
+%%
+a=(*.txt); echo "${#a[@]} ${a[@]}"; a=("*.txt"); echo "${a[@]}" ; echo ${a[@]}
+%%
+a=(p{1,2,3} {a..c}); echo "${a[@]}"
+%%
+x="b c"; a=($x "$x" '$x' \$x); printf '<%s>' "${a[@]}"
+%%
+a=(
+  one   # first
+  "two"
+
+  three
+)
+echo "${#a[@]}: ${a[*]}"
+%%
+a=($(cat a.txt)); echo "${#a[@]}"; b=("$(cat a.txt)"); echo "${#b[@]}"
+%%
+a=($(python say.py 1 2>/dev/null)); printf '<%s>' "${a[0]}"; a+=("$(python -c 'print(2)')"); echo "${#a[@]}"
+%%
+a=(1 2); unset a; echo "[${a[@]}] ${#a[@]}"; a=(3); unset -v a; echo "[$a]"
+%%
+a=(1 2 3); a=x; echo "${a[@]}"; a+=y; echo "$a"; s=1; s+=2; echo $s; s+=(3); echo "${s[@]}"
+%%
+s=abc; echo "${s[0]} ${#s[@]} ${s[@]} [${s[1]}]"
+%%
+set -u; a=(); echo "[${a[@]}]" "${#a[@]}"; for x in "${a[@]}"; do echo no; done; echo ok
+%%
+set -u; a=(1); echo "${a[0]}"; echo "${a[3]}"; echo no
+%%
+a=(1 2 3); python say.py "${a[@]}" x 2>/dev/null; echo "${a[@]}" > n.txt; cat n.txt
+%%
+a=(-n foo); grep "${a[@]}" a.txt b.txt; grep ${a[*]} a.txt
+%%
+a=(1 2); trap : EXIT; echo "${a[1]} ${#a[@]}"
+%%
+a=(1 "it's" $'x\ny' ''); python count.py; trap : EXIT; printf '<%s>' "${a[@]}" "${#a[@]}"
+%%
+f() { local -a l=(1 "b c"); python count.py; trap : EXIT; echo "${l[1]} ${#l[@]}"; }; l=(o); f; echo "${l[@]}"
+%%
+a=(1 2 3); echo $(( ${#a[@]} + 1 )); [[ ${a[1]} == 2 ]] && echo yes; [ "${#a[@]}" -eq 3 ] && echo three; case "${a[0]}" in 1) echo one;; esac
+%%
+a=(x y z); i=0; while [ $i -lt ${#a[@]} ]; do echo "${a[$i]}"; i=$((i+1)); done
+%%
+a=(b c a); printf '%s\n' "${a[@]}" | sort; cat <<< "${a[*]}"; cat <<E
+${a[0]} ${a[@]} ${#a[@]}
+E
+%%
+a=(1 2 3 4); echo "${a[@]:1:2}" "${a[-1]}"
+%%
+declare -A m=([a]=1 [b]=2); echo "${m[a]}"
+%%
+a=(1 2); a[5]=x; echo "${#a[@]} ${!a[@]}"
+%%
+a=([2]=x y); echo "${#a[@]}"
+%%
+echo "${BASH_SOURCE[0]}" "${FUNCNAME[0]}" "${PIPESTATUS[0]}"; false | true; echo "${PIPESTATUS[@]}"
+%%
+a=(1 2); a[0]+=5; echo "${a[@]}"; unset 'a[0]'; echo "${#a[@]}"
+%%
+a=(1 2); export a; python -c 'import os; print(os.environ.get("a"))'
+%%
+a=(1 2); (a+=(3); echo "${a[@]}"); echo "${a[@]}"; x=$(a+=(4); echo "${a[@]}"); echo "$x"
+%%
+a=(1 2) b=(3); c=$b d=("${a[@]}" "${b[@]}"); echo "$c ${d[@]}"
+%%
+local_f() { local a; a=(1 2); echo "${#a[@]}"; }; local_f; local_g() { local a; a+=(1); echo "${#a[@]}"; }; local_g
+%%
+a=(false); "${a[@]}"; echo $?; c=(echo hi "a b"); "${c[@]}"
+%%
+a=($(false)); echo $?; a=(1); echo $?; a=(1 $(exit 3) 2); echo "$? ${#a[@]}"
+%%
+a[0]=x; a[1]="y z"; printf '<%s>' "${a[@]}"
+%%
+while read -r l; do a+=("$l"); done < a.txt; printf '<%s>' "${a[@]}"
+%%
+for f in *.txt; do l+=("$f"); done; echo "${#l[@]} ${l[@]}"
+%%
+a=(1 2 3); for i in 0 1; do a[$i]=z; done; echo "${a[@]}"; for x in 7 8; do a=("$x" "${a[@]}"); done; echo "${a[@]}"
+%%
+a=("a  b" "c"); x="${a[@]}"; y=${a[*]}; echo "$x|$y"
+%%
+timeout 5 python -c 'print(1)'; echo $?
+%%
+timeout 1 python -c 'import time; print(1, flush=True); time.sleep(9)'; echo $?
+%%
+timeout 1s sleep 5; echo $?; timeout 1m python code.py 3; echo $?
+%%
+x=$(timeout 1 python -c 'import time; print(2, flush=True); time.sleep(9)'); echo "$x $?"
+%%
+timeout 5 python say.py a 2>/dev/null | cat
+%%
+timeout 2 cat a.txt; timeout 5 nosuch; echo $?
+%%
+a=(1 2 3); echo $(( ${#a[@]} + 1 )) $((a[1]*5)) $((${a[2]} - ${a[0]})); a[${#a[@]}]=z; echo "${a[${#a[@]}-1]}" "${#a[@]}"; i=1; echo $((${i}+1)) "${a[${i}]}"
+%%
+python code.py 3 | cat; echo "$PIPESTATUS"; python code.py 4 | cat; echo "${PIPESTATUS[*]}"

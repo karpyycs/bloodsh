@@ -205,7 +205,7 @@ priv fn holds_one(list: Vec<Chain>, a_loop: bool) -> bool {
 priv fn all_known(list: Vec<Chain>) -> bool {
     for c in list { for p in c.pipes { for s in p.steps {
         for w in s.words { if !known_bits(w.bits) { return false } }
-        for w in s.sets { if !known_bits(w.word.bits) { return false } }
+        for x in s.sets { for w in words_in(x) { if !known_bits(w.bits) { return false } } }
         for w in s.input { if !known_bits(w.bits) { return false } }
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
@@ -250,7 +250,11 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         reads.push("/go")
         for w in s.words { uses_bits(w.bits, mut reads, mut sets) }
         for w in s.input { uses_bits(w.bits, mut reads, mut sets) }
-        for w in s.sets { sets.push(w.name.clone()); uses_bits(w.word.bits, mut reads, mut sets) }
+        for x in s.sets {
+            sets.push(x.name.clone())
+            if x.how != 0u8 { reads.push(x.name.clone()); for n in names_in(x.index) { reads.push(n.clone()) } }
+            for w in words_in(x) { uses_bits(w.bits, mut reads, mut sets) }
+        }
         // `local`: the function has to know what to put back.
         if s.own { sets.push("/at") }
         match s.act {
@@ -288,6 +292,9 @@ priv fn uses_bits(bits: Vec<Bit>, mut reads: Vec<str>, mut sets: Vec<str>) {
             .Cut { name, .. } => reads.push(name.clone()),
             .Run { list, .. } => uses(list, mut reads, mut sets),
             .All { .. } => {},
+            .Item { name, index, .. } => { reads.push(name.clone()); for w in names_in(index) { reads.push(w.clone()) } },
+            .List { name, .. } => reads.push(name.clone()),
+            .Count { name } => reads.push(name.clone()),
             .Sum { expr } => for w in names_in(expr) { reads.push(w.clone()) },
         }
     }
@@ -352,7 +359,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
 
 /// Takes over what a part that ran beside others has set.
 priv fn keep_set(mut st: State, from: State) {
-    for n in from.dirty { if value(from, n) is .Some(v) { set(mut st, n, v) } }
+    for n in from.dirty { if raw_value(from, n) is .Some(v) { set_raw(mut st, n, v) } }
     for n in from.shared { if !has(st.shared, n) { st.shared.push(n.clone()) } }
     st.errs.push(from.errs)
 }
@@ -659,7 +666,7 @@ priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag:
     if st.leave == 4u8 { st.leave = 0u8 }
     for i in 0..st.saved.len() {
         let old = st.saved[st.saved.len() - 1 - i].clone()
-        if old.had is .Some(v) { set(mut st, old.name, v) } else { drop_var(mut st, old.name) }
+        if old.had is .Some(v) { set_raw(mut st, old.name, v) } else { drop_var(mut st, old.name) }
     }
     st.saved = saved_before
     st.args = args_before
@@ -820,7 +827,7 @@ priv fn pattern_of(p: [u8], live: Vec<bool>) -> Vec<Pat> fails { Skip } {
 }
 
 priv fn is_live(b: Bit) -> bool {
-    match b { .Text { live, .. } => live, .Var { live, .. } => live, .Run { live, .. } => live, .Cut { live, .. } => live, _ => false }
+    match b { .Text { live, .. } => live, .Var { live, .. } => live, .Run { live, .. } => live, .Cut { live, .. } => live, .Item { live, .. } => live, .List { live, .. } => live, _ => false }
 }
 
 priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
@@ -884,24 +891,35 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
         let ran = false
         for w in s.sets {
-            for b in w.word.bits { if b is .Run { .. } { ran = true }; if b is .Var { name, .. } { for c in st.codes { if c.0 == name { ran = true } } } }
+            for one in words_in(w) { for b in one.bits { if b is .Run { .. } { ran = true }; if b is .Var { name, .. } { for c in st.codes { if c.0 == name { ran = true } } } } }
             if w.bare && s.shared {
                 // `export x`: it keeps what it has.
                 if value(st, w.name) is .None { let _ = look(ctx, st, w.name)?; if has(st.gone, w.name) { fail Skip { why: "export of what was unset" } } }
+                if raw_value(st, w.name) is .Some(v) { if is_list(v) { fail Skip { why: "an exported array" } } }
                 if !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
                 continue
             }
-            let v = one(ctx, w.word.bits, mut st, tag)?
-            if s.own {
+            let v = new_value(ctx, w, mut st, tag)?
+            if is_list(v) && (has(st.shared, w.name) || from_outside(ctx, w.name)) { fail Skip { why: "an exported array" } }
+            let fresh = false
+            if s.own && !(s.loose && st.deep == 0) {
+                // Whether `local a=("$${a[@]}")` sees the outer one is Bash's to say.
+                if w.how != 0u8 {
+                    let reads: Vec<str> = []
+                    let sets: Vec<str> = []
+                    for x in w.items { uses_bits(x.bits, mut reads, mut sets) }
+                    if has(reads, w.name) { fail Skip { why: "a local array made from one of the same name" } }
+                }
                 if st.deep == 0 || (w.bare && st.sure) || has(st.shared, w.name) || from_outside(ctx, w.name) { fail Skip {} }
                 let twice = false
                 for x in st.saved { if x.name == w.name { twice = true } }
                 if twice && w.bare { continue }
-                if !twice { st.saved.push(Saved { name: w.name.clone(), had: value(st, w.name) }) }
+                fresh = !twice
+                if !twice { st.saved.push(Saved { name: w.name.clone(), had: raw_value(st, w.name) }) }
             }
             if has(st.gone, w.name) && from_outside(ctx, w.name) { fail Skip { why: "${w.name} set again after unset" } }
             if w.name == "PATH" { st.path = new_path(ctx, st, v)? }
-            set(mut st, w.name, v)
+            if fresh { set_raw(mut st, w.name, v) } else { assign(mut st, w.name, v) }
             if s.shared && !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
         }
         if !ran || s.shared || s.own { st.code = 0 }
@@ -1127,7 +1145,67 @@ priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
 
 // Variables and words.
 
+// An array is one value with a zero in front and one behind each item: no other value has any.
+
+pub fn is_list(v: str) -> bool { v.len() > 0 && v.byte(0) == 0u8 }
+priv fn list_of_items(items: Vec<str>) -> str { let s = "\0"; for x in items { s.push(x); s.push("\0") }; s }
+pub fn items_in(v: str) -> Vec<str> { let all = v.split("\0"); all[1..all.len() - 1].to_vec() }
+
+/// The items of an array, or of what is one if asked like that. None if there is no such variable.
+priv fn items_now(ctx: Ctx, st: State, name: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { Skip } {
+    if !may_set(name) { fail Skip { why: "the variable $name" } }
+    if raw_value(st, name) is .Some(v) {
+        if is_list(v) { return .Some(items_in(v)) }
+        // After `local a` there is none, after `a=` there is one.
+        if v == "" { fail Skip { why: "an empty variable as an array" } }
+        return .Some([v])
+    }
+    let had = look(ctx, st, name)?
+    if had is .Some(v) { .Some([v]) } else { .None }
+}
+
+/// What a `name=...` makes of it.
+priv fn new_value(ctx: Ctx, w: Set, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if w.how == 1u8 { return list_of_items(expand_some(ctx, w.items, mut st, tag, true)?) }
+    if w.how == 2u8 {
+        let more = expand_some(ctx, w.items, mut st, tag, true)?
+        let all = items_now(ctx, st, w.name)? ?? []
+        for x in more { all.push(x.clone()) }
+        return list_of_items(all)
+    }
+    let v = one(ctx, w.word.bits, mut st, tag)?
+    if w.how == 4u8 { return "${look(ctx, st, w.name)? ?? ""}$v" }
+    if w.how == 0u8 { return v }
+    let all = items_now(ctx, st, w.name)? ?? []
+    let i = sum(w.index, st)?
+    if i < 0 { fail Skip { why: "array slicing" } }
+    if i.to_u64() > all.len() { fail Skip { why: "an array with gaps" } }
+    if i.to_u64() == all.len() { all.push(v) } else { all[i.to_u64()] = v }
+    list_of_items(all)
+}
+
+/// `a=x` is the first item where `a` is an array.
+priv fn assign(mut st: State, name: str, move v: str) { if is_list(v) { set_raw(mut st, name, v) } else { set(mut st, name, v) } }
+
+priv fn set(mut st: State, name: str, move v: str) {
+    if raw_value(st, name) is .Some(had) { if is_list(had) {
+        let all = items_in(had)
+        if all.len() == 0 { all.push(v) } else { all[0] = v }
+        set_raw(mut st, name, list_of_items(all))
+        return
+    } }
+    set_raw(mut st, name, v)
+}
+
+/// A variable's text: of an array the first item.
 priv fn value(st: State, name: str) -> Option<str> {
+    let v = raw_value(st, name)?
+    if !is_list(v) { return .Some(v) }
+    let all = items_in(v)
+    if all.len() == 0 { .None } else { .Some(all[0].clone()) }
+}
+
+priv fn raw_value(st: State, name: str) -> Option<str> {
     if name == "?" { return .Some("${st.code}") }
     if name == "#" { return .Some("${st.args.len()}") }
     if name == "*" { return .Some(std.text.join(st.args, " ")) }
@@ -1136,7 +1214,7 @@ priv fn value(st: State, name: str) -> Option<str> {
     .None
 }
 
-priv fn set(mut st: State, name: str, move v: str) {
+priv fn set_raw(mut st: State, name: str, move v: str) {
     let known_dirty = false
     for n in st.dirty { if n == name { known_dirty = true } }
     if !known_dirty { st.dirty.push(name.clone()) }
@@ -1148,6 +1226,7 @@ priv fn set(mut st: State, name: str, move v: str) {
 /// A variable, or `None` if Bash would not know it either. One from outside is Bash's to say.
 priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs } fails { Skip } {
     if value(st, name) is .Some(v) { return .Some(v) }
+    if raw_value(st, name) is .Some(_) { return .None }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { return .None }
     if name == "PWD" { let there = ctx.clone(); there.cwd = st.cwd.clone(); there.sh.far = st.far; return .Some(where_now(there)?) }
     if name == "PATH" && ctx.sh.raw { return var_shown(ctx, st, name)? }
@@ -1202,6 +1281,14 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Text { s, .. } => s.clone(),
         .Var { name, .. } => { for c in st.codes { if c.0 == name { st.code = c.1 } }; let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip {} }; v ?? "" },
         .All { .. } => std.text.join(st.args, " "),
+        .Item { name, index, .. } => {
+            let all = items_now(ctx, st, name)? ?? []
+            let i = sum(index, st)?
+            if i < 0 { fail Skip { why: "array slicing" } }
+            if i.to_u64() < all.len() { all[i.to_u64()].clone() } else { if st.sure { fail Skip {} }; "" }
+        },
+        .List { name, .. } => std.text.join(items_now(ctx, st, name)? ?? [], " "),
+        .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${all.len()}" } else { if st.sure { fail Skip {} }; "0" },
         .Cut { name, op, text, to, .. } => {
             let had = look(ctx, st, name)?
             if op == "-" { return if had is .Some(v) { v.clone() } else { text.clone() } }
@@ -1270,7 +1357,10 @@ priv fn one(ctx: Ctx, bits: Vec<Bit>, mut st: State, tag: str) -> str needs { st
 }
 
 /// Words as arguments: variables filled in and split at spaces, `*` and `?` filled in.
-priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } { expand_some(ctx, words, mut st, tag, false)? }
+
+/// The same where `may_none` says that there may be no words in the end.
+priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_none: bool) -> Vec<str> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let out: Vec<str> = []
     let none = words.len() > 0
     for n in 0..words.len() {
@@ -1290,6 +1380,11 @@ priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> 
             }
             continue
         }
+        // `"${a[@]}"` of an empty array is no word at all.
+        let gone = false
+        for x in w.bits { if x is .List { name, star, live } { if (!star && !live) || w.bits.len() == 1 && live { gone = (items_now(ctx, st, name)? ?? []).len() == 0 } } }
+        if gone { for x in w.bits { match x { .List { .. } => {}, .Text { s, .. } => if s.len() > 0 { gone = false }, _ => { gone = false } } } }
+        if gone { continue }
         none = false
         let cur = std.bytes.Bytes.new()
         let begun = false
@@ -1297,9 +1392,21 @@ priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> 
         let star = false
         let dead = false
         for i in 0..w.bits.len() {
-            let s = fill(ctx, w.bits[i], mut st, "$tag-w$n-$i")?
-            let b = std.bytes.of_str(s)
             let live = is_live(w.bits[i])
+            // A word for each item.
+            let pieces: Vec<str> = []
+            let many = false
+            if w.bits[i] is .List { name, star: joined, live: l } { if l || !joined { many = true; pieces = items_now(ctx, st, name)? ?? [] } }
+            if !many { pieces.push(fill(ctx, w.bits[i], mut st, "$tag-w$n-$i")?) }
+            for j in 0..pieces.len() {
+            if j > 0 {
+                if begun { add(ctx, cur.view_of(), star, dead, mut out)? }
+                cur.clear()
+                begun = false
+                star = false
+                dead = false
+            }
+            let b = std.bytes.of_str(pieces[j])
             if w.bits[i] is .Text { .. } || !live {
                 begun = true
                 cur.push_bytes(b)
@@ -1320,11 +1427,12 @@ priv fn expand(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str) -> Vec<str> 
                 cur.push_byte(c)
                 begun = true
             }
+            }
         }
         if begun { add(ctx, cur.view_of(), star, dead, mut out)? }
     }
     // `for x in "$@"` may have none.
-    if out.len() == 0 && words.len() > 0 && !none { fail Skip {} }
+    if out.len() == 0 && words.len() > 0 && !none && !may_none { fail Skip {} }
     out
 }
 

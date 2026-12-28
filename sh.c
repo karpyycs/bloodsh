@@ -260,9 +260,9 @@ static HANDLE file_for(const wchar_t *p, HANDLE own) {
 static void let_go(HANDLE h) { if (h && h != INVALID_HANDLE_VALUE) CloseHandle(h); }
 
 // One program with these three and no other of our handles.
-static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE pass[3], HANDLE job) {
+static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE pass[3], HANDLE job, HANDLE own) {
     SIZE_T room = 0;
-    HANDLE only[3];
+    HANDLE only[3], jobs[2] = {job, own};
     int n = 0;
     PROCESS_INFORMATION p = {0};
     for (int i = 0; i < 3; i++) {
@@ -276,7 +276,7 @@ static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *
     if (list && cmd && InitializeProcThreadAttributeList(list, 2, 0, &room)) {
         STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}, .lpAttributeList = list};
         if (!((!n || UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, only, n * sizeof *only, NULL, NULL)) &&
-              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL) &&
+              UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs, (own ? 2 : 1) * sizeof *jobs, NULL, NULL) &&
               CreateProcessW(exe, cmd, NULL, NULL, n > 0, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), (void *)vars, dir, &x.StartupInfo, &p))) p.hProcess = NULL;
         DeleteProcThreadAttributeList(list);
     }
@@ -288,7 +288,8 @@ static HANDLE start_one(const wchar_t *exe, const wchar_t *line, const wchar_t *
 // Starts the programs of a `SAY_START` in a row, waits for all of them and returns the exit code of the last.
 static DWORD run_row(const wchar_t *t) {
     static HANDLE job;
-    HANDLE proc[8], next = NULL;
+    HANDLE proc[8], next = NULL, own = NULL;
+    DWORD limit = 0;
     const wchar_t *part[3];
     DWORD code = NOT_STARTED;
     int n = 0;
@@ -307,6 +308,8 @@ static DWORD run_row(const wchar_t *t) {
         const wchar_t *exe = t + 2, *line = exe + wcslen(exe) + 1, *dir = line + wcslen(line) + 1, *vars = dir + wcslen(dir) + 1;
         for (t = vars; *t; t += wcslen(t) + 1) {}
         t++;
+        // `|5|C:\\x.exe` may take 5 seconds: a group of its own, so that what it started ends with it.
+        if (*exe == '|') limit = wcstoul(exe + 1, (wchar_t **)&exe, 10), exe++, own = CreateJobObjectW(NULL, NULL);
         HANDLE to = NULL;
         SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
         next = NULL;
@@ -314,7 +317,7 @@ static DWORD run_row(const wchar_t *t) {
         else if (*part[1] == '&' && !wcscmp(part[1], part[2])) DuplicateHandle(GetCurrentProcess(), said, GetCurrentProcess(), &to, 0, TRUE, DUPLICATE_SAME_ACCESS);
         else to = file_for(part[1], out);
         HANDLE says = how & RUN_SILENT ? none : to, pass[3] = {read, says, how & RUN_QUIET ? none : how & RUN_MERGED ? says : said};
-        proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job);
+        proc[n] = to == INVALID_HANDLE_VALUE || read == INVALID_HANDLE_VALUE || said == INVALID_HANDLE_VALUE ? NULL : start_one(exe, line, dir, vars, pass, job, own);
         let_go(to), let_go(read);
         read = next;
         if (!proc[n]) break;
@@ -323,10 +326,12 @@ static DWORD run_row(const wchar_t *t) {
     }
     let_go(read), let_go(said), let_go(none);
     for (int i = 0; i < n; i++) {
-        WaitForSingleObject(proc[i], INFINITE);
-        if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = as_bash(code);
+        int late = WaitForSingleObject(proc[i], own ? limit * 1000 : INFINITE) == WAIT_TIMEOUT;
+        if (late) TerminateJobObject(own, 1), WaitForSingleObject(proc[i], 5000);
+        if (code != NOT_STARTED && i == n - 1) GetExitCodeProcess(proc[i], &code), code = late ? 124 : as_bash(code);
         CloseHandle(proc[i]);
     }
+    let_go(own);
     return code;
 }
 

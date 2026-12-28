@@ -84,7 +84,7 @@ priv fn never_reads(list: Vec<Chain>) -> bool {
         let s = p.steps[k]
         // `$(...)` reads it as well.
         for w in s.words { if has_run(w.bits) { return false } }
-        for w in s.sets { if has_run(w.word.bits) { return false } }
+        for x in s.sets { for w in words_in(x) { if has_run(w.bits) { return false } } }
         if k > 0 || s.input.len() > 0 { continue }
         let ok = match s.act {
             .Plain => s.words.len() == 0 || (!s.call && has(["source", ".", "shopt", "alias", "unalias", "unset", "set", "hash", "typeset", "pwd", "true", "false", ":", "echo", "printf", "cd", "[", "test", "exit", "ls", "date", "which", "basename", "dirname", "mkdir", "touch", "sleep"], fixed(s.words[0]) ?? "")),

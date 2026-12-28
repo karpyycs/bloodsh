@@ -203,7 +203,7 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
                 ok(id, "{\"protocolVersion\":${quote(v)},$info\"$VERSION\"}}")
             },
             "ping" => ok(id, "{}"),
-            "tools/list" => ok(id, "{\"tools\":${if sh.nobash { TOOLS.replace("(Git Bash on Windows)", "(bloodsh's own shell, no real Bash: no arrays, trap or <(...))") } else { TOOLS }}}"),
+            "tools/list" => ok(id, "{\"tools\":${if sh.nobash { TOOLS.replace("(Git Bash on Windows)", "(bloodsh's own shell, no real Bash: no associative arrays, trap or <(...))") } else { TOOLS }}}"),
             "tools/call" => call(sh, id, msg.field("params")?, seq, mut note)?,
             _ => error(id, "-32601", "unknown method: $method"),
         }

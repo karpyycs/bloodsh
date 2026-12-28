@@ -13,12 +13,20 @@ pub enum Bit {
     Sum { expr: str },
     /// `$@`: a word for each. Quoted ones are never split.
     All { live: bool },
+    /// `${a[i]}`, `${a[@]}` or with `star` `${a[*]}`, and `${#a[@]}`
+    Item { name: str, index: str, live: bool },
+    List { name: str, star: bool, live: bool },
+    Count { name: str },
 }
 
 pub struct Word { bits: Vec<Bit> }
 
-/// `name=value`; `bare` is `local name`
-pub struct Set { name: str, word: Word, bare: bool = false }
+/// `name=value`; `bare` is `local name`. `how` is 1 for `a=(...)` and 2 for `a+=(...)`, both with their `items`, 3 for
+/// `a[index]=value` and 4 for `a+=value`.
+pub struct Set { name: str, word: Word, bare: bool = false, how: u8 = 0u8, items: Vec<Word> = [], index: str = "" }
+
+/// Every word in it.
+pub fn words_in(s: Set) -> Vec<Word> { let all = s.items.clone(); all.push(s.word.clone()); all }
 
 pub struct Body { list: Vec<Chain> }
 
@@ -50,6 +58,8 @@ pub struct Step {
     shared: bool = false
     /// `local name=value`
     own: bool = false
+    /// `declare -a`: like `local`, but only in a function.
+    loose: bool = false
     /// It calls a function of this line. `outright` is `command x` and `builtin x`: never a function.
     call: bool = false
     outright: bool = false
@@ -338,6 +348,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         must(b, mut p, "done")?
         s.act = .For { name, words, body }
     } else { plain_step = true }
+    let of_lists = false
     s.end = p.i
     loop {
         blanks(b, mut p)
@@ -357,26 +368,61 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             s.own = true
             blanks(b, mut p)
             if ends_word(b, p.i) { fail Skip { why: "local without a name" } }
+            of_lists = lists_only(b, mut p)?
         }
+        if s.words.len() == 0 && s.sets.len() == 0 && !s.own { for w in ["declare", "typeset"] { if word_here(b, p.i, w) {
+            let was = p.i
+            p.i += w.len()
+            blanks(b, mut p)
+            if lists_only(b, mut p)? { of_lists = true; s.own = true; s.loose = true; break }
+            p.i = was
+        } } }
         if s.own || s.shared {
             let name = name_at(b, p.i)
             if !(may_set(name) || (s.shared && may_share(name))) { fail Skip { why: if name == "" { "${if s.own { "local" } else { "export" }} ${here_is(b, p.i)}" } else { "a change of $name" } } }
-            if ends_word(b, p.i + name.len()) { p.i += name.len(); s.sets.push(Set { name, word: Word { bits: [] }, bare: true }); continue }
-            if byte(b, p.i + name.len()) != '=' { fail Skip { why: "bash arrays" } }
+            if ends_word(b, p.i + name.len()) {
+                p.i += name.len()
+                // `declare -a a` changes nothing when there is one.
+                if of_lists && s.loose { fail Skip { why: "declare -a without a value" } }
+                s.sets.push(if of_lists { Set { name, word: Word { bits: [] }, how: 1u8 } } else { Set { name, word: Word { bits: [] }, bare: true } })
+                continue
+            }
+            if byte(b, p.i + name.len()) != '=' || (of_lists && byte(b, p.i + name.len() + 1) != '(') { fail Skip { why: "this way to declare an array" } }
         }
         if s.words.len() == 0 {
             let name = name_at(b, p.i)
-            if name.len() > 0 && (byte(b, p.i + name.len()) == '[' || (byte(b, p.i + name.len()) == '+' && byte(b, p.i + name.len() + 1) == '=')) { fail Skip { why: if byte(b, p.i + name.len()) == '[' { "bash arrays" } else { "$name+=" } } }
+            if name.len() > 0 && byte(b, p.i + name.len()) == '[' {
+                let from = p.i + name.len() + 1
+                let end = index_end(b, from)
+                let index = index_of(b, from, end)?
+                if byte(b, end + 1) != '=' || byte(b, end + 2) == '(' { fail Skip { why: "`$name[...` in front of a command" } }
+                if !may_set(name) { fail Skip { why: "a change of $name" } }
+                p.i = end + 2
+                let w = Word { bits: [] }
+                if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
+                for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
+                s.sets.push(Set { name, word: w, how: 3u8, index })
+                continue
+            }
+            let more = name.len() > 0 && byte(b, p.i + name.len()) == '+' && byte(b, p.i + name.len() + 1) == '='
+            if more && !may_set(name) { fail Skip { why: "a change of $name" } }
+            if more { p.i += 1 }
             if name.len() > 0 && byte(b, p.i + name.len()) == '=' {
                 p.i += name.len() + 1
-                if byte(b, p.i) == '(' { fail Skip { why: "bash arrays" } }
+                if byte(b, p.i) == '(' {
+                    if !may_set(name) { fail Skip { why: "a change of $name" } }
+                    if s.shared { fail Skip { why: "an exported array" } }
+                    p.i += 1
+                    s.sets.push(Set { name, word: Word { bits: [] }, how: if more { 2u8 } else { 1u8 }, items: items_of_list(b, mut p, depth)? })
+                    continue
+                }
                 let w = Word { bits: [] }
                 p.saw = false
                 if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
                 if p.saw && (s.shared || s.own) { fail Skip {} }
                 if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) { fail Skip { why: "a change of $name" } }
                 for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
-                s.sets.push(Set { name, word: w })
+                s.sets.push(Set { name, word: w, how: if more { 4u8 } else { 0u8 } })
                 continue
             }
         }
@@ -389,6 +435,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             if digits { fail Skip { why: "fd redirect ${here_is(b, from)}${here_is(b, p.i)}" } }
         }
     }
+    if s.words.len() > 0 { for x in s.sets { if x.how != 0u8 { fail Skip { why: "an array in front of a command" } } } }
     if plain_step && s.words.len() == 0 {
         if s.sets.len() == 0 || s.input.len() > 0 || s.quiet || s.silent || s.to_err || s.errs.len() > 0 { fail Skip { why: "a redirect without a command" } }
         for x in s.sets { if x.name == "IFS" { fail Skip {} } }
@@ -401,6 +448,60 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     }
     if s.words.len() > 0 && !s.outright { if fixed(s.words[0]) is .Some(name) { s.call = has(p.fns, name) } }
     s
+}
+
+/// Past the `-a` of `local -a` and `declare -a`: whether there was one.
+priv fn lists_only(b: [u8], mut p: Pos) -> bool fails { Skip } {
+    if byte(b, p.i) != '-' { return false }
+    let i = p.i + 1
+    while !ends_word(b, i) { if b[i] == 'A' { fail Skip { why: "associative arrays" } }; i += 1 }
+    if i != p.i + 2 || b[p.i + 1] != 'a' { return false }
+    p.i = i
+    blanks(b, mut p)
+    if ends_word(b, p.i) || byte(b, p.i) == '-' { fail Skip { why: "this way to declare an array" } }
+    true
+}
+
+/// Where the `[` that ends at `from` closes.
+priv fn index_end(b: [u8], from: u64) -> u64 {
+    let open: u64 = 0
+    let i = from
+    while i < b.len() && b[i] != '\n' {
+        if b[i] == '[' { open += 1 }
+        if b[i] == ']' { if open == 0 { return i }; open -= 1 }
+        i += 1
+    }
+    b.len()
+}
+
+/// What stands between `[` and `]`: a sum, as `sum` reads it.
+priv fn index_of(b: [u8], from: u64, end: u64) -> str fails { Skip } {
+    if end >= b.len() || end == from { fail Skip { why: "an array index of this kind" } }
+    for c in b[from..end] {
+        if c == '"' || c == '\'' { fail Skip { why: "associative arrays" } }
+        if !(letter(c) || (c >= '0' && c <= '9') || has_byte("_ +-*%$${}#@[]", c)) { fail Skip { why: "an array index of this kind" } }
+    }
+    if b[from] == '-' { fail Skip { why: "array slicing" } }
+    std.bytes.to_str(b[from..end]) catch { _ => fail Skip {} }
+}
+
+priv fn has_byte(s: str, c: u8) -> bool { for x in std.bytes.of_str(s) { if x == c { return true } }; false }
+
+/// The words of `a=(...)`, up to its `)`.
+priv fn items_of_list(b: [u8], mut p: Pos, depth: u64) -> Vec<Word> fails { Skip } {
+    let items: Vec<Word> = []
+    loop {
+        blanks(b, mut p)
+        let c = byte(b, p.i)
+        if p.i >= b.len() { fail Skip { why: "syntax error: no closing )" } }
+        if c == '\n' { p.i += 1; continue }
+        if c == ')' { p.i += 1; break }
+        if ends_word(b, p.i) || c == '(' { fail Skip { why: "`${here_is(b, p.i)}` in an array" } }
+        if c == '[' { fail Skip { why: "associative arrays" } }
+        words_of(b, mut p, mut items, depth)?
+    }
+    if !ends_word(b, p.i) { fail Skip { why: "text behind an array" } }
+    items
 }
 
 /// Bash's own that `builtin` may name here.
@@ -642,7 +743,7 @@ pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name =
 /// Names that mean nothing special to Bash or the programs it starts.
 pub fn may_set(name: str) -> bool {
     if name.len() == 0 { return false }
-    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PS4", "PAGER", "EDITOR", "_"] { if name == w { return false } }
+    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "PIPESTATUS", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PS4", "PAGER", "EDITOR", "_"] { if name == w { return false } }
     for w in ["BASH", "LC_", "OPT", "HIST", "COMP", "EPOCH", "GREP", "GIT", "AWK", "RIPGREP", "MSYS2", "BLOODSH", "LS_"] { if name.starts_with(w) { return false } }
     true
 }
@@ -876,6 +977,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
     let c = byte(b, p.i + 1)
     if letter(c) || c == '_' {
         let name = name_at(b, p.i + 1)
+        if name == "PIPESTATUS" { fail Skip { why: "PIPESTATUS" } }
         p.i += 1 + name.len()
         w.bits.push(.Var { name, live })
     } else if c == '?' {
@@ -910,7 +1012,34 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         }
         p.i += name.len() + if size { 3 } else { 2 }
         if name.len() == 0 { fail Skip { why: "$${${here_is(b, at)}" } }
-        if byte(b, p.i) == '[' { fail Skip { why: "bash arrays" } }
+        // What ran before is in it, and that may not have been Bash.
+        if name == "PIPESTATUS" { fail Skip { why: "PIPESTATUS" } }
+        if byte(b, p.i) == '[' {
+            if !may_set(name) { fail Skip { why: "the variable $name" } }
+            let c = byte(b, p.i + 1)
+            if (c == '@' || c == '*') && byte(b, p.i + 2) == ']' {
+                let end = byte(b, p.i + 3)
+                if end == '}' {
+                    p.i += 4
+                    w.bits.push(if size { .Count { name } } else { .List { name, star: c == '*', live } })
+                    return
+                }
+                // `${a[@]+"${a[@]}"}` is `"${a[@]}"` for a Bash that takes an empty one for unset.
+                let same = std.bytes.of_str("+\"$${$name[@]}\"}")
+                if c == '@' && live && !size && p.i + 3 + same.len() <= b.len() && std.bytes.eq(b[p.i + 3..p.i + 3 + same.len()], same) {
+                    p.i += 3 + same.len()
+                    w.bits.push(.List { name, star: false, live: false })
+                    return
+                }
+                fail Skip { why: if end == ':' { "array slicing" } else { "$${$name[@]${here_is(b, p.i + 3)}" } }
+            }
+            let end = index_end(b, p.i + 1)
+            let index = index_of(b, p.i + 1, end)?
+            if size || byte(b, end + 1) != '}' { fail Skip { why: "$${...} with one item of an array" } }
+            p.i = end + 2
+            w.bits.push(.Item { name, index, live })
+            return
+        }
         if byte(b, p.i) != '}' {
             if size { fail Skip {} }
             w.bits.push(cut_of(b, mut p, name, live)?)
@@ -1060,17 +1189,50 @@ priv fn atom(b: [u8], mut p: Pos, st: State) -> i64 fails { Skip } {
     }
     let d = byte(b, p.i + 1)
     let place = c == '$' && ((d >= '0' && d <= '9') || d == '#')
+    if c == '$' && d == '{' {
+        // `${i}`, `${a[i]}` and `${#a[@]}`
+        let size = byte(b, p.i + 2) == '#'
+        p.i += if size { 3 } else { 2 }
+        let name = name_at(b, p.i)
+        if !may_set(name) { fail Skip {} }
+        p.i += name.len()
+        let v: i64 = 0
+        if size {
+            if !((byte(b, p.i + 1) == '@' || byte(b, p.i + 1) == '*') && byte(b, p.i) == '[' && byte(b, p.i + 2) == ']') { fail Skip {} }
+            p.i += 3
+            let had = raw_value(st, name) ?? fail Skip {}
+            if !is_list(had) { fail Skip {} }
+            v = items_in(had).len().to_i64()
+        } else if byte(b, p.i) == '[' { v = item_of(b, mut p, name, st)? } else { v = whole(value(st, name) ?? fail Skip {}) ?? fail Skip {} }
+        if byte(b, p.i) != '}' { fail Skip {} }
+        p.i += 1
+        return v
+    }
     if c == '$' && !letter(d) && !place { fail Skip {} }
     if c == '$' { p.i += 1 }
     let name = if place { std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => fail Skip {} } } else { name_at(b, p.i) }
     if name.len() > 0 {
         p.i += name.len()
+        if c != '$' && byte(b, p.i) == '[' { return item_of(b, mut p, name, st)? }
         let .Some(v) = value(st, name) else { fail Skip {} }
         return whole(v) ?? fail Skip {}
     }
     let from = p.i
     while byte(b, p.i) >= '0' && byte(b, p.i) <= '9' { p.i += 1 }
     whole(std.bytes.to_str(b[from..p.i]) catch { _ => "" }) ?? fail Skip {}
+}
+
+/// `[i]` behind the name of an array, in a sum.
+priv fn item_of(b: [u8], mut p: Pos, name: str, st: State) -> i64 fails { Skip } {
+    p.i += 1
+    let i = level(b, mut p, 0, st)?
+    while byte(b, p.i) == ' ' { p.i += 1 }
+    let had = raw_value(st, name) ?? fail Skip {}
+    if byte(b, p.i) != ']' || !is_list(had) || i < 0 { fail Skip {} }
+    p.i += 1
+    let all = items_in(had)
+    if i.to_u64() >= all.len() { fail Skip {} }
+    whole(all[i.to_u64()]) ?? fail Skip {}
 }
 
 /// A plain decimal number. A leading 0 would mean octal to Bash.

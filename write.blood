@@ -38,11 +38,12 @@ priv fn starts(s: Step) -> bool {
     can_start(name)
 }
 
-/// `timeout 5 node x`: the seconds. Other forms are the real one's.
+/// `timeout 5 node x`, `timeout 2m x`: the seconds. Other forms are the real one's.
 priv fn time_of(s: Step) -> Option<u64> {
-    if s.words.len() < 3 || !can_start(fixed(s.words[2]) ?? "") { return .None }
+    if s.words.len() < 3 || !(can_start(fixed(s.words[2]) ?? "") || (fixed(s.words[2]) ?? "") == "sleep") { return .None }
     let t = fixed(s.words[1])?
-    let n = whole(if t.ends_with("s") { t[..t.len() - 1].clone() } else { t })?
+    let n = whole(if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() })?
+    if t.ends_with("m") && n < 60 { n *= 60 }
     if n > 0 && n < 3_600 { .Some(n.to_u64()) } else { .None }
 }
 
@@ -165,7 +166,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             let inner = nested_in(ctx, s.words)
             if inner == "" { inner = nested_in(ctx, s.input) }
             if inner == "" { inner = nested_in(ctx, s.write) }
-            for w in s.sets { if inner == "" { inner = nested(ctx, w.word.bits) } }
+            for x in s.sets { if inner == "" { inner = nested_in(ctx, words_in(x)) } }
             if inner != "" { return inner }
             if is_deep(ctx, s) && (last || !is_inner(s)) {
                 if s.words.len() > 0 && s.sets.len() > 0 { return "variables in front of ${fixed(s.words[0]) ?? ""}" }
@@ -206,7 +207,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
                 bare.words = []
                 for w in s.words { bare.words.push(blank(w)) }
                 bare.input = []
-                for i in 0..s.sets.len() { bare.sets[i].word = blank(s.sets[i].word) }
+                for i in 0..s.sets.len() { bare.sets[i].word = blank(s.sets[i].word); bare.sets[i].items = []; for w in s.sets[i].items { bare.sets[i].items.push(blank(w)) } }
                 if s.act is .Test { conds } { if conds.len() == 1 {
                     let why = nested_in(ctx, conds[0].words)
                     if why != "" { return why }
@@ -256,12 +257,16 @@ priv fn run_ahead(ctx: Ctx, src: str, mut p: Pipe, mut st: State, mut input: Inp
             why = ahead(ctx, src, s, mut one_word, cur, mut st, mut input, mut g, "$tag-s$k-$i", mut out)?
             if why != "" { return why }
             s.sets[i].word = one_word[0].clone()
+            let items = s.sets[i].items.clone()
+            why = ahead(ctx, src, s, mut items, cur, mut st, mut input, mut g, "$tag-l$k-$i", mut out)?
+            if why != "" { return why }
+            s.sets[i].items = items
             // `a=$$(x) b=$$(y $a)`
             if s.words.len() == 0 && i + 1 < s.sets.len() && !s.sets[i].bare {
-                for n in 0..st.names.len() { set(mut cur, st.names[n], st.values[n].clone()) }
+                for n in 0..st.names.len() { set_raw(mut cur, st.names[n], st.values[n].clone()) }
                 cur.codes = st.codes.clone()
-                let v = one(ctx, one_word[0].bits, mut cur, "$tag-v$i")?
-                set(mut cur, s.sets[i].name, v)
+                let v = new_value(ctx, s.sets[i], mut cur, "$tag-v$i")?
+                assign(mut cur, s.sets[i].name, v)
             }
         }
         for which in 0..2 {
@@ -301,7 +306,7 @@ priv fn run_ahead(ctx: Ctx, src: str, mut p: Pipe, mut st: State, mut input: Inp
 priv fn has_hard(ctx: Ctx, p: Pipe) -> bool {
     for s in p.steps {
         if hard_words(ctx, s.words) || hard_words(ctx, s.write) || (!(s.here && s.body_to > 0) && hard_words(ctx, s.input)) { return true }
-        for w in s.sets { if hard_bits(ctx, w.word.bits) { return true } }
+        for x in s.sets { if hard_words(ctx, words_in(x)) { return true } }
         let more = match s.act { .For { words, .. } => hard_words(ctx, words), .Case { word, .. } => hard_bits(ctx, word.bits), .Test { conds } => conds.len() == 1 && hard_words(ctx, conds[0].words), _ => false }
         if more { return true }
     }
@@ -405,7 +410,7 @@ const NESTED: str = "a program or a write inside $$(...)"
 /// What in a step is not known.
 priv fn unknown_in(s: Step) -> str {
     for w in s.words { if !known_bits(w.bits) { return NESTED } }
-    for w in s.sets { if !known_bits(w.word.bits) { return NESTED } }
+    for x in s.sets { for w in words_in(x) { if !known_bits(w.bits) { return NESTED } } }
     if s.words.len() == 0 { return "this kind of command" }
     let .Some(name) = fixed(s.words[0]) else { return "a command from a variable" }
     if name == "bash" || name == "sh" { return "$name started by the command" }
@@ -480,6 +485,9 @@ pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut input
     "$gap$first$rest"
 }
 
+/// A variable's value as Bash reads it.
+priv fn in_text(v: str) -> str { if !is_list(v) { return in_quotes(v) }; let all: Vec<str> = []; for x in items_in(v) { all.push(in_quotes(x)) }; "(${std.text.join(all, " ")})" }
+
 priv fn in_quotes(s: str) -> str {
     // Git's Bash drops a `\r` from the text of a command.
     if s.contains("\r") { return "$$'${s.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "\\r").replace("\n", "\\n")}'" }
@@ -491,7 +499,7 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     let s = ""
     if from is .Some(d) { if d != st.cwd { s.push("cd ${in_quotes(st.cwd.replace("\\", "/"))}; ") } }
     s.push(st.extra)
-    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}=${in_quotes(st.values[k])}; ") }
+    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}=${in_text(st.values[k])}; ") }
     for n in st.shared { if value(st, n) is .None { s.push("export $n; ") } }
     for n in st.gone { if value(st, n) is .None { s.push("unset $n; ") } }
     for f in st.funcs { s.push("${f.src}; ") }
@@ -927,7 +935,7 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
         g.made += 1
         let name = "__bloodsh_${g.made}"
         let own = ""
-        for v in st.saved { own.push(" ${v.name}"); if value(st, v.name) is .Some(x) { own.push("=${in_quotes(x)}") } }
+        for v in st.saved { own.push(" ${v.name}"); if raw_value(st, v.name) is .Some(x) { own.push("=${in_text(x)}") } }
         let r = "$name() { ${if own != "" { "local$own; " } else { "" }}$rest\n}; ${with_code(st)}$name"
         for a in st.args { r.push(" ${in_quotes(a)}") }
         rest = r
@@ -935,7 +943,7 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
     st.deep = outer.deep
     for i in 0..st.saved.len() {
         let old = st.saved[st.saved.len() - 1 - i].clone()
-        if old.had is .Some(v) { set(mut st, old.name, v) } else { drop_var(mut st, old.name) }
+        if old.had is .Some(v) { set_raw(mut st, old.name, v) } else { drop_var(mut st, old.name) }
     }
     st.saved = outer.saved.clone()
     st.args = outer.args.clone()
@@ -1249,7 +1257,7 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
 }
 
 /// Adds the programs to `run`, or fails before any of them starts.
-priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
+priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64) needs { std.sys.Fs, Info } fails { Skip } {
     let fast = ctx.sh.mode == "quick"
     for r in ran {
         let with = ctx.clone()
@@ -1273,14 +1281,21 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>) needs { std
             for v in vars { if v.starts_with("OLDPWD=") { let was = unix_path(ctx, v[7..].clone(), false) ?? (if v[7..].starts_with("/") { v[7..].clone() } else { fail Skip { why: "an odd folder in OLDPWD" } }); place.push("OLDPWD=$was") } }
             vars = with_vars(vars, place)
         }
-        let how: u64 = (if r.step.quiet { 1 } else if r.step.merge { 2 } else { 0 }) + (if r.step.silent { 4 } else { 0 })
+        let how: u64 = (if r.step.quiet { 1 } else if r.step.merge { 2 } else { 0 }) + (if r.step.silent { 4 } else { 0 }) + limit * 256
         Info.add(run, std.bytes.of_str(exe), std.bytes.of_str(line_for(ctx.sh, r.args[0], exe, given)), std.bytes.of_str(ctx.cwd.replace("/", "\\")), std.sys.win_build_env_block(vars), how)
     }
 }
 
 /// Has the client start programs: with its own input and output where a `-` says so, see `bloodsh_row`.
-priv fn launch_far(ctx: Ctx, ran: Vec<Start>, input: Input, file: str, to: str, errs_to: str, stop: Stop, mut st: State, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    if ran[0].args[0] == "timeout" { fail Skip { why: "timeout" } }
+priv fn launch_far(ctx: Ctx, all: Vec<Start>, input: Input, file: str, to: str, errs_to: str, stop: Stop, mut st: State, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    // `timeout 5 x` stands alone: the client looks at the clock.
+    let ran = all.clone()
+    let limit: u64 = 0
+    if ran[0].args[0] == "timeout" {
+        limit = time_of(ran[0].step) ?? fail Skip { why: "timeout" }
+        if ran.len() > 1 { fail Skip { why: "timeout" } }
+        ran[0].args = ran[0].args[2..].to_vec()
+    }
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
     defer { std.sys.Fs.remove("$log.err") catch { _ => {} }; std.sys.Fs.remove("$log.in") catch { _ => {} } }
     let from = if file != "" { "<${file.replace("/", "\\")}" } else if !(input.feed is .None) { "<$log.in" } else if input.shut { "" } else { "-" }
@@ -1290,7 +1305,7 @@ priv fn launch_far(ctx: Ctx, ran: Vec<Start>, input: Input, file: str, to: str, 
     let run = Info.row(ctx.sh.client, std.bytes.of_str(from), std.bytes.of_str(to.replace("/", "\\")), std.bytes.of_str(says))
     if run == 0 { fail Skip {} }
     let code = std.buf.filled<u64>(1, 1)
-    try { line_up(ctx, run, ran, base)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { late, lost, why } } }
+    try { line_up(ctx, run, ran, base, limit)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { late, lost, why } } }
     if Info.go(run, []) == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { lost: true, why: "nobody waits for it" } }
     g.wrote = true
     if to == "|" { let _ = listen(ctx, run, stop, ctx.until, "$tag-s", mut made) }
@@ -1330,7 +1345,7 @@ priv fn launch_row(ctx: Ctx, ran: Vec<Start>, add: str, input: Input, piped: boo
     let run = Info.row(0, std.bytes.of_str(if input.feed is .None { "" } else { "|" }), std.bytes.of_str(if one_file { "$add$log.err" } else { "|" }), std.bytes.of_str("${if one_file { add } else { "=" }}$log.err"))
     if run == 0 { fail Skip {} }
     let left_code = std.buf.filled<u64>(1, 1)
-    try { line_up(ctx, run, ran, ctx.sh.direct)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { late, lost, why } } }
+    try { line_up(ctx, run, ran, ctx.sh.direct, 0)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { late, lost, why } } }
     let went = Info.go(run, input.data.view_of())
     if went == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { why: "it did not start" } }
     g.wrote = true
