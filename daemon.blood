@@ -1,0 +1,259 @@
+/// The other side of `bloodsh-sh.exe`: one bloodsh per user answers all their shell commands, with the caches
+/// and the waiting Bash that an MCP server has. That is `bloodsh --daemon`, or an MCP server that runs anyway.
+/// `daemon.c` does all the talking and waiting.
+namespace bloodsh
+
+pub shareable extern service Door {
+    fn host(ms: u64) -> i32 = "bloodsh_host"
+    fn next(mut facts: [u64]) -> u64 = "bloodsh_next"
+    fn part(client: u64, which: u64, mut out: [u8]) = "bloodsh_part"
+    fn say(client: u64, kind: u64, data: [u8]) = "bloodsh_say"
+    fn began(client: u64) = "bloodsh_began"
+    fn answer(client: u64, kind: u64, code: u64, exe: [u8], line: [u8], dir: [u8], vars: [u16], key: [u8], job: [u8], clean: [u8]) = "bloodsh_answer"
+    fn free(client: u64) = "bloodsh_free"
+    fn drain() = "bloodsh_drain"
+}
+
+/// As in `wire.h`.
+const ASK_TYPED: u64 = 1
+const ASK_MERGED: u64 = 2
+const ASK_LOGIN: u64 = 4
+const ASK_QUICK: u64 = 8
+const ASK_COMPACT: u64 = 16
+const ASK_NO_STATS: u64 = 32
+const ASK_OFF: u64 = 64
+const ASK_ONLY: u64 = 128
+const SAY_OUT: u64 = 1
+const SAY_ERR: u64 = 2
+const SAY_CODE: u64 = 3
+const SAY_BASH: u64 = 4
+const SAY_RUN: u64 = 5
+
+/// A daemon nobody has called for this long ends.
+const IDLE_MS: u64 = 1_800_000
+/// Sets of variables that are remembered. Apps start all their commands with the same.
+const KNOWN_MOST: u64 = 8
+/// How long what was found in the folders of PATH counts.
+const KNOWN_NS: u64 = 60_000_000_000
+
+/// A request, or one that is over: its facts are in `bloodsh_next`.
+pub struct Call { client: u64, over: bool, how: u64, dir: u64, cmd: u64, vars: u64, code: u64, bytes: u64, ms: u64, seq: u64 }
+
+/// A caller's variables and the Shell for them. `text` is all of them, `key` those that count.
+pub struct Known { text: str, key: str, sh: Shell, id: u64, uses: u64, at: u64 }
+
+/// What the callers share: the variables they had, and by request which project and how it ran.
+pub struct Shared { known: Vec<Known> = [], made: u64 = 0, notes: Vec<Pending> = [] }
+pub struct Pending { client: u64, note: Note, stats: str }
+
+/// `bloodsh --daemon`
+pub fn run_daemon() -> u8 needs { std.sys.Host, std.sys.FsSys, std.tasks.Tasks, Info, Warm, Door } {
+    let ms = IDLE_MS
+    if std.sys.Env.var("BLOODSH_IDLE_MS") is .Some(v) { ms = std.text.parse_u64(v) catch { _ => IDLE_MS } }
+    let .Some(sh) = shell_of(own_vars(), false) else { return 1 }
+    // Another one is there already.
+    if Door.host(std.num.max(ms, 1)) == 0 { return 0 }
+    let queue = std.sync.Channel.unbounded<Call>()
+    serve_shells(sh.tmp, queue)
+    std.sync.Channel.release(move queue)
+    0
+}
+
+/// Answers callers until there are none for a while.
+pub fn serve_shells(tmp: str, queue: std.sync.Channel<Call>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
+    let all = Mutex.new(Shared {})
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..WORKERS { workers.push_linear(fork { work_calls(queue, all) }) }
+        // Someone waits for the first answer already, so this comes later.
+        workers.push_linear(fork { clean(tmp) })
+        hear_calls(queue)
+        // Windows ends the Bash that waits with this process.
+        std.sys.Process.exit(0)
+        queue.close()
+        workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
+    }
+    let _ = Mutex.into_inner(move all)
+}
+
+pub fn work_calls(queue: std.sync.Channel<Call>, all: Mutex<Shared>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
+    while (try queue.recv()).ok() is .Some(c) { if c.over { count_call(c, all) } else { answer_call(c, all) } }
+}
+
+pub fn hear_calls(queue: std.sync.Channel<Call>) needs { Door } {
+    let seq: u64 = 0
+    loop {
+        let f = std.buf.filled<u64>(8, 0)
+        let client = Door.next(mut std.buf.slice_mut<u64>(mut f, 0, 8))
+        if client == 0 { return }
+        seq += 1
+        let _ = queue.send(Call { client, over: f[0] != 0, how: f[1], dir: f[2], cmd: f[3], vars: f[4], code: f[5], bytes: f[6], ms: f[7], seq })
+    }
+}
+
+priv fn part_of(c: Call, which: u64, n: u64) -> std.bytes.Bytes needs { Door } {
+    let buf = std.buf.filled<u8>(n, 0)
+    if n > 0 { Door.part(c.client, which, mut std.buf.slice_mut<u8>(mut buf, 0, n)) }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.buf.slice<u8>(buf, 0, n))
+    b
+}
+
+/// The variables that make a difference: not where the caller is, nor what is meant for bloodsh.
+pub fn vars_that_count(vars: Vec<str>) -> str {
+    let kept: Vec<str> = []
+    for v in vars {
+        let up = std.text.ascii_upper_str(v.split("=")[0].clone())
+        if up == "" || up == "PWD" || up == "OLDPWD" || up == "_" || up == "BLOOD_THREADS" || (up.starts_with("BLOODSH_") && up != "BLOODSH_GIT") { continue }
+        kept.push(v.clone())
+    }
+    kept.sort()
+    let all = ""
+    for v in kept { all.push(v); all.push("\0") }
+    all
+}
+
+/// The Shell for a caller's variables, and whether it is worth to have Bash wait with them.
+priv fn shell_for(text: str, all: Mutex<Shared>, mut often: bool) -> Option<Shell> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let same = all.with { mut s =>
+        let found: Option<Known> = .None
+        for i in 0..s.known.len() { if s.known[i].text == text && now - s.known[i].at < KNOWN_NS { s.known[i].uses += 1; found = .Some(s.known[i].clone()) } }
+        found
+    }
+    if same is .Some(k) { often = k.uses > 1 || k.id == 0; return .Some(k.sh.clone()) }
+    let vars: Vec<str> = []
+    for v in text.split("\0") { if v != "" { vars.push(v.clone()) } }
+    let key = vars_that_count(vars)
+    let .Some(sh) = shell_of(vars, true) else { return .None }
+    let k = all.with { mut s =>
+        let k = Known { text: text.clone(), key: key.clone(), sh: sh.clone(), id: s.made, uses: 1, at: now }
+        let left: Vec<Known> = []
+        for o in s.known { if o.key == key { k.id = o.id; k.uses = o.uses + 1 } else { left.push(o.clone()) } }
+        if k.id == s.made { s.made += 1 }
+        k.sh.known = "$RAW_KEY${k.id}"
+        // The one that came first goes first.
+        if left.len() >= KNOWN_MOST { left = left[1..].to_vec() }
+        left.push(k.clone())
+        s.known = left
+        k
+    }
+    often = k.uses > 1 || k.id == 0
+    .Some(k.sh)
+}
+
+/// Whether the caller's PWD says the folder in another way than Bash does by itself. Bash keeps that.
+priv fn own_name(sh: Shell, vars: str, cwd: str) -> bool needs { std.sys.Fs } {
+    for v in vars.split("\0") {
+        if v.len() < 5 || !v.starts_with("PWD=") { continue }
+        let p = v[4..].clone()
+        if !p.starts_with("/") { return false }
+        if std.text.ascii_lower_str(project(p)) != std.text.ascii_lower_str(project(cwd)) { return false }
+        let ctx = Ctx { sh: sh.clone(), cwd: cwd.clone(), until: 0, id: "" }
+        let known = where_now(ctx) catch { _ => return true }
+        return p != known
+    }
+    false
+}
+
+priv fn asked(c: Call, bit: u64) -> bool { c.how / bit % 2 == 1 }
+
+priv fn let_bash(c: Call) needs { Door } {
+    let none = std.bytes.of_str("")
+    Door.answer(c.client, SAY_BASH, 0, none, none, none, [], none, none, none)
+}
+
+priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
+    let none = std.bytes.of_str("")
+    let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
+    let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
+    let text = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 2, c.vars)))
+    let often = false
+    let .Some(sh) = shell_for(text, all, mut often) else { let_bash(c); return }
+    sh.split = !asked(c, ASK_MERGED)
+    sh.typed = asked(c, ASK_TYPED)
+    sh.login = asked(c, ASK_LOGIN)
+    sh.mode = if asked(c, ASK_OFF) { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_QUICK) { "quick" } else { "" }
+    let id = "s${c.seq}"
+    let log = "${sh.tmp}\\${sh.pid}-$id"
+    let job = Job { cmd, cwd: cwd.clone(), timeout_ms: RAW_MS, keep: false, id }
+    let r = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: cwd.clone() }
+    if own_name(sh, text, cwd) { let_bash(c); return }
+    if sh.login {
+        // Only Bash knows what your profile sets.
+        sh.known = "${sh.known} login"
+    } else {
+        // From here on it may have changed something, and nobody could tell what.
+        if could_change(job.cmd) { Door.began(c.client) }
+        r = run_raw(sh, job)
+    }
+    if asked(c, ASK_COMPACT) && r.todo is .Nothing { if (try r.out.to_str()).ok() is .Some(t) { r.out = std.bytes.Bytes.new(); r.out.push_str(compact(job.cmd, t)) } }
+    let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 } }
+    if !asked(c, ASK_NO_STATS) { let _ = all.with { mut s => s.notes.push(Pending { client: c.client, note, stats: stats_for(text) }) } }
+    if r.out.len() > 0 { Door.say(c.client, SAY_OUT, r.out.view_of()) }
+    if r.err != "" { Door.say(c.client, SAY_ERR, std.bytes.of_str(r.err)) }
+    match r.todo {
+        .Nothing => Door.answer(c.client, SAY_CODE, r.code, none, none, none, [], none, none, none),
+        .Program => {
+            let .Some(d) = r.own else { let_bash(c); return }
+            let vars = std.sys.win_build_env_block(sh.direct)
+            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
+        },
+        .Whole | .Rest => {
+            // Bash cuts what a Windows program gives it for `-c` at 8 KB, and says nothing. It can read more.
+            let long = r.cmd.len() > LONG_CMD
+            let whole = r.todo is .Whole && !long
+            if sh.mode == "only" { Door.answer(c.client, SAY_CODE, 199, none, none, none, [], none, none, none); return }
+            let waits = std.bytes.Bytes.new()
+            // What a pipe had so far, for Bash to go on with.
+            let clean = if r.todo is .Rest { "$log-rest.txt" } else { "" }
+            if raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
+                clean = "$clean|$log.out|$log.err"
+                waits = warm_job(r.cmd, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
+            }
+            let key = std.bytes.of_str(sh.known)
+            if whole { Door.answer(c.client, SAY_BASH, 0, none, none, none, [], key, waits.view_of(), std.bytes.of_str(clean)) } else {
+                let line = unix_args(["-c", r.cmd.clone()])
+                if long || line.len() > LONG_CMD {
+                    let script = "$log.sh"
+                    std.sys.write_text(script, r.cmd) catch { _ => {} }
+                    clean = "$clean|$script"
+                    line = unix_args(["-c", "eval \"$$(<'${script.replace("\\", "/")}')\""])
+                }
+                if sh.login { line = "-l $line" }
+                let vars = std.sys.win_build_env_block(sh.env)
+                Door.answer(c.client, SAY_RUN, 0, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" $line"), std.bytes.of_str(r.cwd.replace("/", "\\")), vars, key, waits.view_of(), std.bytes.of_str(clean))
+            }
+        },
+    }
+    if often { keep_warm(sh) }
+}
+
+/// Where a caller's numbers go. As `stats_path`, with the caller's variables.
+priv fn stats_for(vars: str) -> str needs { std.sys.Process } {
+    let list: Vec<str> = []
+    for v in vars.split("\0") { list.push(v.clone()) }
+    if of_vars(list, "BLOODSH_STATS") is .Some(p) { return if p == "off" { "" } else { p } }
+    "${folder(std.sys.Process.self_path()?)}\\stats.txt" catch { _ => "" }
+}
+
+/// One that is over goes into the stats, whoever ran it.
+priv fn count_call(c: Call, all: Mutex<Shared>) needs { std.sys.Fs, std.sys.Clock, Door } {
+    let mine = all.with { mut s =>
+        let found: Option<Pending> = .None
+        let left: Vec<Pending> = []
+        for p in s.notes { if p.client == c.client { found = .Some(p.clone()) } else { left.push(p.clone()) } }
+        s.notes = left
+        found
+    }
+    if mine is .Some(p) {
+        let n = p.note.clone()
+        n.ms = c.ms
+        n.raw = c.bytes
+        n.sent = c.bytes
+        n.failed = if c.code == 0 { 0 } else { 1 }
+        n.at = (std.sys.Clock.wall().ns / 1_000_000).to_u64()
+        if p.stats != "" { save_note(p.stats, n) }
+    }
+    Door.free(c.client)
+}

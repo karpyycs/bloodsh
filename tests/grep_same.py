@@ -1,11 +1,11 @@
 """Checks that grep inside bloodsh finds what the real grep finds."""
-import os, re, shutil, sys, tempfile
+import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp
+from mcp_client import Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
-d = tempfile.mkdtemp(prefix='bloodsh-grep-')
-out = tempfile.mkdtemp(prefix='bloodsh-grep-')  # outside d, or a search of . would read its own output
+d = temp_dir('bloodsh-grep-')
+out = temp_dir('bloodsh-grep-')  # outside d, or a search of . would read its own output
 def put(p, b):
     p = os.path.join(d, 't', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
 put('a.py', b'import os\nfoo(bar)\nFOO = 1\nfoo.bar\nx = a|b\nTODO: fix\n')
@@ -77,5 +77,4 @@ check(d, cases)
 n = len(cases)
 for b in bad[:40]: print('DIFFERENT', *b, sep='\n    ')
 print(f'{n - len(bad)}/{n} the same, {ran[0]} ran')
-for x in (d, out): shutil.rmtree(x, ignore_errors=True)
 sys.exit(bool(bad) or ran[0] != n)

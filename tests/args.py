@@ -1,9 +1,9 @@
 """Whether a program gets the same words from bloodsh as from Bash. Usage: python tests/args.py [path to bloodsh.exe] [words.json]"""
-import json, os, random, re, shlex, sys, tempfile
-from mcp_client import Mcp, stats_rows
+import json, os, random, re, shlex, sys
+from mcp_client import Mcp, stats_rows, temp_dir
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
-top = tempfile.mkdtemp(prefix='bloodsh-args-')
+top = temp_dir('bloodsh-args-')
 home = os.path.expanduser('~').replace('\\', '/')
 c = '/c' + home[2:] if home[1:2] == ':' else home
 open(os.path.join(top, 'show.py'), 'w').write('import os, sys, ctypes\nk = ctypes.windll.kernel32; k.GetCommandLineW.restype = ctypes.c_wchar_p\nsys.stdout.buffer.write((repr(sys.argv[1:]) + k.GetCommandLineW().split("show.py", 1)[1] + repr(os.environ.get("ZZ"))).encode("utf-8", "replace"))')

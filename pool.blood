@@ -7,14 +7,17 @@ pub shareable extern service Warm {
     fn run(key: [u8], job: [u8], ms: u64, mut code: [u64]) -> i32 = "bloodsh_run_warm"
 }
 
+/// `key` of the Shells for `raw.blood`, which have a few of their own waiting: this and a number.
+pub const RAW_KEY: str = "raw "
+
 /// How many wait. More at once than this start the slow way.
 const READY: u64 = 3
 
-/// What one of them runs. It takes a folder, a file for the output and the command from its input, all
-/// before it touches either. The file may be there from an earlier bloodsh with the same number. A command that Bash can't read as a whole goes back unrun (`S`): `bash -c`
-/// has its own words for that. `R` says that it runs. At the end it leaves the folder, closes the output
+/// What one of them runs. It takes a folder, a file for the output, one for stderr (empty: the same) and the
+/// command from its input, all before it touches either. The file may be there from an earlier bloodsh with the
+/// same number. A command that Bash can't read as a whole goes back unrun (`S`): `bash -c` has its own words for that. `R` says that it runs. At the end it leaves the folder, closes the output
 /// and tells the exit code (`E`) before it closes down, unless something was started in the background.
-const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && IFS= read -r -d '' __bloodsh_l && IFS= read -r -d '' __bloodsh_c || exit; cd -- "$__bloodsh_d" && eval "__bloodsh_f() { :;"$'\n'"$__bloodsh_c"$'\n}' || { echo S >&250; exit; }; exec </dev/null >"$__bloodsh_l" >>"$__bloodsh_l" 2>&1; printf R >&250; unset -f __bloodsh_f; unset __bloodsh_d __bloodsh_l OLDPWD; SECONDS=0; eval "unset __bloodsh_c; $__bloodsh_c"; __bloodsh_c=$?; [[ ${!-} ]] || { exec >/dev/null 2>&1; builtin cd /; builtin printf 'E%s\n' $__bloodsh_c >&250; }; exit $__bloodsh_c"#
+const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && IFS= read -r -d '' __bloodsh_l && IFS= read -r -d '' __bloodsh_e && IFS= read -r -d '' __bloodsh_c || exit; cd -- "$__bloodsh_d" && eval "__bloodsh_f() { :;"$'\n'"$__bloodsh_c"$'\n}' || { echo S >&250; exit; }; exec </dev/null >"$__bloodsh_l" >>"$__bloodsh_l" 2>&1; [[ ! $__bloodsh_e ]] || exec 2>"$__bloodsh_e" 2>>"$__bloodsh_e"; printf R >&250; unset -f __bloodsh_f; unset __bloodsh_d __bloodsh_l __bloodsh_e OLDPWD; SECONDS=0; eval "unset __bloodsh_c; $__bloodsh_c"; __bloodsh_c=$?; [[ ${!-} ]] || { exec >/dev/null 2>&1; builtin cd /; builtin printf 'E%s\n' $__bloodsh_c >&250; }; exit $__bloodsh_c"#
 
 /// Whether Bash runs `cmd` from inside another command as it would by itself. Not when it watches its own
 /// steps, or looks at how it was started.
@@ -51,17 +54,28 @@ pub fn keep_warm(sh: Shell) needs { Warm } {
     // These change how Bash starts, each time anew.
     for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT="] { if std.text.ascii_upper_str(e).starts_with(w) { return } } }
     let vars = std.sys.win_build_env_block(sh.env)
-    let _ = Warm.warm(key, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" ${unix_args(["-c", WAITS])}"), std.bytes.of_str(sh.tmp), vars, READY)
+    let _ = Warm.warm(key, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" ${if sh.login { "-l " } else { "" }}${unix_args(["-c", WAITS])}"), std.bytes.of_str(sh.tmp), vars, READY)
+}
+
+/// Whether one that waits can run `cmd` in `cwd`.
+pub fn may_wait(sh: Shell, cmd: str, cwd: str) -> bool needs { std.sys.Fs } {
+    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || !same_inside(cmd) { return false }
+    let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return false }
+    kind is .Dir
+}
+
+/// What one gets to run: a zero behind each part.
+pub fn warm_job(cmd: str, cwd: str, out: str, err: str) -> std.bytes.Bytes {
+    let job = std.bytes.Bytes.new()
+    for part in [cwd.replace("\\", "/"), out.replace("\\", "/"), err.replace("\\", "/"), cmd.clone()] { job.push_str(part); job.push_byte(0) }
+    job
 }
 
 /// The exit code of `cmd`, its output in `log`; 124 and `late` when it ran out of time. None when it
 /// did not run at all.
 pub fn run_warm(sh: Shell, cmd: str, cwd: str, log: str, ms: u64, mut late: bool) -> Option<u64> needs { Warm, std.sys.Fs } {
-    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || !same_inside(cmd) { return .None }
-    let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return .None }
-    if !(kind is .Dir) { return .None }
-    let job = std.bytes.Bytes.new()
-    for part in [cwd.replace("\\", "/"), log.replace("\\", "/"), cmd.clone()] { job.push_str(part); job.push_byte(0) }
+    if !may_wait(sh, cmd, cwd) { return .None }
+    let job = warm_job(cmd, cwd, log, "")
     let code = std.buf.filled<u64>(1, 0)
     let how = Warm.run(std.bytes.of_str(sh.known), job.view_of(), ms, mut std.buf.slice_mut<u64>(mut code, 0, 1))
     keep_warm(sh)

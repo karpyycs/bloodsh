@@ -1,0 +1,35 @@
+#pragma once
+// What the shell client (sh.c) and the daemon (daemon.c) say to each other over the pipe.
+#include <stdint.h>
+#include <wchar.h>
+#include <windows.h>
+// The client sends an `Ask`, and behind it the folder and the command in UTF-8 and its variables as Windows keeps them.
+#define ASK_MAGIC 0x31485342u
+#define ASK_MOST (8u << 20)
+typedef struct { uint32_t magic, how, dir, cmd, vars; } Ask;
+enum {
+    ASK_TYPED = 1,    // it has input that a command may read
+    ASK_MERGED = 2,   // its stdout and stderr are the same
+    ASK_LOGIN = 4,    // -l
+    ASK_QUICK = 8,    // BLOODSH_QUICK=quick
+    ASK_COMPACT = 16, // BLOODSH_COMPACT=1
+    ASK_NO_STATS = 32,
+    ASK_OFF = 64,     // BLOODSH_QUICK=off and =only, for the tests
+    ASK_ONLY = 128,
+};
+// What comes back: a byte for the kind, four for the size, and that many more.
+enum {
+    SAY_OUT = 1, SAY_ERR = 2,
+    SAY_CODE = 3,  // it is done: four bytes with the exit code
+    SAY_BASH = 4,  // nothing ran: run it with Bash yourself
+    SAY_RUN = 5,   // run this yourself, see `Run`, and send back four bytes with its exit code
+    SAY_BEGAN = 6, // from here on it must not run again
+};
+// Behind it, each with a zero at its end: the program, its command line, the folder; then its variables.
+typedef struct { uint32_t how, exe, line, dir, vars; } Run;
+enum { RUN_QUIET = 1, RUN_MERGED = 2 }; // 2>/dev/null, 2>&1
+
+// The name of the pipe: `BLOODSH_PIPE` (`off` is none), or one for this user. A program that runs as administrator has its own.
+int pipe_name(wchar_t *name, size_t room);
+// The user's id as text, and whether this program runs as administrator.
+int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high);

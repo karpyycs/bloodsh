@@ -1,5 +1,6 @@
 """Installs into a made-up home folder that has every app, and takes it out again."""
-import json, os, re, subprocess, sys, tempfile, tomllib, winreg
+import json, os, re, subprocess, sys, time, tomllib, winreg
+from mcp_client import temp_dir
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh-setup.exe')
 try: import yaml
 except ImportError: yaml = None
@@ -15,7 +16,7 @@ def path(*new):
         try: return winreg.QueryValueEx(k, 'Path')
         except FileNotFoundError: return None
 def home():
-    h = tempfile.mkdtemp(prefix='bloodsh-setup-')
+    h = temp_dir('bloodsh-setup-')
     env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|BLOODSH', k)}
     return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local', 'BLOODSH_SETUP_KEY': KEY}
 def put(p, s):
@@ -89,7 +90,15 @@ check('Antigravity: rule', (get(g + r'\rules\bloodsh.md') or '').startswith('---
 check('opencode: skill', 'name: bloodsh' in (get(at(r'.config\opencode\skills\bloodsh\SKILL.md')) or ''))
 v = subprocess.run([at(r'.bloodsh\bloodsh.exe'), '--version'], capture_output=True, text=True).stdout.split()
 check('the installed program runs', v[:1] == ['bloodsh'], v)
-check('all files', all(os.path.exists(at('.bloodsh\\' + f)) for f in (r'tools\rg.exe', r'tools\awk.exe', 'LICENSE.txt', r'tools\BLOOD-THIRD-PARTY-NOTICES.md')) and not os.path.exists(at(r'.bloodsh\agent')))
+me = f'setup-{os.getpid()}'
+r = subprocess.run([at(r'.bloodsh\bloodsh-sh.exe'), '-c', 'echo ok; echo e >&2; exit 3'], env={**env, 'BLOODSH_PIPE': me, 'BLOODSH_IDLE_MS': '300'}, capture_output=True)
+# Its daemon ends soon, and then the files can be moved.
+end = time.time() + 10
+while me in os.listdir('\\\\.\\pipe\\') and time.time() < end: time.sleep(.05)
+time.sleep(.3)
+check('the installed shell runs', (r.returncode, r.stdout, r.stderr) == (3, b'ok\n', b'e\n'), r)
+check('and is not set as a shell by itself', 'bloodsh-sh' not in ''.join(get(at(x[0])) or '' for x in (*J.values(), *T.values())))
+check('all files', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', r'tools\rg.exe', r'tools\awk.exe', 'LICENSE.txt', r'tools\BLOOD-THIRD-PARTY-NOTICES.md')) and not os.path.exists(at(r'.bloodsh\agent')))
 check('on PATH once', path() == (MINE + ';' + at('.bloodsh'), winreg.REG_EXPAND_SZ), path())
 # An update while the old one runs.
 p = subprocess.Popen([at(r'.bloodsh\bloodsh.exe')], stdin=subprocess.PIPE, stdout=subprocess.PIPE)

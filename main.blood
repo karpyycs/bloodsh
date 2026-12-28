@@ -14,6 +14,10 @@ const TOOLS: str = """
 [{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
+pub shareable extern service Client {
+    fn run() -> i32 = "bloodsh_sh"
+}
+
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     let quick_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
@@ -22,6 +26,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
             return 0
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+        // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
+        if a == "-c" || a == "-lc" || a == "-cl" || a == "-l" { provide { Client } { return Client.run().to_u8() } }
+        if a == "--daemon" { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_daemon() } }
         if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
         tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\nbloodsh --quick skips extra Bash compatibility checks for speed.\n")
@@ -35,7 +42,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     }
     if quick_flag && sh.mode == "" { sh.mode = "quick" }
     if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
-    provide { std.tasks.PoolTasks, Info, Warm } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
+    provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
 
@@ -47,19 +54,30 @@ priv struct Request {
 
 /// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
 /// in one agent never blocks another.
-priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
+priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
     let out = Mutex.new("")
     let queue = std.sync.Channel.unbounded<Request>()
+    // For `bloodsh-sh.exe`, if no other bloodsh does that already.
+    let calls = std.sync.Channel.unbounded<Call>()
+    let shared = Mutex.new(Shared {})
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { work(sh, stats, queue, out) }) }
+        if Door.host(0) != 0 {
+            workers.push_linear(fork { hear_calls(calls) })
+            for _ in 0..WORKERS { workers.push_linear(fork { work_calls(calls, shared) }) }
+        }
         read_requests(queue)
+        // Shells that still wait for an answer get it.
+        Door.drain()
         // The client is gone: end now. Windows ends every running command with this process.
         std.sys.Process.exit(0)
         queue.close()
         workers.drain_with { move t => std.tasks.Task.join_ok(move t) }
     }
     std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move calls)
+    let _ = Mutex.into_inner(move shared)
     let _ = Mutex.into_inner(move out)
 }
 

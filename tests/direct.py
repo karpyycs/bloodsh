@@ -1,11 +1,11 @@
 """Programs started without Bash must get the same words, folder and settings, and answer the same."""
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, stats_rows
+from mcp_client import Mcp, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
-d = tempfile.mkdtemp(prefix='bloodsh-direct-')
+d = temp_dir('bloodsh-direct-')
 def put(p, s):
     os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True); open(os.path.join(d, p), 'w', encoding='utf-8', newline='\n').write(s)
 put('say.py', 'import sys, os\nprint(ascii(sys.argv), os.getcwd())\nprint("err", file=sys.stderr, flush=True)\n')

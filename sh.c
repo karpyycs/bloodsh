@@ -1,0 +1,386 @@
+// `bloodsh-sh.exe -c "command"`, for apps that let you choose their shell. It hands the command to a bloodsh that
+// is running (daemon.c) and passes on what that says. All else, and whatever goes wrong before the command has
+// begun, is real Bash with the same words and the same input and output.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "wire.h"
+
+static HANDLE in, out, err;
+// The daemon counts what ran, also when that was Bash in here.
+static HANDLE tell;
+
+static int put(HANDLE h, const void *b, DWORD n) {
+    DWORD did;
+    for (const char *p = b; n; p += did, n -= did) if (!WriteFile(h, p, n, &did, NULL) || !did) return 0;
+    return 1;
+}
+static int get(HANDLE h, void *b, DWORD n) {
+    DWORD did;
+    for (char *p = b; n; p += did, n -= did) if (!ReadFile(h, p, n, &did, NULL) || !did) return 0;
+    return 1;
+}
+
+static int blank(wchar_t c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+static const wchar_t *skip(const wchar_t *p) { while (blank(*p)) p++; return p; }
+
+// What follows the program's own name.
+static const wchar_t *tail_of(const wchar_t *p) {
+    int in_quotes = 0;
+    for (; *p && (in_quotes || !blank(*p)); p++) if (*p == '"') in_quotes = !in_quotes;
+    return skip(p);
+}
+
+// The command, if this is `-c command` and nothing more, read as Git's Bash reads it: inside "..." a backslash
+// counts before another one and before a quote. NULL when it is anything else, or may mean something else there.
+static wchar_t *command_of(const wchar_t *p, int *login) {
+    int c = 0;
+    *login = 0;
+    while (*p == '-') {
+        size_t n = wcscspn(p, L" \t\r\n");
+        if (n == 2 && p[1] == 'l') *login = 1;
+        else if (n == 2 && p[1] == 'c') c = 1;
+        else if (n == 3 && ((p[1] == 'l' && p[2] == 'c') || (p[1] == 'c' && p[2] == 'l'))) c = *login = 1;
+        else return NULL;
+        p = skip(p + n);
+        if (c) break;
+    }
+    if (!c || !*p) return NULL;
+    wchar_t *cmd = malloc((wcslen(p) + 1) * sizeof *cmd), *to = cmd;
+    if (!cmd) return NULL;
+    if (*p == '"') {
+        for (p++; *p && (*p != '"' || p[1] == '"'); p++) {
+            if ((*p == '\\' && (p[1] == '"' || p[1] == '\\')) || *p == '"') p++;
+            *to++ = *p;
+        }
+        if (*p != '"') to = cmd;
+        else p++;
+    } else for (; *p && !blank(*p); p++) {
+        if (wcschr(L"\"'\\?*[](){}~@", *p)) { to = cmd; break; }
+        *to++ = *p;
+    }
+    *to = 0;
+    if (to == cmd || *cmd == '@' || *skip(p) || (*p && !blank(*p))) { free(cmd); return NULL; }
+    // Half of a character can't be sent as text.
+    for (const wchar_t *q = cmd; *q; q++) {
+        if (*q >= 0xD800 && *q < 0xDC00 && q[1] >= 0xDC00 && q[1] < 0xE000) q++;
+        else if (*q >= 0xD800 && *q < 0xE000) { free(cmd); return NULL; }
+    }
+    return cmd;
+}
+
+static int there(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
+
+static int find_bash(wchar_t *path, size_t room) {
+    static const wchar_t *vars[] = {L"BLOODSH_GIT", L"ProgramFiles", L"ProgramW6432", L"LOCALAPPDATA"}, *more[] = {L"", L"\\Git", L"\\Git", L"\\Programs\\Git"};
+    wchar_t dir[600];
+    for (int i = 0; i < 4; i++) {
+        DWORD n = GetEnvironmentVariableW(vars[i], dir, 600);
+        if (!n || n >= 600) continue;
+        for (int k = 0; k < 2; k++) if (swprintf(path, room, L"%ls%ls%ls", dir, more[i], k ? L"\\usr\\bin\\bash.exe" : L"\\bin\\bash.exe") > 0 && there(path)) return 1;
+    }
+    return 0;
+}
+
+// Ctrl+C is for the program: it ends, and then so do we.
+static BOOL WINAPI stay(DWORD what) { return what == CTRL_C_EVENT || what == CTRL_BREAK_EVENT; }
+
+static HANDLE to_pass(HANDLE h) {
+    HANDLE c = NULL;
+    if (!h || h == INVALID_HANDLE_VALUE) return h;
+    return DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &c, 0, TRUE, DUPLICATE_SAME_ACCESS) ? c : h;
+}
+
+// Runs a program in our place. If we are stopped, so is all that it started; when it ends by itself, what it
+// left running stays, as it does without us. Returns 0 if it could not start.
+static int run(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, void *vars, uint32_t how, DWORD *code) {
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limit = {.BasicLimitInformation = {.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE}};
+    PROCESS_INFORMATION p = {0};
+    HANDLE pass[3] = {to_pass(in), to_pass(out), NULL};
+    if (how & RUN_QUIET) {
+        SECURITY_ATTRIBUTES yes = {sizeof yes, NULL, TRUE};
+        pass[2] = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &yes, OPEN_EXISTING, 0, NULL);
+    } else if (how & RUN_MERGED) {
+        pass[2] = pass[1];
+    } else {
+        pass[2] = to_pass(err);
+    }
+    STARTUPINFOEXW x = {.StartupInfo = {.cb = sizeof x, .dwFlags = STARTF_USESTDHANDLES, .hStdInput = pass[0], .hStdOutput = pass[1], .hStdError = pass[2]}};
+    // It gets these three and no second copy: a program it leaves running would keep that open, and whoever reads
+    // our output would wait for it.
+    for (int i = 0; i < 3; i++) SetHandleInformation(i == 0 ? in : i == 1 ? out : err, HANDLE_FLAG_INHERIT, 0);
+    wchar_t *cmd = _wcsdup(line);
+    // It is made in the group. Put there only later, it would stay if we were stopped in between.
+    SIZE_T room = 0;
+    InitializeProcThreadAttributeList(NULL, 1, 0, &room);
+    x.lpAttributeList = malloc(room);
+    int list_ok = cmd && x.lpAttributeList && InitializeProcThreadAttributeList(x.lpAttributeList, 1, 0, &room);
+    int ok = list_ok;
+    if (ok && job) ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit) && UpdateProcThreadAttribute(x.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, &job, sizeof job, NULL, NULL);
+    SetConsoleCtrlHandler(stay, TRUE);
+    ok = ok && CreateProcessW(exe, cmd, NULL, NULL, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (GetConsoleCP() ? 0 : CREATE_NO_WINDOW), vars, dir, &x.StartupInfo, &p);
+    if (list_ok) DeleteProcThreadAttributeList(x.lpAttributeList);
+    free(cmd), free(x.lpAttributeList);
+    if (!ok) return 0;
+    // Our copies would keep a pipe open that the program itself has closed.
+    HANDLE ours[6] = {in, out, err, pass[0], pass[1], pass[2]};
+    for (int i = 0; i < 6; i++) {
+        int twice = !ours[i] || ours[i] == INVALID_HANDLE_VALUE;
+        for (int k = 0; k < i; k++) if (ours[k] == ours[i]) twice = 1;
+        if (!twice) CloseHandle(ours[i]);
+    }
+    WaitForSingleObject(p.hProcess, INFINITE);
+    GetExitCodeProcess(p.hProcess, code);
+    limit.BasicLimitInformation.LimitFlags = 0;
+    if (job) SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limit, sizeof limit);
+    return 1;
+}
+
+// Our folder with a `\` at its end.
+static int our_folder(wchar_t *dir, DWORD room) {
+    DWORD n = GetModuleFileNameW(NULL, dir, room);
+    if (!n || n >= room) return 0;
+    while (n && dir[n - 1] != '\\') n--;
+    dir[n] = 0;
+    return n > 0;
+}
+
+// `$SHELL` in a script means Bash. And our `rg` is there as it is for the commands that bloodsh runs.
+static void set_vars(void) {
+    static wchar_t v[32767], dir[600];
+    DWORD n = GetEnvironmentVariableW(L"SHELL", v, 32767);
+    if (n && n < 32767) {
+        _wcslwr(v);
+        const wchar_t *b = v;
+        for (const wchar_t *p = v; *p; p++) if (*p == '/' || *p == '\\') b = p + 1;
+        if (!wcscmp(b, L"bloodsh-sh.exe") || !wcscmp(b, L"bloodsh-sh") || !wcscmp(b, L"bloodsh.exe") || !wcscmp(b, L"bloodsh")) SetEnvironmentVariableW(L"SHELL", L"/usr/bin/bash");
+    }
+    n = GetEnvironmentVariableW(L"PATH", v, 32767);
+    if (n && our_folder(dir, 580) && n + wcslen(dir) + 8 < 32767) {
+        wcscat(v, L";"), wcscat(v, dir), wcscat(v, L"tools");
+        SetEnvironmentVariableW(L"PATH", v);
+    }
+}
+
+static int with_bash(const wchar_t *tail) {
+    static wchar_t path[1300];
+    DWORD code = 127;
+    if (!find_bash(path, 1300)) {
+        fputs("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.\n", stderr);
+        return 127;
+    }
+    wchar_t *line = malloc((wcslen(path) + wcslen(tail) + 4) * sizeof *line);
+    if (!line) return 127;
+    wcscpy(line, L"\""), wcscat(line, path), wcscat(line, L"\" "), wcscat(line, tail);
+    set_vars();
+    if (!run(path, line, NULL, NULL, 0, &code)) { fputs("bloodsh: could not start Git Bash.\n", stderr); return 126; }
+    if (tell) put(tell, &code, 4);
+    return (int)code;
+}
+
+// Whoever answers has to be this user: another could have made a pipe of that name first.
+static int is_mine(HANDLE pipe) {
+    wchar_t mine[200], theirs[200];
+    int a = 0, b = 0, ok = 0;
+    ULONG id;
+    HANDLE p = GetNamedPipeServerProcessId(pipe, &id) ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id) : NULL;
+    if (p) ok = user_sid(p, theirs, 200, &b) && user_sid(GetCurrentProcess(), mine, 200, &a) && !wcscmp(mine, theirs) && a == b, CloseHandle(p);
+    return ok;
+}
+
+// Starts a daemon that has nothing of ours: not the output, which would never end, nor the folder, which nobody
+// could remove.
+static HANDLE start_daemon(void) {
+    wchar_t dir[600], exe[620], line[640], home[300];
+    if (!our_folder(dir, 600) || !GetSystemDirectoryW(home, 300)) return NULL;
+    swprintf(exe, 620, L"%lsbloodsh.exe", dir), swprintf(line, 640, L"\"%ls\" --daemon", exe);
+    if (!there(exe)) return NULL;
+    STARTUPINFOW s = {.cb = sizeof s};
+    PROCESS_INFORMATION p;
+    SetEnvironmentVariableW(L"BLOOD_THREADS", L"16");
+    // Without a window, and with one to give to what it starts. It outlives the caller's group if that lets it.
+    for (DWORD away = CREATE_BREAKAWAY_FROM_JOB;; away = 0) {
+        if (CreateProcessW(exe, line, NULL, NULL, FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | away, NULL, home, &s, &p)) { CloseHandle(p.hThread); return p.hProcess; }
+        if (!away) return NULL;
+    }
+}
+
+static HANDLE call_daemon(void) {
+    wchar_t name[256], one[300], threads[20];
+    HANDLE turn = NULL, started = NULL, pipe;
+    int mine = 0, tried = 0;
+    if (!pipe_name(name, 256)) return NULL;
+    DWORD had = GetEnvironmentVariableW(L"BLOOD_THREADS", threads, 20);
+    ULONGLONG end = GetTickCount64() + 4000, gone = 0;
+    for (;;) {
+        pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        DWORD why = GetLastError();
+        ULONGLONG t = GetTickCount64();
+        if (t >= end || (why != ERROR_PIPE_BUSY && why != ERROR_FILE_NOT_FOUND)) break;
+        if (why == ERROR_PIPE_BUSY) { WaitNamedPipeW(name, 200); continue; }
+        // One of those that call now starts it, the others wait for that.
+        if (!turn && swprintf(one, 300, L"Local\\start-%ls", name + 9) > 0) turn = CreateMutexW(NULL, FALSE, one);
+        if (!mine && turn) { DWORD w = WaitForSingleObject(turn, 0); mine = w == WAIT_OBJECT_0 || w == WAIT_ABANDONED; if (mine) continue; }
+        if (mine && !tried) { tried = 1, started = start_daemon(); if (!started) break; }
+        // It ended without a pipe, so it can't be had.
+        if (started && !gone && WaitForSingleObject(started, 0) == WAIT_OBJECT_0) gone = t + 100;
+        if (gone && t >= gone) break;
+        Sleep(3);
+    }
+    if (tried) SetEnvironmentVariableW(L"BLOOD_THREADS", had && had < 20 ? threads : NULL);
+    if (started) CloseHandle(started);
+    if (mine) ReleaseMutex(turn);
+    if (turn) CloseHandle(turn);
+    if (pipe != INVALID_HANDLE_VALUE && !is_mine(pipe)) CloseHandle(pipe), pipe = INVALID_HANDLE_VALUE;
+    return pipe == INVALID_HANDLE_VALUE ? NULL : pipe;
+}
+
+static int is_console(HANDLE h) { DWORD m; return GetFileType(h) == FILE_TYPE_CHAR && GetConsoleMode(h, &m); }
+
+// Whether there is something to read, or may come.
+static int has_input(void) {
+    if (!in || in == INVALID_HANDLE_VALUE) return 0;
+    LARGE_INTEGER size, at, zero = {0};
+    switch (GetFileType(in)) {
+    case FILE_TYPE_CHAR: return is_console(in);
+    case FILE_TYPE_PIPE: return PeekNamedPipe(in, NULL, 0, NULL, NULL, NULL) || GetLastError() != ERROR_BROKEN_PIPE;
+    case FILE_TYPE_DISK: return !(GetFileSizeEx(in, &size) && SetFilePointerEx(in, zero, &at, FILE_CURRENT) && at.QuadPart >= size.QuadPart);
+    }
+    return 1;
+}
+
+static int same_file(HANDLE a, HANDLE b) {
+    typedef BOOL(WINAPI * Same)(HANDLE, HANDLE);
+    if (a == b) return 1;
+    Same same = (Same)(void *)GetProcAddress(GetModuleHandleW(L"kernelbase.dll"), "CompareObjectHandles");
+    if (same && same(a, b)) return 1;
+    // Opened twice, it is still the same file.
+    BY_HANDLE_FILE_INFORMATION x, y;
+    return GetFileType(a) == FILE_TYPE_DISK && GetFileType(b) == FILE_TYPE_DISK && GetFileInformationByHandle(a, &x) && GetFileInformationByHandle(b, &y) &&
+           x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
+}
+
+static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
+
+static uint32_t utf8(const wchar_t *s, uint8_t *to, size_t room) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, (char *)to, (int)room, NULL, NULL);
+    return n > 0 ? (uint32_t)n - 1 : 0;
+}
+
+static uint8_t *question(const wchar_t *cmd, int login, DWORD *size) {
+    static wchar_t dir[2000];
+    DWORD d = GetCurrentDirectoryW(2000, dir);
+    wchar_t *vars = GetEnvironmentStringsW();
+    // A folder on another PC has a name of its own in Bash.
+    if (!d || d >= 2000 || !vars || dir[1] != ':') return NULL;
+    size_t v = 0;
+    while (vars[v]) v += wcslen(vars + v) + 1;
+    size_t room = sizeof(Ask) + 6000 + wcslen(cmd) * 3 + 3 + v * 2;
+    uint8_t *b = malloc(room);
+    if (b) {
+        Ask *a = (Ask *)b;
+        *a = (Ask){.magic = ASK_MAGIC};
+        if (has_input()) a->how |= ASK_TYPED;
+        if (same_file(out, err)) a->how |= ASK_MERGED;
+        if (login) a->how |= ASK_LOGIN;
+        if (is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true")) a->how |= ASK_QUICK;
+        if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
+        if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
+        if (is_set(L"BLOODSH_COMPACT", L"1")) a->how |= ASK_COMPACT;
+        if (is_set(L"BLOODSH_STATS", L"off")) a->how |= ASK_NO_STATS;
+        uint8_t *p = b + sizeof *a;
+        a->dir = utf8(dir, p, 6000), p += a->dir;
+        a->cmd = utf8(cmd, p, (size_t)(b + room - p)), p += a->cmd;
+        a->vars = (uint32_t)v * 2, memcpy(p, vars, v * 2), p += v * 2;
+        *size = (DWORD)(p - b);
+        if (!a->dir || !a->cmd) free(b), b = NULL;
+    }
+    FreeEnvironmentStringsW(vars);
+    return b;
+}
+
+// Bash's number for how a Windows program ended.
+static DWORD as_bash(DWORD c) {
+    switch (c) {
+    case 0xC000013A: return 130;
+    case 0xC000001D: return 132;
+    case 0x80000003: return 133;
+    case 0xC0000409: case 0xC0000374: return 134;
+    case 0xC0000005: case 0xC00000FD: return 139;
+    }
+    if (c >= 0xC000008E && c <= 0xC0000095) return 136;
+    return c & 0xFF;
+}
+
+// Has the daemon run it. -1 if it did not, and Bash can.
+static int ask(const wchar_t *cmd, int login) {
+    static uint8_t buf[65536];
+    DWORD size = 0;
+    uint8_t *b = question(cmd, login, &size);
+    int began = 0;
+    // One that is just closing down hangs up before it says anything: the next one is new.
+    for (int go = 0; b && go < 3; go++) {
+        HANDLE pipe = call_daemon();
+        if (!pipe) break;
+        int heard = 0;
+        if (put(pipe, b, size)) for (;;) {
+            uint8_t head[5];
+            uint32_t n, code;
+            if (!get(pipe, head, 5)) break;
+            memcpy(&n, head + 1, 4);
+            heard = 1;
+            if (head[0] == SAY_BEGAN && !n) { began = 1; continue; }
+            if (head[0] == SAY_OUT || head[0] == SAY_ERR) {
+                began = 1;
+                while (n) {
+                    DWORD k = n > sizeof buf ? sizeof buf : n;
+                    if (!get(pipe, buf, k)) break;
+                    // Nobody reads it any more: the command ends too, once we have.
+                    if (!put(head[0] == SAY_OUT ? out : err, buf, k)) return 141;
+                    n -= k;
+                }
+                if (n) break;
+                continue;
+            }
+            if (head[0] == SAY_CODE && n == 4 && get(pipe, &code, 4)) return (int)code;
+            if (head[0] == SAY_BASH && !n) { free(b); tell = pipe; return -1; }
+            uint8_t *r = head[0] == SAY_RUN && n >= sizeof(Run) && n < ASK_MOST ? malloc(n + 4) : NULL;
+            if (!r || !get(pipe, r, n)) break;
+            memset(r + n, 0, 4);
+            Run *w = (Run *)r;
+            uint8_t *exe = r + sizeof *w, *line = exe + w->exe, *dir = line + w->line, *vars = dir + w->dir;
+            DWORD end = 127;
+            if ((uint64_t)w->exe + w->line + w->dir + w->vars + sizeof *w != n) break;
+            if (!run((wchar_t *)exe, (wchar_t *)line, (wchar_t *)dir, w->vars ? vars : NULL, w->how, &end)) fprintf(stderr, "bloodsh: could not start %ls\n", (wchar_t *)exe), end = 126;
+            end = as_bash(end);
+            put(pipe, &end, 4);
+            // It counts what ran, and then hangs up itself.
+            get(pipe, head, 1);
+            return (int)end;
+        }
+        CloseHandle(pipe);
+        if (heard) break;
+    }
+    free(b);
+    if (!began) return -1;
+    fputs("bloodsh: lost the connection while the command ran. It was not started again.\n", stderr);
+    return 255;
+}
+
+// Runs what this program was called with, and returns its exit code.
+int32_t bloodsh_sh(void) {
+    const wchar_t *tail = tail_of(GetCommandLineW());
+    int login;
+    wchar_t *cmd = command_of(tail, &login);
+    in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE), err = GetStdHandle(STD_ERROR_HANDLE);
+    // For someone who looks at it, programs use colours and ask questions.
+    int plain = out && err && out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && !is_console(out) && !is_console(err);
+    int code = cmd && plain ? ask(cmd, login) : -1;
+    return code >= 0 ? code : with_bash(tail);
+}
+
+#ifdef BLOODSH_SH
+int main(void) { ExitProcess((UINT)bloodsh_sh()); }
+#endif

@@ -1,5 +1,6 @@
 """Blood's awk must loop over arrays in the order GNU awk does, or refuse. Random data and scripts."""
 import tempfile,shutil,subprocess,random,os,collections,sys
+from mcp_client import temp_dir
 from concurrent.futures import ThreadPoolExecutor
 G=r'C:\Program Files\Git\usr\bin\gawk.exe';B=os.path.abspath(os.path.join(os.path.dirname(__file__),'..','tools','awk.exe'))
 E=dict(os.environ,LC_ALL='C');EB=dict(E,BLOODSH_AWK_ORDER='1')
@@ -29,7 +30,7 @@ def script(r):
     E='; '.join(r.sample(['for(k in c1) print k, c1[k]','for(k in c1) if(c1[k]>m){m=c1[k]; x=k}','print x, m, n, s, t','printf "%s %d %.3f %5s|%-5s|\\n", x, m, n, s, substr(t,1,20)','for(k in c2){split(k,p,SUBSEP); print p[1], p[2], c2[k]}','for(k in v) print k "=" v[k]','print length(c1), length(v)','print NR, NF, $0','for(k in c1) z++; print z+0','printf("n=%s\\n", n)','print n/7, m*1.1, x+0','print "ERRORS " n','print (x>m), (n==0), (x>=1 ? "y" : "z")'],r.randrange(1,5)))
     P=r.choice(['','','','BEGIN{OFS="|"}\n','BEGIN{ORS=";\\n"; m=-1}\n','BEGIN{FS="="}\n','BEGIN{SUBSEP=":"}\n'])
     return P+B+'END{'+E+'}'
-T=tempfile.mkdtemp(prefix='bloodsh-awk-')
+T=temp_dir('bloodsh-awk-')
 def big(s):
     r=random.Random(s);lines=[f'2026-12-{r.randrange(1,28):02d} 00:00:{i%60:02d} {r.choice(["INFO","WARN","ERROR"])} service={r.choice(["api","auth","web","db"])} user=u{r.randrange(r.choice([5,400]))} ms={r.choice([r.randrange(1200),0,"","1e3","007"])} rid={r.randrange(16**8):08x}' for i in range(r.choice([3,60,1000]))]
     if r.random()<.2: lines[r.randrange(len(lines))]=r.choice(['','  x  ','a=b=c','7'])
@@ -44,7 +45,6 @@ def big(s):
     return ('same' if a[:2]==b[:2] and not a[2] else 'warned' if a[:2]==b[:2] else 'WRONG'),p,s
 N=int(sys.argv[1]) if len(sys.argv)>1 else 600
 with ThreadPoolExecutor(8) as ex: R=list(ex.map(one,range(N)))+list(ex.map(big,range(N)))
-shutil.rmtree(T,ignore_errors=True)
 print(collections.Counter(x[0] for x in R))
 for k in ('WRONG','refused'): print(k,collections.Counter(x[1][:70] for x in R if x[0]==k).most_common(9))
 print([x[2] for x in R if x[0]=='WRONG'][:10])

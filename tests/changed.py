@@ -1,10 +1,10 @@
 """Files change between searches, in ways that are easy to miss. Every search must see it."""
-import hashlib, os, random, shutil, sys, tempfile, time
+import hashlib, os, random, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from mcp_client import Mcp
+from mcp_client import Mcp, temp_dir
 EXE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'bloodsh.exe')
-R = random.Random(5); d = tempfile.mkdtemp(prefix='bloodsh-changed-'); m = Mcp([EXE]); only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'})
+R = random.Random(5); d = temp_dir('bloodsh-changed-'); m = Mcp([EXE]); only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'})
 WORDS = ['alpha', 'Beta', 'gamma', 'needle', 'NEEDLE', 'delta x', 'k', 'str']
 def text(n): return ''.join(' '.join(R.choice(WORDS) for _ in range(4)) + '\n' for _ in range(n)).encode()
 def body(): return R.choice([lambda: text(R.randint(0, 20)), lambda: text(1500), lambda: b'\0' + text(9), lambda: b'\0' * 40000 + text(900)])()
@@ -58,7 +58,7 @@ for turn in range(4):
         if R.random() < .5: held[p].write(b'needle again\n'); held.pop(p).close()
     check(f'turn {turn}, closed')
 for f in held.values(): f.close()
-m.close(); only.close(); shutil.rmtree(d, ignore_errors=True)
+m.close(); only.close()
 for b in bad[:20]: print('WRONG', *b)
 print(f'{asked - len(bad)}/{asked} searches right after changes, {quick} without Bash')
 sys.exit(bool(bad) or quick < asked // 3)

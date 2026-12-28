@@ -1,11 +1,11 @@
 """`grep -r` with real patterns in a folder too big for our own search, against the real grep."""
-import os, re, shutil, sys, tempfile
+import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp
+from mcp_client import Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
-d = tempfile.mkdtemp(prefix='bloodsh-grep-')
+d = temp_dir('bloodsh-grep-')
 def put(p, b):
     p = os.path.join(d, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
 for i in range(170): put(f'big/{i % 7}/f{i}.txt', b'def foo_%d(a, b):\n  x[%d] = "a.b" # note\nCafe %d\n\tif (x) { return 3.14; }\n' % (i, i, i))
@@ -27,5 +27,4 @@ for c, a, b in bad[:60]:
     x, y = a.split('\n'), b.split('\n')
     print('DIFFERENT', c, '\n   bash ', len(x), ascii([l for l in x if l not in y][:3])[:250], '\n   ours ', len(y), ascii([l for l in y if l not in x][:3])[:250])
 print(f'{len(C) - len(bad)}/{len(C)} patterns the same')
-shutil.rmtree(d, ignore_errors=True)
 sys.exit(bool(bad))

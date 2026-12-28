@@ -1,11 +1,11 @@
 """Every command here must answer the same without Bash as with it. Also says how many skipped Bash."""
-import json, os, random, re, shutil, sys, tempfile, time
+import json, os, random, re, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp
+from mcp_client import Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
-d = tempfile.mkdtemp(prefix='bloodsh-quick-')
+d = temp_dir('bloodsh-quick-')
 def put(p, b):
     p = os.path.join(d, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
 r = random.Random(5)
@@ -153,6 +153,5 @@ if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
 with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, C))
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
 print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s')
-shutil.rmtree(d, ignore_errors=True)
 if len(sys.argv) < 2 and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
 sys.exit(bool(bad))

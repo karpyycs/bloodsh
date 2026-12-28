@@ -17,14 +17,15 @@ rm -f bloodsh-setup.exe
 # A new PC has none of the window library yet.
 (cd setup && blood pkg fetch && blood build setup.main -o ../bloodsh-setup.exe)
 v=$(./bloodsh.exe --version | cut -d' ' -f2)
-for f in bloodsh.exe bloodsh-setup.exe tools/rg.exe tools/awk.exe; do
+for f in bloodsh.exe bloodsh-setup.exe bloodsh-sh.exe tools/rg.exe tools/awk.exe; do
   if grep -qai vcruntime140 $f; then echo "$f needs a DLL that a new Windows does not have"; exit 1; fi
 done
-files="bloodsh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
+files="bloodsh.exe bloodsh-sh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
 python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done)
 blood test
 python tests/setup.py
 python tests/e2e.py
+python tests/shell_shim.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
 python tests/direct.py & pids="$pids $!"
@@ -40,7 +41,7 @@ d=dist/bloodsh-$v
 rm -rf "$d"
 mkdir -p "$d/tools"
 cp bloodsh-setup.exe dist/
-cp -r bloodsh.exe LICENSE agent "$d/"
+cp -r bloodsh.exe bloodsh-sh.exe LICENSE agent "$d/"
 cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist

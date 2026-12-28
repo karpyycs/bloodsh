@@ -6,7 +6,7 @@ namespace bloodsh
 /// Bash has these itself, or they are Bash.
 const BUILTIN: [str; 66] = ["alias", "bg", "bind", "builtin", "caller", "case", "command", "compgen", "complete", "compopt", "coproc", "declare", "dirs", "disown", "do", "done", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "pushd", "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "then", "time", "times", "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait", "bash", "sh", "bash.exe"]
 
-pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool }
+pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false }
 
 pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } {
     if (sh.mode != "" && sh.mode != "quick") || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
@@ -25,13 +25,14 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
     if !(kind is .Dir) { return .None }
     let p = pipes[pipes.len() - 1]
     let .Some(args) = plain_words(p) else { return .None }
+    if sh.split && p.steps[0].to_err { return .None }
     if !can_start(args[0]) { return .None }
     let given: Vec<str> = []
     for a in args[1..] {
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
     }
     let .Some(exe) = find_exe(sh, args[0], cwd) else { return .None }
-    .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet })
+    .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge })
 }
 
 /// Best-effort Windows argument conversion for `--quick` mode when `as_given` isn't 100% certain.
@@ -59,7 +60,7 @@ pub fn can_start(name: str) -> bool {
 priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
     if p.flip || p.steps.len() != 1 { return .None }
     let s = p.steps[0]
-    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.input.len() > 0 || s.silent || s.write.len() > 0 { return .None }
+    if !(s.act is .Plain) || s.words.len() == 0 || s.sets.len() > 0 || s.input.len() > 0 || s.silent || s.write.len() > 0 || s.errs.len() > 0 { return .None }
     let out: Vec<str> = []
     for w in s.words { out.push(fixed(w)?) }
     .Some(out)

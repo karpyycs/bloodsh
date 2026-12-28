@@ -486,7 +486,8 @@ priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
 
 /// Only as long as the whole line may take.
 priv fn sleep(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } fails { Skip } {
-    if args.len() != 2 { fail Skip {} }
+    // For a shell what came before it has to show at once, and it ends with its caller.
+    if args.len() != 2 || ctx.sh.raw { fail Skip {} }
     let parts = args[1].split(".")
     let .Some(s) = number(if parts[0].len() == 0 { "0" } else { parts[0].clone() }) else { fail Skip {} }
     let ms = s * 1000

@@ -10,4 +10,7 @@ void file_keep_head(const Stat *s, const char head[2]);
 // What `pool.c` and `stream.c` share.
 wchar_t *wide(const uint8_t *t, size_t n);
 int make_pipe(HANDLE *r, HANDLE *w, DWORD room);
+// See `run_warm`.
+typedef struct { HANDLE gone; int (*look)(void *arg); void *arg; } Watch;
+int run_warm(const uint8_t *key, size_t key_len, const uint8_t *job, size_t job_len, uint64_t ms, uint64_t *code, Watch *w);
 int start_in_job(const wchar_t *exe, const wchar_t *line, const wchar_t *dir, const wchar_t *vars, HANDLE in, HANDLE out, HANDLE err, HANDLE *job, PROCESS_INFORMATION *p);
