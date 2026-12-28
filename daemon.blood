@@ -182,10 +182,12 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
         .Program => {
             let .Some(d) = r.own else { let_bash(c); return }
             let vars = std.sys.win_build_env_block(sh.direct)
-            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
+            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
-            let whole = r.todo is .Whole
+            // Bash cuts what a Windows program gives it for `-c` at 8 KB, and says nothing. It can read more.
+            let long = r.cmd.len() > LONG_CMD
+            let whole = r.todo is .Whole && !long
             if sh.mode == "only" { Door.answer(c.client, SAY_CODE, 199, none, none, none, [], none, none, none); return }
             let waits = std.bytes.Bytes.new()
             let clean = ""
@@ -196,12 +198,13 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             let key = std.bytes.of_str(sh.known)
             if whole { Door.answer(c.client, SAY_BASH, 0, none, none, none, [], key, waits.view_of(), std.bytes.of_str(clean)) } else {
                 let line = unix_args(["-c", r.cmd.clone()])
-                if line.len() > 30_000 {
+                if long || line.len() > LONG_CMD {
                     let script = "$log.sh"
                     std.sys.write_text(script, r.cmd) catch { _ => {} }
                     clean = if clean == "" { script.clone() } else { "$clean|$script" }
-                    line = unix_args([script.clone()])
+                    line = unix_args(["-c", "eval \"$$(<'${script.replace("\\", "/")}')\""])
                 }
+                if sh.login { line = "-l $line" }
                 let vars = std.sys.win_build_env_block(sh.env)
                 Door.answer(c.client, SAY_RUN, 0, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" $line"), std.bytes.of_str(r.cwd.replace("/", "\\")), vars, key, waits.view_of(), std.bytes.of_str(clean))
             }

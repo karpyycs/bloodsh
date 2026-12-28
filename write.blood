@@ -230,20 +230,22 @@ pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote
 /// what its first half printed.
 priv fn rest_of(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, st: State, g: Got) -> str needs { std.sys.Fs } fails { Skip } {
     let from = if g.next > 0 { p.steps[g.next].at } else { p.at }
+    // All of what comes first is on one line, and as many empty ones are before it as there were lines: Bash
+    // names the line in what it says.
     let s = ""
-    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}='${st.values[k].replace("'", "'\\''")}'\n") }
-    for n in st.gone { if value(st, n) is .None { s.push("unset $n\n") } }
-    for f in st.funcs { s.push("${f.src}\n") }
+    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}='${st.values[k].replace("'", "'\\''")}'; ") }
+    for n in st.gone { if value(st, n) is .None { s.push("unset $n; ") } }
+    for f in st.funcs { s.push("${f.src}; ") }
     if st.old != "" {
         let there = ctx.clone()
         there.cwd = st.old.clone()
-        s.push("OLDPWD='${where_now(there)?.replace("'", "'\\''")}'\n")
+        s.push("OLDPWD='${where_now(there)?.replace("'", "'\\''")}'; ")
     }
-    if st.exits { s.push("set -e\n") }
-    if st.sure { s.push("set -u\n") }
-    if st.whole_pipe { s.push("set -o pipefail\n") }
+    if st.exits { s.push("set -e; ") }
+    if st.sure { s.push("set -u; ") }
+    if st.whole_pipe { s.push("set -o pipefail; ") }
     // Before `&&` it does not end a line with `set -e`.
-    if st.code != 0 { s.push("(exit ${st.code}) && :\n") }
+    if st.code != 0 { s.push("(exit ${st.code}) && :; ") }
     if g.next > 0 {
         let path = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-rest.txt"
         std.sys.Fs.write(path, std.bytes.Bytes.into_vec(g.data.clone())) catch { _ => fail Skip {} }
@@ -251,13 +253,18 @@ priv fn rest_of(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, st: State, g: Got
         if p.flip { s.push("! ") }
         s.push(if st.whole_pipe && g.worst != 0 { "($from_file; exit ${g.worst}) | " } else { "$from_file | " })
     }
+    let first = s.clone()
     // The text of a `<<` that has been used up stands further down: leave it out.
     let i = from
     for c in list { for q in c.pipes { for t in q.steps {
-        if t.at < from && t.body_from >= i && t.body_to > t.body_from { s.push(src[i..t.body_from]); i = t.body_to }
+        if t.at < from && t.body_from >= i && t.body_to > t.body_from { s.push(src[i..t.body_from]); for _ in 0..std.bytes.count_byte(std.bytes.of_str(src[t.body_from..t.body_to]), '\n') { s.push("\n") }; i = t.body_to }
     } } }
     s.push(src[i..])
-    s
+    let ahead = std.bytes.count_byte(std.bytes.of_str(src[..from]), '\n')
+    let had = std.bytes.count_byte(std.bytes.of_str(first), '\n')
+    let gap = ""
+    for _ in had..std.num.max(ahead, had) { gap.push("\n") }
+    "$gap$s"
 }
 
 priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {

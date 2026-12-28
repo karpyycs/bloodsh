@@ -27,7 +27,7 @@ enum {
 };
 // Behind it, each with a zero at its end: the program, its command line, the folder; then its variables.
 typedef struct { uint32_t how, exe, line, dir, vars; } Run;
-enum { RUN_QUIET = 1 };
+enum { RUN_QUIET = 1, RUN_MERGED = 2 }; // 2>/dev/null, 2>&1
 
 // The name of the pipe: `BLOODSH_PIPE` (`off` is none), or one for this user. A program that runs as administrator has its own.
 int pipe_name(wchar_t *name, size_t room);

@@ -181,10 +181,11 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
     if g.recursive && !leaves_out(g) {
         if grep_known(ctx, g, kind)? is .Some(o) { return o }
         if grep_small(ctx, g, kind)? is .Some(o) { return o }
-        if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o }
+        // Its files come in any order, and a shell gives them as grep does.
+        if !exact(ctx) { if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o } }
         if grep_found(ctx, g, kind, tag)? is .Some(o) { return o }
         let none = std.bytes.Bytes.new()
-        if !g.list && !g.count && !g.text && !g.no_binary && !g.hush {
+        if !g.list && !g.count && !g.text && !g.no_binary && !g.hush && !exact(ctx) {
             // As above: no word about binary files, unless only they match.
             let a: Vec<str> = ["grep", "-I"]
             for x in args[1..] { a.push(x.clone()) }
@@ -299,6 +300,7 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             if n < 0 { told = false; break }
             o.data.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
         }
+        if told && exact(ctx) && !g.no_binary && !g.hush && o.data.len() > 0 && binary_too(ctx, tops, filters, texts, fold) { return .None }
         if told {
             if o.data.len() > 0 { o.code = 0 }
             if g.hush { o.data = std.bytes.Bytes.new() }
@@ -332,12 +334,22 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             out = o
         }
     }
-    if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) || (out.code == 0 && !g.list) || out.code > 1 { return .Some(out) }
+    if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) || (out.code == 0 && !g.list && !exact(ctx)) || out.code > 1 { return .Some(out) }
     // `-l` names binary files too, and when only they match grep has its own words for that.
-    for (dir, shown) in tops {
-        if Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold + 2, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST)) != 0 { return .None }
-    }
+    if binary_too(ctx, tops, filters, texts, fold) { return .None }
     .Some(out)
+}
+
+/// For a shell every word of grep counts, also the one about a binary file beside others that match.
+priv fn exact(ctx: Ctx) -> bool { ctx.sh.raw && ctx.sh.mode != "quick" }
+
+/// Whether binary files hold the text as well.
+priv fn binary_too(ctx: Ctx, tops: Vec<(str, str)>, filters: str, texts: str, fold: u64) -> bool needs { Info } {
+    let buf = std.buf.filled<u8>(NAMES_MOST, 0)
+    for (dir, shown) in tops {
+        if Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold + 2, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST)) != 0 { return true }
+    }
+    false
 }
 
 /// `grep -r` for what Blood's grep can't say itself: it finds the files, and they are read here or by
@@ -384,7 +396,7 @@ priv fn grep_found(ctx: Ctx, g: Grep, kind: Kind, tag: str) -> Option<Out> needs
     if one.word { a.push("-w") }
     if one.hush { a.push("-q") }
     if one.text { a.push("-a") }
-    if !one.text && !one.list && !one.hush { a.push("-I") }
+    if !one.text && !one.list && !one.hush && (!exact(ctx) || one.no_binary) { a.push("-I") }
     if one.fixed { a.push("-F") }
     if one.extended { a.push("-E") }
     if one.most > 0 { a.push("-m${one.most}") }

@@ -14,6 +14,10 @@ const TOOLS: str = """
 [{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
+pub shareable extern service Client {
+    fn run() -> i32 = "bloodsh_sh"
+}
+
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     let quick_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
@@ -22,6 +26,8 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
             return 0
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+        // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
+        if a == "-c" || a == "-lc" || a == "-cl" || a == "-l" { provide { Client } { return Client.run().to_u8() } }
         if a == "--daemon" { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_daemon() } }
         if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {

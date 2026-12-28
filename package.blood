@@ -5,7 +5,7 @@ Package {
     entry: "bloodsh.main"
     toolchain: "0.0.21"
     ffi: Ffi {
-        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan", "bloodsh_warm", "bloodsh_run_warm", "bloodsh_open", "bloodsh_rmdir", "bloodsh_known", "bloodsh_read", "bloodsh_close", "bloodsh_host", "bloodsh_next", "bloodsh_part", "bloodsh_say", "bloodsh_began", "bloodsh_answer", "bloodsh_free", "bloodsh_drain"]
-        windows: Link { c_sources: ["info.c", "scan.c", "pool.c", "stream.c", "daemon.c", "wire.c"], libs: ["advapi32"] }
+        symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan", "bloodsh_warm", "bloodsh_run_warm", "bloodsh_open", "bloodsh_rmdir", "bloodsh_known", "bloodsh_read", "bloodsh_close", "bloodsh_host", "bloodsh_next", "bloodsh_part", "bloodsh_say", "bloodsh_began", "bloodsh_answer", "bloodsh_free", "bloodsh_drain", "bloodsh_sh"]
+        windows: Link { c_sources: ["info.c", "scan.c", "pool.c", "stream.c", "daemon.c", "wire.c", "sh.c"], libs: ["advapi32"] }
     }
 }
