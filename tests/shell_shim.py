@@ -1,5 +1,5 @@
 """`bloodsh-sh.exe` must do what Git's `bash.exe` does, byte for byte, and leave nothing running."""
-import ctypes, json, os, shutil, subprocess, sys, threading, time
+import ctypes, json, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
 from mcp_client import Mcp, stats_rows, temp_dir
@@ -21,6 +21,8 @@ def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60):
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
     a, b = run(BASH, args, **k), run(exe, args, **k)
+    if 'time true' in str(args):
+        a, b = ((r[0], r[1], re.sub(rb'(?m)^(real|user|sys)\t\d+m[\d.]+s$', rb'\1\tTIME', r[2]) if r[2] is not None else None) for r in (a, b))
     check(f'{args!r} {({x: y for x, y in k.items() if x != "data"})}'[:300], a == b, (a, b))
 
 K, A = ctypes.WinDLL('kernel32', use_last_error=True), ctypes.WinDLL('advapi32')
