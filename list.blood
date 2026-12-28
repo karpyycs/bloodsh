@@ -2,10 +2,15 @@
 namespace bloodsh
 
 pub shareable extern service Info {
-    fn read(path: [u8], mut out: [u64]) -> i32 = "bloodsh_info"
+    fn read(paths: [u8], width: u64, mut out: [u64]) -> i32 = "bloodsh_info"
     fn owner(new: [u8], mut out: [u8]) -> u64 = "bloodsh_owner"
     fn path(mut out: [u8]) -> u64 = "bloodsh_path"
     fn scan(dir: [u8], shown: [u8], rules: [u8], want: [u8], how: u64, mut out: [u8]) -> i64 = "bloodsh_scan"
+    fn rmdir(path: [u8]) -> i32 = "bloodsh_rmdir"
+    fn known(key: [u8], text: [u8], mut out: [u8]) -> u64 = "bloodsh_known"
+    fn open(exe: [u8], line: [u8], dir: [u8], vars: [u16], input: [u8], errs: [u8], how: u64) -> u64 = "bloodsh_open"
+    fn next(run: u64, ms: u64, mut out: [u8]) -> i64 = "bloodsh_read"
+    fn close(run: u64, ms: u64, mut code: [u64]) -> i32 = "bloodsh_close"
 }
 
 pub const MONTHS: [str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -53,9 +58,20 @@ pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) 
     let blocks: u64 = 0
     let wide_links: u64 = 0
     let wide_bytes: u64 = 0
+    let paths = std.bytes.Bytes.new()
     for n in names {
-        let path = if dir == "" { winpath(ctx, n) catch { _ => return .None } } else { "$dir/$n" }
-        let .Some(i) = look_at(path) else { return .None }
+        if holds(n, "\n") { return .None }
+        if paths.len() > 0 { paths.push_byte('\n') }
+        if dir == "" { paths.push_str(winpath(ctx, n) catch { _ => return .None }) } else { paths.push_str(dir); paths.push_byte('/'); paths.push_str(n) }
+    }
+    // All of them in one call.
+    let room = 10 * names.len()
+    let all = std.buf.filled<u64>(room, 0)
+    if room > 0 && Info.read(paths.view_of(), 10, mut std.buf.slice_mut<u64>(mut all, 0, room)) != 1 { return .None }
+    let at: u64 = 0
+    for n in names {
+        let i = std.buf.slice<u64>(all, at, at + 10)
+        at += 10
         let folder = (i[0] & 16) != 0
         let write = (i[0] & 1) == 0 || folder
         let run = i[9] == 1

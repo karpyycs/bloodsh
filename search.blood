@@ -124,7 +124,7 @@ pub fn grep_args(args: Vec<str>) -> Option<Grep> {
     .Some(g)
 }
 
-priv fn holds(s: str, any: str) -> bool {
+pub fn holds(s: str, any: str) -> bool {
     for c in std.bytes.of_str(s) { if std.bytes.find_byte(any, 0, any.len(), c) < any.len() { return true } }
     false
 }
@@ -240,6 +240,8 @@ priv fn grep_here(ctx: Ctx, g: Grep, kind: Kind, input: std.bytes.Bytes) -> Opti
 const KNOWN_FILES: u64 = 300
 /// Room for the names of files with a match.
 const NAMES_MOST: u64 = 100_000
+/// Room for the lines that `scan.c` writes itself.
+const LINES_MOST: u64 = 262_144
 
 /// `grep -r` without starting anything: `scan.c` finds the files that hold the text, and they are read here.
 priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys.Fs, Info } fails { Skip } {
@@ -258,7 +260,7 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             want.push(must_hold(one))
         }
     }
-    for w in want { if w.len() == 0 || !std.bytes.is_ascii(std.bytes.of_str(w)) || w.contains("\n") { return .None } }
+    for w in want { if w.len() == 0 || !std.bytes.is_ascii(std.bytes.of_str(w)) || holds(w, "\r\n") { return .None } }
     let rules: Vec<str> = []
     let i: u64 = 0
     while i < g.rest.len() {
@@ -275,6 +277,33 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
     for f in g.files {
         if !plain_folder(ctx, f) { return .None }
         tops.push((winpath(ctx, f) catch { _ => return .None }, if f.ends_with("/") { f.clone() } else { "$f/" }))
+    }
+    // Plain text goes from the files in memory straight into the answer, all in one look at each file.
+    let plain = kind is .Text || (kind is .Start && g.more.len() == 0)
+    if plain && !g.only {
+        let how = fold + 4
+        if g.number { how += 8 }
+        if g.names == 2 { how += 16 }
+        if g.list || g.hush { how += 32 }
+        if kind is .Start { how += 64 }
+        // Quick mode has no word about binary files, but `-l` names them.
+        if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) { how += 128 }
+        if g.most > 0 && g.most < 1_000_000 { how += g.most * 4_294_967_296 } else if g.most > 0 { return .None }
+        let o = Out { data: std.bytes.Bytes.new(), code: 1 }
+        let room = std.buf.filled<u8>(LINES_MOST, 0)
+        let told = true
+        for (dir, shown) in tops {
+            let n = Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), how, mut std.buf.slice_mut<u8>(mut room, 0, LINES_MOST))
+            // Several folders: a binary file in one only matters if no other has a line.
+            if n == -1 && tops.len() == 1 { return .None }
+            if n < 0 { told = false; break }
+            o.data.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
+        }
+        if told {
+            if o.data.len() > 0 { o.code = 0 }
+            if g.hush { o.data = std.bytes.Bytes.new() }
+            return .Some(o)
+        }
     }
     let buf = std.buf.filled<u8>(NAMES_MOST, 0)
     for (dir, shown) in tops {
@@ -303,7 +332,7 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             out = o
         }
     }
-    if g.no_binary || (out.code == 0 && !g.list) || out.code > 1 { return .Some(out) }
+    if g.no_binary || (ctx.sh.mode == "quick" && !g.list && !g.hush) || (out.code == 0 && !g.list) || out.code > 1 { return .Some(out) }
     // `-l` names binary files too, and when only they match grep has its own words for that.
     for (dir, shown) in tops {
         if Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold + 2, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST)) != 0 { return .None }

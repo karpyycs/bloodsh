@@ -110,6 +110,35 @@ test "room per app" {
     assert reply_most("") == 8_900
 }
 
+test "quick mode turns Bash's paths into Windows ones" {
+    assert quick_arg("/c/x") == "C:/x"
+    assert quick_arg("/d/a b/c.txt") == "D:/a b/c.txt"
+    assert quick_arg("--flag=/c/x") == "--flag=C:/x"
+    assert quick_arg("out_dir=/c/x/") == "out_dir=C:/x/"
+    assert quick_arg("-I/c/inc") == "-IC:/inc"
+    for a in ["", "/", "/c", "/usr/bin", "x/c/y", "a=b", "--flag=/usr", "--flag=x/c/y", "../c/x", "=/c/x", "s/c/d/", "https://x.y/c/d", "-abc/c/x"] { assert quick_arg(a) == a }
+}
+
+test "what a waiting Bash may run" {
+    for c in ["case x in x) echo ok;; esac", "set -e; echo", "set -euo pipefail\nmake", "./run.sh", "reset -x", "ls .", "echo 1. 2"] { assert same_inside(c) }
+    for c in ["set -x; ls", "set -eux", "set -e -x", "echo; set -ev", "trap 'x' EXIT", ". ./env.sh", "cd a && . env.sh", "source env.sh", "echo $$_", "echo $${BASH_SOURCE[0]}", "set -o xtrace", "set -r", "set -o restricted", "builtin() { :; }"] { assert !same_inside(c) }
+}
+
 test "new folders go before our tools" {
     assert add_folders("C:\\git;C:\\A\\;C:\\tools", "c:\\a;;C:\\New Dir;C:\\tools\\") == "C:\\git;C:\\A\\;C:\\New Dir;C:\\tools"
+}
+
+priv fn spread(s: str) -> str {
+    let list = parse("echo $s") catch { _ => return "bash" }
+    let out: Vec<str> = []
+    for w in list[0].pipes[0].steps[0].words[1..] { out.push(fixed(w) ?? "?") }
+    std.text.join(out, " ")
+}
+
+test "words with braces in them" {
+    assert spread("a{b,c}d") == "abd acd"
+    assert spread("{1..3} {3..1..2} {08..10} {a..c}") == "1 2 3 3 1 08 09 10 a b c"
+    assert spread("{a,{b,c}d}e {,x}") == "ae bde cde x"
+    assert spread("{} {a} \"{a,b}\" {1..x}") == "{} {a} {a,b} {1..x}"
+    for s in ["{a,b", "}{a,b}", "{a,b}{}", "'{'{a,b}", "{a..Z}", "{a{b,c}}", "{1234567890..1234567892}", "{0000000001..3}"] { assert spread(s) == "bash" }
 }

@@ -72,6 +72,7 @@ priv fn step_lists(s: Step, mut seen: Printed) -> bool {
         .Test { .. } => return true,
         .Group { body, .. } | .For { body, .. } => return lists(body, mut seen),
         .While { body, .. } => return lists(body, mut seen),
+        .Case { .. } | .Def { .. } => return false,
         .If { bodies, .. } => { for b in bodies { if !lists(b.list, mut seen) { return false } }; return true },
     }
     if s.words.len() == 0 || s.silent || s.write.len() > 0 { return true }

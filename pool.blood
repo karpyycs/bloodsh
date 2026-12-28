@@ -1,0 +1,73 @@
+/// Bash started ahead of time, for what only Bash can do. `pool.c` keeps a few waiting. Each runs one
+/// command and ends, like `bash -c` does, so no folder, variable or trap is there for the next.
+namespace bloodsh
+
+pub shareable extern service Warm {
+    fn warm(key: [u8], exe: [u8], line: [u8], dir: [u8], vars: [u16], want: u64) -> i32 = "bloodsh_warm"
+    fn run(key: [u8], job: [u8], ms: u64, mut code: [u64]) -> i32 = "bloodsh_run_warm"
+}
+
+/// How many wait. More at once than this start the slow way.
+const READY: u64 = 3
+
+/// What one of them runs. It takes a folder, a file for the output and the command from its input, all
+/// before it touches either. The file may be there from an earlier bloodsh with the same number. A command that Bash can't read as a whole goes back unrun (`S`): `bash -c`
+/// has its own words for that. `R` says that it runs. At the end it leaves the folder, closes the output
+/// and tells the exit code (`E`) before it closes down, unless something was started in the background.
+const WAITS: str = r#"exec 250>&1; printf W; IFS= read -r -d '' __bloodsh_d && IFS= read -r -d '' __bloodsh_l && IFS= read -r -d '' __bloodsh_c || exit; cd -- "$__bloodsh_d" && eval "__bloodsh_f() { :;"$'\n'"$__bloodsh_c"$'\n}' || { echo S >&250; exit; }; exec </dev/null >"$__bloodsh_l" >>"$__bloodsh_l" 2>&1; printf R >&250; unset -f __bloodsh_f; unset __bloodsh_d __bloodsh_l OLDPWD; SECONDS=0; eval "unset __bloodsh_c; $__bloodsh_c"; __bloodsh_c=$?; [[ ${!-} ]] || { exec >/dev/null 2>&1; builtin cd /; builtin printf 'E%s\n' $__bloodsh_c >&250; }; exit $__bloodsh_c"#
+
+/// Whether Bash runs `cmd` from inside another command as it would by itself. Not when it watches its own
+/// steps, or looks at how it was started.
+pub fn same_inside(cmd: str) -> bool {
+    for w in ["trap", "BASH_", "$$_", "$${_", "$${!", "xtrace", "verbose", "noexec", "source ", "caller", "declare -p", "typeset -p", "export -p", "compgen", "builtin", "restricted", "__bloodsh", "\0"] { if cmd.contains(w) { return false } }
+    let b = std.bytes.of_str(cmd)
+    for i in 0..b.len() {
+        let first = i == 0 || b[i - 1] <= ' ' || b[i - 1] == ';' || b[i - 1] == '&' || b[i - 1] == '|' || b[i - 1] == '(' || b[i - 1] == '{'
+        if !first { continue }
+        // `. file` may do any of those.
+        if b[i] == '.' && i + 1 < b.len() && (b[i + 1] == ' ' || b[i + 1] == '\t') { return false }
+        // `set -x`, `set -euxo pipefail`
+        if i + 4 < b.len() && b[i] == 's' && b[i + 1] == 'e' && b[i + 2] == 't' && b[i + 3] <= ' ' {
+            let k = i + 4
+            while k < b.len() && b[k] != '\n' && b[k] != ';' && b[k] != '&' && b[k] != '|' {
+                if b[k] == '-' && b[k - 1] <= ' ' {
+                    while k < b.len() && b[k] > ' ' && b[k] != ';' {
+                        if b[k] == 'x' || b[k] == 'v' || b[k] == 'n' || b[k] == 'r' || b[k] == 'T' || b[k] == 'E' { return false }
+                        k += 1
+                    }
+                } else { k += 1 }
+            }
+        }
+    }
+    true
+}
+
+/// Has a few wait, in the background. Quick when they do already.
+pub fn keep_warm(sh: Shell) needs { Warm } {
+    if sh.mode == "off" || sh.mode == "only" { return }
+    let key = std.bytes.of_str(sh.known)
+    let none = std.bytes.of_str("")
+    if Warm.warm(key, none, none, none, [], READY) == 0 { return }
+    // These change how Bash starts, each time anew.
+    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT="] { if std.text.ascii_upper_str(e).starts_with(w) { return } } }
+    let vars = std.sys.win_build_env_block(sh.env)
+    let _ = Warm.warm(key, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" ${unix_args(["-c", WAITS])}"), std.bytes.of_str(sh.tmp), vars, READY)
+}
+
+/// The exit code of `cmd`, its output in `log`; 124 and `late` when it ran out of time. None when it
+/// did not run at all.
+pub fn run_warm(sh: Shell, cmd: str, cwd: str, log: str, ms: u64, mut late: bool) -> Option<u64> needs { Warm, std.sys.Fs } {
+    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || !same_inside(cmd) { return .None }
+    let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return .None }
+    if !(kind is .Dir) { return .None }
+    let job = std.bytes.Bytes.new()
+    for part in [cwd.replace("\\", "/"), log.replace("\\", "/"), cmd.clone()] { job.push_str(part); job.push_byte(0) }
+    let code = std.buf.filled<u64>(1, 0)
+    let how = Warm.run(std.bytes.of_str(sh.known), job.view_of(), ms, mut std.buf.slice_mut<u64>(mut code, 0, 1))
+    keep_warm(sh)
+    if how < 0 { return .None }
+    late = how == 1
+    if late { return .Some(124) }
+    // As for any other program: 0 to 255.
+    .Some(exit_code(std.sys.win_exit_code_to_exit(code[0].to_u32())))
+}

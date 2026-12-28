@@ -15,14 +15,16 @@ const TOOLS: str = """
 """
 
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
+    let quick_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
             tell("bloodsh $VERSION\n")
             return 0
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+        if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
-        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\n")
+        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\nbloodsh --quick skips extra Bash compatibility checks for speed.\n")
         return 0
     }
     let stats = stats_path()
@@ -31,7 +33,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
     }
-    provide { std.tasks.PoolTasks, Info } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
+    if quick_flag && sh.mode == "" { sh.mode = "quick" }
+    if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
+    provide { std.tasks.PoolTasks, Info, Warm } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
 
@@ -43,7 +47,7 @@ priv struct Request {
 
 /// Reads requests until the client closes stdin. Workers answer them side by side, so a long build
 /// in one agent never blocks another.
-priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let out = Mutex.new("")
     let queue = std.sync.Channel.unbounded<Request>()
     scope {
@@ -59,7 +63,7 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     let _ = Mutex.into_inner(move out)
 }
 
-priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn work(sh: Shell, stats: str, queue: std.sync.Channel<Request>, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     while (try queue.recv()).ok() is .Some(r) { answer(sh, stats, r.line, r.seq, out) }
 }
 
@@ -94,7 +98,7 @@ priv fn line_end(b: std.bytes.Bytes, from: u64) -> Option<u64> {
 }
 
 /// Handles one message and writes the reply, if it needs one. `out` holds the name of the app.
-priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let begun = std.sys.Clock.now()
     let note = Note {}
     note.client = out.with { mut app => app.clone() }
@@ -115,7 +119,7 @@ priv fn answer(sh: Shell, stats: str, line: str, seq: u64, out: Mutex<str>) need
 }
 
 /// The reply to one JSON-RPC message, or `""` for a notification.
-pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let id = "null"
     try {
         let msg = std.json.Cursor.new(line)
@@ -142,8 +146,9 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
     }
 }
 
-priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { std.json.Bad } {
+priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } fails { std.json.Bad } {
     if with_new_programs(sh) is .Some(more) { return call(more, id, p, seq, mut note)? }
+    keep_warm(sh)
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?

@@ -12,6 +12,8 @@ pub fn more_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
         "seq" => seq(args),
         "nl" => nl(ctx, args, input)?,
         "tac" => tac(ctx, args, input)?,
+        "base64" => base64(ctx, args, input)?,
+        "cmp" | "diff" => alike(ctx, args)?,
         "paste" => paste(ctx, args, input)?,
         "md5sum" | "sha1sum" | "sha256sum" => sums(ctx, args, input)?,
         "date" => date(ctx, args),
@@ -129,6 +131,84 @@ priv fn nl(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> need
     .Some(Out { data: move out, code: 0 })
 }
 
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+/// `base64`, `-w 0` and `-d`. Text that is not quite right is the real one's to complain about.
+priv fn base64(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let back = false
+    let wide: u64 = 76
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if a == "-d" || a == "--decode" { back = true } else if a.starts_with("-w") || a.starts_with("--wrap=") {
+            let n = if a.starts_with("--wrap=") { a[7..].clone() } else { a[2..].clone() }
+            if a == "-w" { if i >= args.len() { return .None }; n = args[i].clone(); i += 1 }
+            let .Some(v) = whole(n) else { return .None }
+            if v < 0 { return .None }
+            wide = v.to_u64()
+        } else if a.starts_with("-") && a != "-" { return .None } else { files.push(a.clone()) }
+    }
+    if files.len() == 1 && no_read(ctx, files[0])? != "" { return .None }
+    let .Some(all) = single(ctx, files, input)? else { return .None }
+    let b = all.view_of()
+    let t = std.bytes.of_str(LETTERS)
+    let out = std.bytes.Bytes.with_capacity(b.len() * 3 / 2 + 8)
+    if back {
+        let quad: u64 = 0
+        let n: u64 = 0
+        let pad: u64 = 0
+        for c in b {
+            if c == '\n' { continue }
+            let v = if c >= 'A' && c <= 'Z' { c - 'A' } else if c >= 'a' && c <= 'z' { c - 'a' + 26u8 } else if c >= '0' && c <= '9' { c - '0' + 52u8 } else if c == '+' { 62u8 } else if c == '/' { 63u8 } else if c == '=' { 64u8 } else { return .None }
+            if v == 64u8 { if n < 2 { return .None }; pad += 1; v = 0u8 } else if pad > 0 { return .None }
+            quad = quad * 64 + v.to_u64()
+            n += 1
+            if n < 4 { continue }
+            // Left-over bits must be 0.
+            if (pad == 1 && quad % 256 != 0) || (pad == 2 && quad % 65_536 != 0) || pad > 2 { return .None }
+            out.push_byte((quad / 65_536).to_u8())
+            if pad < 2 { out.push_byte((quad / 256 % 256).to_u8()) }
+            if pad < 1 { out.push_byte((quad % 256).to_u8()) }
+            quad = 0
+            n = 0
+        }
+        if n != 0 { return .None }
+        return good(move out)
+    }
+    let at: u64 = 0
+    let k: u64 = 0
+    while k < b.len() {
+        let left = b.len() - k
+        let v = b[k].to_u64() * 65_536 + (if left > 1 { b[k + 1].to_u64() * 256 } else { 0 }) + (if left > 2 { b[k + 2].to_u64() } else { 0 })
+        for c in [t[v / 262_144], t[v / 4096 % 64], if left > 1 { t[v / 64 % 64] } else { '=' }, if left > 2 { t[v % 64] } else { '=' }] {
+            if wide > 0 && at == wide { out.push_byte('\n'); at = 0 }
+            out.push_byte(c)
+            at += 1
+        }
+        k += 3
+    }
+    if wide > 0 && at > 0 { out.push_byte('\n') }
+    good(move out)
+}
+
+/// `cmp` and `diff` of two files that are the same, and `cmp -s` of any two. How they differ is for the real ones.
+priv fn alike(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+    let hush = false
+    let files: Vec<str> = []
+    for a in args[1..] {
+        if a == "-s" && args[0] == "cmp" { hush = true } else if a.starts_with("-") { if args[0] == "cmp" || (a != "-u" && a != "-q" && a != "-r" && a != "-w" && a != "-b") { return .None } } else { files.push(a.clone()) }
+    }
+    if files.len() != 2 { return .None }
+    for f in files { if f == "-" || what_is(ctx, f)? != "" { return .None } }
+    let a = read(ctx, files[0])?
+    let b = read(ctx, files[1])?
+    let same = std.bytes.eq(a.view_of(), b.view_of())
+    if !same && !hush { return .None }
+    .Some(Out { data: std.bytes.Bytes.new(), code: if same { 0 } else { 1 } })
+}
+
 priv fn tac(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
     for a in args[1..] { if a.starts_with("-") { return .None } }
     let .Some(data) = single(ctx, args[1..].to_vec(), input)? else { return .None }
@@ -227,13 +307,13 @@ priv fn date(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock } {
 /// Only attributes, size, bytes on disk and links: much quicker.
 pub fn glance(path: str) -> Option<Vec<u64>> needs { Info } {
     let i = std.buf.filled<u64>(4, 0)
-    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 4)) != 1 { return .None }
+    if Info.read(std.bytes.of_str(path), 4, mut std.buf.slice_mut<u64>(mut i, 0, 4)) != 1 { return .None }
     .Some([i[0], i[1], i[2], i[3]])
 }
 
 pub fn look_at(path: str) -> Option<Vec<u64>> needs { Info } {
     let i = std.buf.filled<u64>(10, 0)
-    if Info.read(std.bytes.of_str(path), mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
+    if Info.read(std.bytes.of_str(path), 10, mut std.buf.slice_mut<u64>(mut i, 0, 10)) != 1 { return .None }
     let v: Vec<u64> = []
     for k in 0..10 { v.push(i[k]) }
     .Some(v)
