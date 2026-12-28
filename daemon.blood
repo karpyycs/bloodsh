@@ -26,6 +26,7 @@ const ASK_ONLY: u64 = 128
 const ASK_NOBASH: u64 = 256
 const ASK_SCRIPT: u64 = 512
 const ASK_FED: u64 = 1024
+const SAY_FEED: u64 = 8
 const SAY_OUT: u64 = 1
 const SAY_ERR: u64 = 2
 const SAY_CODE: u64 = 3
@@ -231,19 +232,28 @@ priv fn let_bash(c: Call) needs { Door } {
     Door.answer(c.client, SAY_BASH, 0, none, none, none, [], none, none, none)
 }
 
+/// For a caller that wants no Bash at all.
+priv fn refuse(c: Call, why: str, code: u64) needs { Door } {
+    let none = std.bytes.of_str("")
+    Door.say(c.client, SAY_ERR, std.bytes.of_str("${no_bash(why)}\n"))
+    Door.answer(c.client, SAY_CODE, code, none, none, none, [], none, none, none)
+}
+
 priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
     let none = std.bytes.of_str("")
     let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
     let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
     let text = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 2, c.vars)))
     let often = false
-    let .Some(sh) = shell_for(text, all, mut often) else { let_bash(c); return }
+    let strict = asked(c, ASK_NOBASH)
+    let .Some(sh) = shell_for(text, all, mut often) else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199) } else { let_bash(c) }; return }
+    sh.nobash = strict
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.login = asked(c, ASK_LOGIN)
     sh.client = c.client
     sh.old = old_folder(sh, text, cwd)
-    sh.mode = if asked(c, ASK_OFF) { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_QUICK) { "quick" } else { "" }
+    sh.mode = if asked(c, ASK_OFF) && !strict { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_QUICK) || strict { "quick" } else { "" }
     let id = "s${c.seq}"
     let log = "${sh.tmp}\\${sh.pid}-$id"
     let job = Job { cmd, cwd: cwd.clone(), timeout_ms: RAW_MS, keep: false, id }
@@ -253,18 +263,22 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
     let given: Vec<str> = []
     if asked(c, ASK_SCRIPT) && words.len() > 1 { zero = .Some(words[1].clone()); given = words[2..].to_vec() }
     let r = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: cwd.clone() }
-    if own_name(sh, text, cwd) {
+    if own_name(sh, text, cwd) && !strict {
         sh.named = var_of(text, "PWD")
         // After a `cd` the name is another, and what ran by then must not run again.
         if sh.named.contains("/.") || sh.named.ends_with("/") || sh.named.ends_with("\\") || (job.cmd.contains("cd") && could_change(job.cmd)) { let_bash(c); return }
     }
-    if sh.login {
+    if sh.login && !strict {
         // Only Bash knows what your profile sets.
         sh.known = "${sh.known} login"
     } else {
         // From here on it may have changed something, and nobody could tell what.
         if could_change(job.cmd) { Door.began(c.client) }
-        r = run_raw(sh, job, zero, given)
+        let input = nothing()
+        if asked(c, ASK_FED) { input = Input { data: part_of(c, 4, c.input), feed: .Pipe } }
+        r = run_raw(sh, job, zero, given, move input)
+        // It wants what its caller has for it, and only the caller can read that.
+        if strict && r.todo is .Whole && sh.typed && r.why.starts_with("piped stdin") { Door.answer(c.client, SAY_FEED, 0, none, none, none, [], none, none, none); return }
         let moved = if r.own is .Some(d) { d.cwd != cwd } else { r.cwd != cwd }
         if sh.named != "" && moved && !(r.todo is .Nothing) && !could_change(job.cmd) { let_bash(c); return }
     }
@@ -277,10 +291,12 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
         .Nothing => Door.answer(c.client, SAY_CODE, r.code, none, none, none, [], none, none, none),
         .Program => {
             let .Some(d) = r.own else { let_bash(c); return }
+            if asked(c, ASK_FED) { refuse(c, "piped stdin for ${d.exe}", 199); return }
             let vars = std.sys.win_build_env_block(as_from_bash(sh, text, cwd, d))
             Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
+            if strict { let why = strict_why(job.cmd, r.why); refuse(c, why, code_for(why)); return }
             // Bash cuts what a Windows program gives it for `-c` at 8 KB, and says nothing. It can read more.
             let long = r.cmd.len() > LONG_CMD
             let whole = r.todo is .Whole && !long
@@ -314,7 +330,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>) needs { std.sys.Process, std.sy
             }
         },
     }
-    if often { keep_warm(sh) }
+    if often && !strict { keep_warm(sh) }
 }
 
 /// Where a caller's numbers go. As `stats_path`, with the caller's variables.

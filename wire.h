@@ -28,6 +28,7 @@ enum {
     SAY_BASH = 4,  // nothing ran: run it with Bash yourself
     SAY_RUN = 5,   // run this yourself, see `Run`, and send back four bytes with its exit code
     SAY_BEGAN = 6, // from here on it must not run again
+    SAY_FEED = 8,  // nothing ran: ask again with all that there is to read as `input`
     SAY_START = 7, // start these programs, see `bloodsh_row` in stream.c, send back four bytes with the exit code, and wait for more
 };
 // Behind it, each with a zero at its end: the program, its command line, the folder; then its variables.

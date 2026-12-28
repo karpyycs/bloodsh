@@ -2,6 +2,7 @@
 import atexit, ctypes, json, os, re, shutil, subprocess, sys, tempfile, time, winreg
 from concurrent.futures import ThreadPoolExecutor
 from mcp_client import Mcp, stats_rows, remove, temp_dir
+from watch_bash import Watch
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
 BEGAN = time.time() - 1
@@ -231,6 +232,24 @@ def quick_mode():
         a.close()
 
 
+def no_bash():
+    """`--strict-nobash`: no Bash waits, none starts, and what only Bash can do is an error that says so."""
+    d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'a=(1 2); echo ${a[1]}'
+    for how, env in ((['--strict-nobash'], {}), ([], {'BLOODSH_NOBASH': '1'})):
+        with Watch() as seen:
+            a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
+            check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
+            for c, why in ((ARRAY, 'bash arrays'), ("trap 'echo a' EXIT", 'trap'), ('diff <(ls) <(ls)', 'process substitution <(...)'), ('bash -c "echo a"', 'bash started')):
+                r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
+            r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)
+            r = call('echo a; ' + ARRAY); check('strict: one line of two', 'bash arrays' in r and '[exit 199' in r, r)
+            r = call('python -c "print(5)"', keep=True); check('strict: keep', r.startswith('5'), r)
+            r = a.call('run_batch', cmds=['echo 1', ARRAY, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'bash arrays' in r and '3' in r, r)
+            tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
+            time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
+        check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
+
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
     key, d = r'Software\bloodsh-path-test', temp_dir('new prog ')
@@ -285,6 +304,7 @@ with ThreadPoolExecutor() as pool:
         job.result()
 new_program()
 warm()
+no_bash()
 quick_mode()
 seen_before()
 load()

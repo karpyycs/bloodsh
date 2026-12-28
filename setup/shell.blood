@@ -145,6 +145,16 @@ pub fn set_compact(on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
     write(compact_file(), [])?
 }
 
+/// With this one, Git Bash never starts.
+fn nobash_file() -> str needs { std.sys.Env } { "${target()}\\nobash" }
+pub fn is_nobash() -> bool needs { std.sys.Env, std.sys.Fs } { exists(nobash_file()) }
+
+pub fn set_nobash(on: bool) needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    if !on { if exists(nobash_file()) { std.sys.Fs.remove(nobash_file()) catch { _ => fail Oops { why: "Can't delete ${nobash_file()}." } } }; return }
+    if !exists(shell_exe()) { fail Oops { why: "Install it in an app first." } }
+    write(nobash_file(), [])?
+}
+
 /// Puts the path of the shell on the clipboard, and the program there if it isn't yet.
 pub fn copy_path(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     if !exists(shell_exe()) { put_files(p)? }

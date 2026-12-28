@@ -106,7 +106,7 @@ pub fn sourced_by(sh: Shell, cmd: str, cwd: str) -> Option<Vec<str>> needs { std
 
 /// Has a few wait, in the background. Quick when they do already.
 pub fn keep_warm(sh: Shell) needs { Warm } {
-    if sh.mode == "off" || sh.mode == "only" { return }
+    if sh.mode == "off" || sh.mode == "only" || sh.nobash { return }
     let key = std.bytes.of_str(sh.known)
     let none = std.bytes.of_str("")
     if Warm.warm(key, none, none, none, [], READY) == 0 { return }
@@ -118,7 +118,7 @@ pub fn keep_warm(sh: Shell) needs { Warm } {
 
 /// Whether one that waits can run `cmd` in `cwd`.
 pub fn may_wait(sh: Shell, cmd: str, cwd: str) -> bool needs { std.sys.Fs } {
-    if sh.mode == "off" || sh.mode == "only" || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || sourced_by(sh, cmd, cwd) is .None { return false }
+    if sh.mode == "off" || sh.mode == "only" || sh.nobash || cmd.len() > LONG_CMD || cwd.len() < 3 || cwd.len() > 240 || cwd.byte(1) != ':' || cmd.ends_with("\\") || sourced_by(sh, cmd, cwd) is .None { return false }
     let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return false }
     kind is .Dir
 }

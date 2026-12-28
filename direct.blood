@@ -9,7 +9,7 @@ const BUILTIN: [str; 66] = ["alias", "bg", "bind", "builtin", "caller", "case", 
 pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false }
 
 pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } {
-    if (sh.mode != "" && sh.mode != "quick") || job.keep || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
+    if (sh.mode != "" && sh.mode != "quick") || (job.keep && !sh.nobash) || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
     let fast = sh.mode == "quick"
     let list = parse(job.cmd) catch { _ => return .None }
     if list.len() != 1 || list[0].pipes.len() > 2 { return .None }
@@ -31,7 +31,11 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
     for a in args[1..] {
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
     }
-    let .Some(exe) = find_exe(sh, args[0], cwd) else { return .None }
+    let exe = ""
+    if find_exe(sh, args[0], cwd) is .Some(e) { exe = e } else {
+        given = batch(sh, args[0], cwd, given) ?? return .None
+        exe = shell_of_windows(sh)
+    }
     .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge })
 }
 
@@ -123,6 +127,41 @@ priv fn same_word(a: str) -> bool {
 
 /// The program Bash would find: the first in PATH, if it is a real `.exe` and no script. Git's own are not for here.
 pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
+    if !sh.nobash { return look_for(sh, name, cwd) }
+    // Bash under any name is Bash.
+    let last = std.text.ascii_lower_str(name).replace("\\", "/").split("/")
+    let w = last[last.len() - 1].clone()
+    if w.ends_with(".exe") { w = w[..w.len() - 4].clone() }
+    if has(["bash", "sh", "dash", "git-bash", "git-cmd", "mintty", "zsh", "ksh"], w) { return .None }
+    look_for(sh, name, cwd)
+}
+
+pub fn shell_of_windows(sh: Shell) -> str { "${of_vars(sh.direct, "SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe" }
+
+/// The words for `cmd.exe` that start `npm`, `npx`, `tsc` and others that are scripts for Bash with a `.cmd` for Windows
+/// beside them. Only without Bash, and only when `cmd.exe` takes each word as it is.
+pub fn batch(sh: Shell, name: str, cwd: str, given: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
+    if !sh.nobash || name == "" { return .None }
+    let found = ""
+    if name.contains("/") { found = (at(cwd, name) catch { _ => return .None }).replace("/", "\\") } else {
+        for e in sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") {
+            if found == "" && dir.len() > 0 && !(dir == sh.unix) && (std.sys.Fs.exists("$dir\\$name.cmd") catch { _ => false }) { found = "$dir\\$name" }
+        } } }
+    }
+    if found == "" { return .None }
+    if !std.text.ascii_lower_str(found).ends_with(".cmd") && !std.text.ascii_lower_str(found).ends_with(".bat") { found.push(".cmd") }
+    if !(std.sys.Fs.exists(found) catch { _ => false }) { return .None }
+    let all: Vec<str> = ["/d", "/c", "call", found]
+    for g in given { all.push(g.clone()) }
+    for w in all[3..] {
+        if w.len() == 0 { return .None }
+        for c in std.bytes.of_str(w) { if !(letter(c) || (c >= '0' && c <= '9') || c > '~' || c == ' ' || c == '-' || c == '_' || c == '.' || c == '/' || c == '\\' || c == ':' || c == '@' || c == '+' || c == '#') { return .None } }
+        if w.ends_with("\\") { return .None }
+    }
+    .Some(all)
+}
+
+priv fn look_for(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
     if name.contains("/") {
         let path = at(cwd, name) catch { _ => return .None }
         if !std.text.ascii_lower_str(path).ends_with(".exe") || (name.starts_with("/") && !(name.len() > 3 && name.byte(2) == '/')) { return .None }

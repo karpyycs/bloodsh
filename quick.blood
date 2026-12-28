@@ -108,7 +108,7 @@ struct Saved { name: str, had: Option<str> }
 /// `shut` is `< /dev/null`.
 struct Input { data: std.bytes.Bytes, pos: u64 = 0, feed: Feed, shared: bool = false, shut: bool = false }
 
-struct Part { data: Vec<u8>, state: State, end: u8 }
+struct Part { data: Vec<u8>, state: State, end: u8, why: str = "" }
 
 /// Whether `quick` might change something with it.
 pub fn could_change(cmd: str) -> bool {
@@ -134,6 +134,8 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
         for s in p.steps { st.stands.push(s.at) }
         if n + 1 == list.len() && i + 1 == list[n].pipes.len() && p.steps.len() == 1 && !p.flip && sh.client != 0 && zero is .None { st.ends_at = .Some(p.steps[0].at) }
     } }
+    // Two that read take turns.
+    if !(input.feed is .None) && !(list.len() == 1 && list[0].pipes.len() == 1) { input.shared = true }
     let late = false
     let rest = ""
     let wrote = false
@@ -323,7 +325,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
         base.dirty = []
         let parts = std.tasks.par_map_dynamic(numbered, 1) { i => part(ctx, [list[i].clone()], base, "$tag-$i") }
         for p in parts {
-            if p.end == 1u8 { fail Skip {} }
+            if p.end == 1u8 { fail Skip { why: p.why.clone() } }
             out.push_bytes(p.data)
             if p.end == 2u8 { fail Skip { late: true } }
             keep_set(mut st, p.state)
@@ -346,10 +348,11 @@ priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { 
     st.errs = ""
     let out = std.bytes.Bytes.new()
     let end = 0u8
+    let because = ""
     try {
         for i in 0..list.len() { run_chain(ctx, list[i], mut st, mut nothing(), "$tag-$i", mut out)?; if st.leave != 0u8 { break } }
-    } catch { Skip { late } => end = if late { 2u8 } else { 1u8 } }
-    Part { data: std.bytes.Bytes.into_vec(move out), state: st, end }
+    } catch { Skip { late, why, .. } => { end = if late { 2u8 } else { 1u8 }; because = why } }
+    Part { data: std.bytes.Bytes.into_vec(move out), state: st, end, why: because }
 }
 
 priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
@@ -367,7 +370,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             if last && gives_up(st, p) { st.leave = 3u8; return }
             continue
         }
-        if st.whole_pipe && !reads_all(p) { fail Skip {} }
+        if st.whole_pipe && !reads_all(p) { fail Skip { why: "a pipe of this kind after set -o pipefail" } }
         let worst: u64 = 0
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
@@ -789,7 +792,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
             part(ctx, body, own, "$tag-$i")
         }
         for p in parts {
-            if p.end == 1u8 { fail Skip {} }
+            if p.end == 1u8 { fail Skip { why: p.why.clone() } }
             out.push_bytes(p.data)
             if p.end == 2u8 { fail Skip { late: true } }
             keep_set(mut st, p.state)
@@ -956,8 +959,11 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     let feed = input.feed
     // What the caller types or pipes in is there for real programs only.
     if ctx.sh.typed && feed is .None && !input.shut && may_read(ctx, args) { fail Skip { why: "piped stdin for ${args[0]}" } }
-    if input.shared { if !own_files(ctx, args) { fail Skip {} }; feed = .None }
     let none = std.bytes.Bytes.new()
+    if input.shared {
+        // Without Bash the first that reads takes all that is left, as `cat` would.
+        if !own_files(ctx, args) { if ctx.sh.nobash { none.push_bytes(input.data.view_of()[input.pos..]); input.pos = input.data.len() } else { fail Skip {} } } else { feed = .None }
+    }
     let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
     if o.err != "" && !s.quiet {
         if st.strict { fail Skip {} }
@@ -975,7 +981,7 @@ priv fn move_to(ctx: Ctx, to: str) -> str needs { std.sys.Fs } fails { Skip } {
         if p == ".." { if parts.len() < 2 { fail Skip {} }; let _ = parts.pop() catch { _ => "" } } else if p != "." && p.len() > 0 { parts.push(p.clone()) }
         // Every folder on the way must be a real one: `..` out of a link is Bash's.
         let so_far = joined(parts)
-        if parts.len() > 1 { let k = std.sys.Fs.stat(so_far)?.kind catch { _ => fail Skip {} }; if !(k is .Dir) { fail Skip {} } }
+        if parts.len() > 1 { let k = std.sys.Fs.stat(so_far)?.kind catch { _ => fail Skip { why: "cd to a folder that is not there: $to" } }; if !(k is .Dir) { fail Skip { why: "cd to $to, which is no folder" } } }
     }
     if parts.len() < 2 { fail Skip {} }
     joined(parts)

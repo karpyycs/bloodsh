@@ -3,7 +3,7 @@ namespace setup
 
 /// The numbers are places in `apps()`, so a click means the same app however the list changes.
 @derive(Copy, Eq)
-pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More, Restart, Show(Tab), Use(u64), Restore(u64), Compact, Copy }
+pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More, Restart, Show(Tab), Use(u64), Restore(u64), Compact, NoBash, Copy }
 
 /// Two ways to use bloodsh: as an MCP server, or as the shell that an app starts by itself.
 @derive(Copy, Eq)
@@ -12,7 +12,7 @@ pub enum Tab { Mcp, Shell }
 /// One app that is here.
 struct Row { at: u64, app: App, status: Status, picture: ui.ImageId }
 
-struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, tab: Tab = .Mcp, shells: Vec<Row> = [], compact: bool = false, exe: str = "", note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
+struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, tab: Tab = .Mcp, shells: Vec<Row> = [], compact: bool = false, nobash: bool = false, exe: str = "", note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
 
 /// How high the list is, how far it is scrolled and how far it can go.
 @derive(Copy)
@@ -82,6 +82,13 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                     v.text("why", "Best left off for Code Mode and scripts.", small)
                 }
                 ui.kit.button(mut v, "flip", if s.compact { "Turn off" } else { "Turn on" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Compact)
+            }
+            v.row("nobash", ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    v.text("name", "No-Bash mode (strict)", name)
+                    v.text("why", "Never starts Git Bash. Unsupported Bash syntax returns an error.", small)
+                }
+                ui.kit.button(mut v, "flip", if s.nobash { "Turn off" } else { "Turn on" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .NoBash)
             }
         }
         v.row("path", ui.Box { h: .Fixed(PATH_H), align: .Center, gap: 12.0, style: line }) { mut v =>
@@ -172,12 +179,14 @@ fn look(mut s: State, pictures: Vec<ui.ImageId>) -> bool needs { std.sys.Env, st
     }
     let git = has_git()
     let compact = is_compact()
-    let same = git == s.git && compact == s.compact && rows.len() == s.rows.len() && using.len() == s.shells.len()
+    let nobash = is_nobash()
+    let same = git == s.git && compact == s.compact && nobash == s.nobash && rows.len() == s.rows.len() && using.len() == s.shells.len()
     if same { for i in 0..rows.len() { if rows[i].at != s.rows[i].at || rows[i].status != s.rows[i].status { same = false } } }
     if same { for i in 0..using.len() { if using[i].at != s.shells[i].at || using[i].status != s.shells[i].status { same = false } } }
     s.rows = rows
     s.shells = using
     s.compact = compact
+    s.nobash = nobash
     s.git = git
     !same
 }
@@ -203,6 +212,10 @@ fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Pro
         .Compact => {
             let on = !is_compact()
             s.note = { set_compact(on)?; if on { "Lists of files and matches are shorter now." } else { "Output is as it was again." } } catch { e => { s.bad = true; e.why } }
+        }
+        .NoBash => {
+            let on = !is_nobash()
+            s.note = { set_nobash(on)?; if on { "Git Bash is never started now." } else { "Git Bash does what bloodsh can't." } } catch { e => { s.bad = true; e.why } }
         }
         .Copy => { s.note = { copy_path(s.pack)?; "Copied. Paste it as the shell of your app." } catch { e => { s.bad = true; e.why } } }
         .Restart => {
@@ -281,12 +294,16 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
     code
 }
 
-/// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list` and `--shell-compact on|off`: the Shell tab without a window.
+/// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list`, `--shell-compact on|off` and `--shell-nobash on|off`: the Shell tab without a window.
 fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    let known = what == "--shell-install" || what == "--shell-remove" || what == "--shell-list" || (what == "--shell-compact" && (only == "on" || only == "off"))
-    if !known { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, or --shell-compact on|off."); return 2 }
+    let known = what == "--shell-install" || what == "--shell-remove" || what == "--shell-list" || ((what == "--shell-compact" || what == "--shell-nobash") && (only == "on" || only == "off"))
+    if !known { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, or --shell-compact on|off, or --shell-nobash on|off."); return 2 }
     if what == "--shell-compact" {
         { set_compact(only == "on")? } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+        return 0
+    }
+    if what == "--shell-nobash" {
+        { set_nobash(only == "on")? } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
         return 0
     }
     let code: u8 = 0

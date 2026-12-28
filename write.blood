@@ -219,7 +219,7 @@ priv fn unknown_in(s: Step) -> str {
     if s.words.len() == 0 { return "this kind of command" }
     let .Some(name) = fixed(s.words[0]) else { return "a command from a variable" }
     if name == "bash" || name == "sh" { return "$name started by the command" }
-    for w in ["trap", "exec", "time", "wait"] { if name == w { return name } }
+    for w in ["trap", "exec", "time", "wait", "select", "coproc"] { if name == w { return name } }
     if is_builtin(name) { "unsupported builtin: $name" } else { "the command $name" }
 }
 
@@ -929,10 +929,14 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>) needs { std
     for r in ran {
         let with = ctx.clone()
         for e in r.env { if e.starts_with("PATH=") { with.sh.direct = with_vars(ctx.sh.direct, [e.clone()]) } }
-        let .Some(exe) = find_exe(with.sh, r.args[0], ctx.cwd) else { fail Skip { why: "${r.args[0]}: no program that can start without Bash" } }
         let given: Vec<str> = []
         let size: u64 = 0
         for a in r.args[1..] { given.push(if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
+        let exe = ""
+        if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { exe = e } else {
+            given = batch(with.sh, r.args[0], ctx.cwd, given) ?? fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" }
+            exe = shell_of_windows(ctx.sh)
+        }
         if size > 25_000 { fail Skip { why: "more words than a program can take" } }
         let vars = with_vars(base, r.env)
         if ctx.sh.client != 0 { vars = with_vars(vars, ["_=${as_shown(if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe })}"]) }
@@ -1032,7 +1036,11 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     for a in args[from + 1..] {
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
     }
-    let .Some(exe) = find_exe(ctx.sh, args[from], ctx.cwd) else { fail Skip {} }
+    let exe = ""
+    if find_exe(ctx.sh, args[from], ctx.cwd) is .Some(e) { exe = e } else {
+        given = batch(ctx.sh, args[from], ctx.cwd, given) ?? fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" }
+        exe = shell_of_windows(ctx.sh)
+    }
     if input.data.len() > FEED_MOST { fail Skip {} }
     let c = std.sys.command(exe)
     let size: u64 = 0
@@ -1180,7 +1188,7 @@ priv fn kind_at(path: str) -> u8 needs { std.sys.Fs, Info } fails { Skip } {
     'f'
 }
 
-priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind_at(folder(path))? != 'd' { fail Skip {} } }
+priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind_at(folder(path))? != 'd' { fail Skip { why: "a file in a folder that is not there: ${folder(path)}" } } }
 
 /// The file `> f` names.
 priv fn target(ctx: Ctx, f: str) -> str needs { std.sys.Fs, Info } fails { Skip } {
@@ -1274,11 +1282,11 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std
             for i in 0..paths.len() {
                 let n = names[i]
                 match kind_at(paths[i])? {
-                    'n' => if !flags.contains("f") || n.ends_with("/") { fail Skip {} },
+                    'n' => if !flags.contains("f") || n.ends_with("/") { fail Skip { why: "rm: $n is not there" } },
                     'f' => { if n.ends_with("/") { fail Skip {} }; files.push(paths[i].clone()) },
                     _ => {
                         // Only folders inside this one, or temporary ones.
-                        if !(flags.contains("r") || flags.contains("R")) || n.contains(":") || (n.starts_with("/") && !(n.starts_with("/tmp/") && n.len() > 6)) { fail Skip {} }
+                        if !(flags.contains("r") || flags.contains("R")) || n.contains(":") || (n.starts_with("/") && !(n.starts_with("/tmp/") && n.len() > 6)) { fail Skip { why: if flags.contains("r") || flags.contains("R") { "rm -r of a folder outside of this one: $n" } else { "rm: $n is a folder" } } }
                         for part in n.split("/") { if part == "." || part == ".." { fail Skip {} } }
                         all_in(paths[i], mut files, mut dirs)?
                     },

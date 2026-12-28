@@ -20,6 +20,7 @@ pub shareable extern service Client {
 
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     let quick_flag = false
+    let nobash_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
             tell("bloodsh $VERSION\n")
@@ -27,7 +28,13 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
-        if a == "-c" || a == "-lc" || a == "-cl" || a == "-l" || (a == "--compact" && std.sys.Env.arg(1) is .Some(_)) { provide { Client } { return Client.run().to_u8() } }
+        let k: u64 = 0
+        while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick"], f) {
+            if f == "--strict-nobash" { nobash_flag = true }
+            k += 1
+        }
+        let next = std.sys.Env.arg(k) ?? ""
+        if has(["-c", "-lc", "-cl", "-l"], next) || (a == "--compact" && next != "") { provide { Client } { return Client.run().to_u8() } }
         if a == "--daemon" { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_daemon() } }
         if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
@@ -42,6 +49,10 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     }
     if quick_flag && sh.mode == "" { sh.mode = "quick" }
     if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
+    // BLOODSH_NOBASH=0 beats the flag and the file.
+    let set = std.sys.Env.var("BLOODSH_NOBASH") ?? ""
+    let file = "${folder(std.sys.Process.self_path()?)}\\nobash" catch { _ => "" }
+    if set == "1" || (set != "0" && (nobash_flag || (file != "" && (std.sys.Fs.exists(file) catch { _ => false })))) { sh.nobash = true; sh.mode = "quick" }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
@@ -63,7 +74,8 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..WORKERS { workers.push_linear(fork { work(sh, stats, queue, out) }) }
-        if Door.host(0) != 0 {
+        // Those may want Bash, so without it another does that.
+        if !sh.nobash && Door.host(0) != 0 {
             workers.push_linear(fork { hear_calls(calls) })
             for _ in 0..WORKERS { workers.push_linear(fork { work_calls(calls, shared) }) }
         }
@@ -155,7 +167,7 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
                 ok(id, "{\"protocolVersion\":${quote(v)},$info\"$VERSION\"}}")
             },
             "ping" => ok(id, "{}"),
-            "tools/list" => ok(id, "{\"tools\":$TOOLS}"),
+            "tools/list" => ok(id, "{\"tools\":${if sh.nobash { TOOLS.replace("(Git Bash on Windows)", "(bloodsh's own shell, no real Bash: no arrays, trap or <(...))") } else { TOOLS }}}"),
             "tools/call" => call(sh, id, msg.field("params")?, seq, mut note)?,
             _ => error(id, "-32601", "unknown method: $method"),
         }

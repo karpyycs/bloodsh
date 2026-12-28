@@ -32,9 +32,10 @@ pub struct Raw {
 pub const RAW_MS: u64 = 600_000
 
 /// With `zero` it is a script of that name, and `args` are its words.
-pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
+pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move input: Input) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let whole = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: job.cwd.clone() }
-    if sh.mode == "off" || changed_start(sh) { return whole }
+    if changed_start(sh) { whole.why = "BASH_ENV, SHELLOPTS or a function of Bash in the environment" }
+    if sh.mode == "off" || whole.why != "" { return whole }
     // In a script no program takes the place of Bash, so it gets other variables.
     let own: Option<Direct> = if zero is .None { direct(sh, job) } else { .None }
     if own is .Some(d) {
@@ -43,9 +44,9 @@ pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>) -> Raw ne
         for a in d.args { all.push(a.clone()) }
         if !(d.exe.ends_with("\\git.exe") && git_reads(all)) { return Raw { out: std.bytes.Bytes.new(), todo: .Program, own: own.clone() } }
     }
-    let done: Option<Out> = try { .Some(quick_with(sh, job, zero, args, nothing())?) } catch { Skip { why, .. } => { whole.why = why; .None } }
+    let done: Option<Out> = try { .Some(quick_with(sh, job, zero, args, move input)?) } catch { Skip { why, .. } => { whole.why = why; .None } }
     if move done is .Some(o) {
-        if o.late && !o.wrote { return whole }
+        if o.late && !o.wrote { whole.why = "a command that took longer than ten minutes"; return whole }
         let left = o.rest != ""
         return Raw { out: o.data.clone(), err: o.apart.clone(), code: if o.late { 124 } else { o.code }, todo: if left { .Rest } else { .Nothing }, cmd: o.rest.clone(), cwd: o.cwd.clone(), why: o.why.clone() }
     }
