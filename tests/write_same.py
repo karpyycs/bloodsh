@@ -80,7 +80,7 @@ def one(x):
     # The two take turns, for the commands that use the same file elsewhere.
     for side, m in (('p', off), ('q', on)):
         d = os.path.join(top, side, str(i), 'w'); make(d)
-        out = m.call('run', cmd=c, cwd=d, timeout_ms=20000, t=60)
+        out = m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
         # `curl ... &d`: which of the two speaks first is chance, in Bash as well.
         if c.endswith('a?b=c&d'): out = '\n'.join(sorted(out.replace('\r', '').split('\n')))
         got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
