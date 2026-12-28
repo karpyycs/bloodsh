@@ -147,3 +147,7 @@ x=a; for i in 1 2; do x="$x$i"; touch "$x"; rm nope 2>/dev/null; done; echo "$x"
 for i in 'a b' "it's" '$x'; do echo "$i" >> names; rm nope; done; cat names
 %%
 mkdir .hid && cd .hid && mkdir a && cd .. && rm nope; pwd | wc -l; cd - | wc -l
+%%
+x=/tmp/bloodsh-gl-1; mkdir -p $x; for i in b a; do echo $i > $x/$i.txt; done; cat /tmp/bloodsh-gl-1/*.txt; ls /tmp/bloodsh-gl-1/*.txt; rm -f /tmp/bloodsh-gl-1/*.txt; ls $x; rm -r $x
+%%
+mkdir -p /tmp/bloodsh-gl-2/q; echo z > /tmp/bloodsh-gl-2/q/z.txt; echo /tmp/bloodsh-gl-[2]/*/z.* /tmp/bloodsh-gl-2/n*; wc -l < /tmp/bloodsh-gl-2/q/z.txt; rm -r /tmp/bloodsh-gl-2

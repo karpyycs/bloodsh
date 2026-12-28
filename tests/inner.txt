@@ -67,3 +67,17 @@ command -v python | wc -l; f() { echo; }; command -v ls; which ls
 eval 'if true; then echo a > z1; fi; nosuch; echo b'; echo "$?"; ls
 %%
 eval 'python code.py 3'; echo $?; eval "python say.py 'a b' | grep args"; eval 'python code.py 2 || echo f'
+%%
+cd -P -- src && pwd; cd -- .. && pwd; cd -L src; pwd; cd -P ..; pwd; cd --; echo $?
+%%
+unset abc A_B; echo "[$abc]"; python -c "import os; print(os.environ.get('abc'), os.environ.get('ZED'))"; env | grep -c "^abc="
+%%
+unset ZED; ZED=2; python -c "import os; print(os.environ.get('ZED'))"
+%%
+unset ZED; export ZED=3; python -c "import os; print(os.environ.get('ZED'))"
+%%
+X=1; unset X; python -c "import os; print(os.environ.get('X'))"; echo "${X-none}"
+%%
+${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \builtin [ "$PWD" = "${ZED-}" ] || \builtin [ ! -d "${ZED-}" ] || \builtin cd -P -- "$ZED" >/dev/null || \builtin exit 126; \builtin unset -v ZED; }; echo "[$ZED]"; python -c "import os; print(os.environ.get('ZED'))"
+%%
+${BASH_VERSINFO+false}x; echo $?

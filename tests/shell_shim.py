@@ -124,6 +124,10 @@ def inner():
     subprocess.run(['cmd', '/c', 'mklink', '/J', os.path.join(d, 'jn'), os.path.join(d, 'src')], capture_output=True)
     for c in ('pwd; pwd -P; pwd -L; pwd -W; pwd -PW', 'cd deep; pwd -P', 'pwd -P >| ../cwd; cat ../cwd'): same(['-c', c], cwd=os.path.join(d, 'jn'))
     os.rmdir(os.path.join(d, 'jn'))
+    # The temporary files are `/tmp`, unless they were named in full.
+    far = '/' + d[0].lower() + d[2:].replace('\\', '/')
+    for c in (f'cd {far}/src; pwd; echo $PWD; pwd -P; cd deep; pwd; cd -; cd ../..; pwd; echo $OLDPWD', f'cd {far}; pwd >| cwd2; cat cwd2; rm cwd2; python -c "import os; print(os.getcwd(), os.environ[\'PWD\'])"', f'cd "{d}/src" && pwd && cd /tmp && pwd && cd - && pwd',
+              f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 def scripts():
     """`bash script.sh a b`"""
@@ -145,6 +149,11 @@ def claude():
         return "source " + at + " 2>/dev/null || true && export TEMP='C:\\Windows\\Temp' TMP='C:\\Windows\\Temp' && \\builtin shopt -u extglob failglob 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && _cc_keep=/c/Users && { eval " + q + more + "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ../cwd || pwd -P >| ../cwd; }"
     C = ['echo hi','ls -la','pwd','cd src && ls','grep -rn foo .','git status 2>&1 | head -3','cat a.txt | wc -l','python say.py x','python code.py 3','echo a > n1; for i in 1 2; do echo $i >> n1; done; cat n1',"cat <<'EOF'\nhi $x\nEOF",'which python | wc -l','find . -name "*.py" | xargs wc -l','nosuch_cmd x','ls nope','pkill nosuchthing','date +%Y','mkdir q && cd q && touch z && ls -a','python loop.py | head -2','env | grep ^TEMP','awk "{print NR}" a.txt','sed -n 2p a.txt','echo "it\'s"','exit 3','false','x=1; echo $x','test -f a.txt && echo y || echo n', 'git log --oneline -1 2>&1 | wc -l','for f in *.txt; do echo "$f"; done']
     twins([(['-c', wrap(c)], {}, None) for c in C], [i for i, c in enumerate(C) if not re.search('nosuch|pkill|^env|git', c)])
+    # What it does when it has no snapshot, first with another folder to go to. `-l` makes that Bash's, unless there may be none.
+    P = '${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \\builtin [ "$PWD" = "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin [ ! -d "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin cd -P -- "$__CLAUDE_CC_RETURN_TO" >/dev/null || \\builtin exit 126; \\builtin unset -v __CLAUDE_CC_RETURN_TO; }; '
+    for to in ({}, {'__CLAUDE_CC_RETURN_TO': '/' + d[0].lower() + d[2:].replace('\\', '/') + '/src'}):
+        for c in ('pwd', 'ls | head -3', 'python -c "import os; print([k for k in os.environ if k.startswith(\'__CL\')])"'):
+            w2 = P + wrap(c).split('|| true && ', 1)[1]; a, b = run(BASH, ['-c', w2], env=to, base=PLAIN), run(SH, ['--strict-nobash', '-c', '-l', w2], env=to, base=PLAIN); check(f'without a snapshot: {c} {to}', a == b, (a, b))
     # With input that nobody asks for, one that waits may take it.
     twins([(['-c', wrap(c)], {}, b'input\n') for c in ('a=(1 2); echo ${a[1]}', 'echo hi', 'cat', 'case x in [[:alpha:]]) echo b;; esac')])
 
@@ -155,7 +164,7 @@ def strict():
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'echo a >| new.txt; cat new.txt; rm new.txt', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
-    OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
+    OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     NO = {'a=(1 2); echo ${a[1]}': 'bash arrays', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'nosuch': 'nosuch: ', 'cd nope': 'nope', 'rm nope': 'nope', 'sleep 0.1 & wait': 'background', 'for ((i=0;i<3;i++)); do echo $i; done': 'for (( ... ))',
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
@@ -168,11 +177,12 @@ def strict():
             for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, [FLAG, '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
         for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, [FLAG, '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
-        for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2], r)
+        for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2] and r[2].endswith(END), r)
         r = run(SH, [FLAG, '-c', 'cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r)
         r = run(SH, [FLAG, '-c', 'echo a; echo b > side.txt; a=(1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
         r = run(SH, [FLAG, '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
         r = run(SH, [FLAG, '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
+        r = run(SH, [FLAG, '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
         # Every way to ask for it.
         A = ['-c', 'a=(1 2); echo ${a[1]}']; no = lambda r: r[0] == 199 and b'bash arrays' in r[2]
         for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)

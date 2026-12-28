@@ -45,7 +45,7 @@ You'll need 64-bit Windows and [Git for Windows](https://git-scm.com/download/wi
 2. Hit Install next to the apps you want it in.
 3. Restart the app. opencode keeps running in the background, so use the Restart opencode button or run `opencode service restart`.
 
-The MCP tab gives your agent a new tool. The Shell tab makes bloodsh the shell that opencode or Pi starts by itself. They work alone or together.
+The MCP tab gives your agent a new tool. The Shell tab makes bloodsh the shell that opencode, Claude Code or Pi starts by itself. They work alone or together.
 
 Open it again to update or remove it. Every app has its own Uninstall button.
 
@@ -53,31 +53,111 @@ Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No argu
 
 ## As your agent's shell
 
-Some agents don't call tools one by one but write scripts that start lots of shell commands, like opencode's Code Mode. For those there's `bloodsh-sh.exe`. It takes `-c "command"` just like Git's `bash.exe`, gives back the same output, errors and exit code, and gets the answer from a bloodsh that's already running.
+Your agent already has a shell tool of its own, and it starts Bash for every command. bloodsh can be that shell, so everything the agent runs gets faster without a new tool. It takes `-c "command"` or a script just like Git's `bash.exe`, gives back the same output, errors and exit code, and gets the answer from a bloodsh that's already running.
 
-Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to opencode or Pi. Remove puts back the shell you had. It's never changed unless you ask.
+Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to your app. Remove puts back the shell you had. It's never changed unless you ask.
 
-For another app, hit Copy path at the bottom and paste it where that app asks for its shell. Claude Code only takes a shell whose file is named `bash` or `sh`, so it isn't in the list.
+| App | What the installer sets |
+|---|---|
+| opencode | `"shell"` in `opencode.json` |
+| Claude Code | `CLAUDE_CODE_GIT_BASH_PATH` under `"env"` in `~/.claude/settings.json` |
+| Pi | `"shellPath"` in its `settings.json` |
+
+They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell.
 
 In milliseconds, in this repo:
 
 | | Git's `bash.exe -c` | `bloodsh-sh.exe -c` |
 |---|---|---|
-| `echo hi` | 30 | 4 |
-| `ls -la` | 53 | 4 |
-| `awk '{print $1}' README.md \| sort \| uniq -c` | 66 | 4 |
-| `grep -rn "TODO" .` | 1122 | 36 |
-| 8 different commands at once | 1143 | 56 |
+| `echo hi` | 33 | 4 |
+| `ls -la` | 48 | 4 |
+| `grep -rn "TODO" .` | 1543 | 13 |
+| a loop that writes a file for each of 27 files | 1477 | 14 |
+| a small script, `script.sh a` | 55 | 4 |
+| what Claude Code sends for `echo hi` | 77 | 7 |
+| 8 different commands at once | 1564 | 46 |
 
 Good to know:
 
-- Anything else you could give `bash.exe`, like a script, `-i` or `-e -c`, goes straight to real Git Bash. So does everything if bloodsh can't be reached.
-- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or turn it on in the Shell tab (that puts a file named `compact` beside `bloodsh-sh.exe`). Leave it off for scripts that read the output. `BLOODSH_COMPACT=0` always wins.
+- Scripts for `sh` or `bash` up to 256 KB run in bloodsh too: `bash.exe build.sh a b`.
+- What bloodsh can't do goes to real Git Bash, often to one that's already waiting. So does anything else you could give `bash.exe`, like `-i` or `-e -c`, and everything if bloodsh can't be reached.
+- Don't want Bash at all? See [No Bash at all](#no-bash-at-all).
+- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or turn it on in the Shell tab (that puts a file named `compact` beside `bloodsh-sh.exe`). Leave it off if scripts read the output, like opencode's Code Mode does. `BLOODSH_COMPACT=0` always wins.
 - `BLOODSH_QUICK=1` skips the extra checks, like `--quick`.
 - The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that).
+- opencode ends everything a failed command started. If that command had just started the background program, commands running at that moment lose it: most are run again by themselves, but one that may have changed something ends with `lost the connection` and exit code 255. Run that one again if it's safe to.
 - `bloodsh -c "command"` does the same, just a little slower to start.
 
+## No Bash at all
+
+With `--strict-nobash` bloodsh never starts Git Bash. What it can't do itself ends with an error that says why, and exit code 199 (2 for a syntax error):
+
+```
+bloodsh (--strict-nobash): bash arrays (set BLOODSH_NOBASH=0 to allow Git Bash)
+```
+
+It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Shell tab. `BLOODSH_NOBASH=0` beats all of them.
+
+- Not there: arrays, `trap`, `<(...)`, `(( ))`, background jobs, `getopts`, `[[ =~ ]]`, starting `bash` or `sh`, and programs that only come with Git Bash, like `tar` and `perl`.
+- Some errors too: a command that isn't there, `cd` or `rm` of something missing. You get the reason and 199, not Bash's own text and code.
+- Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
+- It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
+- You still need Git for Windows: some of its tools are used directly.
+- bloodsh itself never starts Bash. A program you run still can, like `git commit` with a hook.
+
 ## Commands
+
+`bloodsh.exe`:
+
+| | |
+|---|---|
+| no arguments | the MCP server; your app starts it |
+| `--version` | the version |
+| `--help`, `-h` | a short version of this |
+| `--stats [24h\|7d\|all]` | what it did and how much output it saved |
+| `--quick` | skips extra Bash compatibility checks for speed |
+| `--strict-nobash` | never starts Git Bash |
+| `-c "command"` | runs one command, like `bloodsh-sh.exe` but a little slower to start |
+| `--compact` | in front of `-c`: shorter lists of files and matches |
+| `--daemon` | answers shells in the background; they start it themselves |
+
+`sh\bash.exe` and `bloodsh-sh.exe`:
+
+| | |
+|---|---|
+| `-c "command"` | runs a command |
+| `-lc "command"` | the same with your Bash profile, so it's real Bash |
+| `script.sh a b` | runs a script |
+| `--compact` | goes first: shorter lists of files and matches |
+| `--strict-nobash` | goes first: never starts Git Bash |
+| `--quick` | goes first: skips extra checks |
+
+`bloodsh-setup.exe`, to do it without the window. Leave out the app's name for all of them:
+
+| | |
+|---|---|
+| `--list` | apps it found for MCP |
+| `--install [app]`, `--uninstall [app]` | adds or removes the MCP server |
+| `--shell-list` | apps it found for the shell |
+| `--shell-install [app]`, `--shell-remove [app]` | makes bloodsh their shell, or puts the old one back |
+| `--shell-compact on\|off` | shorter lists for every shell |
+| `--shell-nobash on\|off` | No-Bash mode for every shell |
+
+Variables:
+
+| | |
+|---|---|
+| `BLOODSH_QUICK` | `1` is `--quick`, `off` has Git Bash do everything |
+| `BLOODSH_NOBASH` | `1` is `--strict-nobash`, `0` turns it off whatever else says |
+| `BLOODSH_COMPACT` | `1` is `--compact`, `0` turns it off whatever else says |
+| `BLOODSH_GIT` | the folder of Git for Windows, if it isn't found |
+| `BLOODSH_IDLE_MS` | how long the background program waits for the next command, 30 minutes if not set |
+| `BLOODSH_PIPE` | another name for the pipe that shells use, or `off` to use none |
+| `BLOODSH_STATS` | a file for the numbers, or `off` |
+| `BLOODSH_PLAIN` | `1` leaves MCP output as it is instead of making it shorter |
+| `BLOOD_THREADS` | how many threads it may use; the installer sets 16 |
+
+### Stats
 
 See what it did and how much output it kept away from your agent:
 
@@ -87,18 +167,6 @@ bloodsh --stats 24h    # or 7d
 ```
 
 It keeps numbers, the app and the project folder's name, never your commands, and nothing leaves your PC.
-
-The installer works without the window too:
-
-```sh
-bloodsh-setup.exe --list                 # apps it found
-bloodsh-setup.exe --install opencode     # leave the name out for all of them
-bloodsh-setup.exe --uninstall opencode
-bloodsh-setup.exe --shell-list           # and the same for the Shell tab
-bloodsh-setup.exe --shell-install opencode
-bloodsh-setup.exe --shell-remove opencode
-bloodsh-setup.exe --shell-compact on     # or off
-```
 
 ## Build
 

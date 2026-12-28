@@ -83,7 +83,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 }
                 ui.kit.button(mut v, "flip", if s.compact { "Turn off" } else { "Turn on" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Compact)
             }
-            v.row("nobash", ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+            v.row("nobash", ui.Box { h: .Fixed(PATH_H), align: .Center, gap: 12.0, style: line }) { mut v =>
                 v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
                     v.text("name", "No-Bash mode (strict)", name)
                     v.text("why", "Never starts Git Bash. Unsupported Bash syntax returns an error.", small)
@@ -326,8 +326,8 @@ fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs,
     for a in apps() { if !(status(a, fresh) is .Missing) { count += 1 } }
     let using: u64 = 0
     for x in shells() { if !(shell_status(x, fresh) is .Missing) { using += 1 } }
-    // The Shell tab has the switch and the path below its apps.
-    let least = (std.num.max(using, 1) + 1).to_f32() * ROW_H + PATH_H + 10.0
+    // The Shell tab has two switches and the path below its apps.
+    let least = (std.num.max(using, 1) + 2).to_f32() * ROW_H + PATH_H * 2.0 + 10.0 - (ROW_H - 8.0)
     let git = has_git()
     // As high as the list, if the screen is. Otherwise half an app shows that there is more.
     let rest = REST_H + if git { 0.0 } else { 66.0 }

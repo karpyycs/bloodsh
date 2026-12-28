@@ -248,6 +248,8 @@ def no_bash():
             tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    for h in ('--help', '-h'):
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
 
 def new_program():

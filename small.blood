@@ -165,7 +165,7 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
         base = "$base$part/"
         shown = "$shown/$part"
     }
-    if in_tmp { "/tmp${p[tmp.len()..]}" } else { shown }
+    if in_tmp && !ctx.sh.far { "/tmp${p[tmp.len()..]}" } else { shown }
 }
 
 /// Whether a path has a `.` or `..` in it.
@@ -263,7 +263,7 @@ pub fn own_vars_shown(ctx: Ctx, args: Vec<str>, st: State, at: u64, ran: bool) -
     if !has(names, "TERM") { names.push("TERM"); values.push("xterm-256color") }
     names.push("PWD")
     values.push(where_now(ctx)?)
-    if st.old != "" { let there = ctx.clone(); there.cwd = st.old.clone(); names.push("OLDPWD"); values.push(where_now(there)?) } else if ctx.sh.old != "" { names.push("OLDPWD"); values.push(ctx.sh.old.clone()) }
+    if st.old != "" { let there = ctx.clone(); there.cwd = st.old.clone(); there.sh.far = st.far_old; names.push("OLDPWD"); values.push(where_now(there)?) } else if ctx.sh.old != "" { names.push("OLDPWD"); values.push(ctx.sh.old.clone()) }
     let had = std.text.parse_u64(level ?? "0") catch { _ => 0 }
     names.push("SHLVL")
     values.push("${if ends { had } else { had + 1 }}")

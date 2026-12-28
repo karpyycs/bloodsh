@@ -36,6 +36,8 @@ pub struct Shell {
     pub raw: bool = false
     pub split: bool = false
     pub typed: bool = false
+    /// The folder is in your temporary files and was named in full, so it is not `/tmp`.
+    pub far: bool = false
     /// `--strict-nobash`: Bash is never started. What only Bash can do ends with a line that says so.
     pub nobash: bool = false
     /// Bash as a login shell. `direct` then has what your profile sets.

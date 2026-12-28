@@ -34,7 +34,8 @@ pub const RAW_MS: u64 = 600_000
 /// With `zero` it is a script of that name, and `args` are its words.
 pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move input: Input) -> Raw needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let whole = Raw { out: std.bytes.Bytes.new(), todo: .Whole, cmd: job.cmd.clone(), cwd: job.cwd.clone() }
-    if changed_start(sh) { whole.why = "BASH_ENV, SHELLOPTS or a function of Bash in the environment" }
+    let start = start_name(sh)
+    if start != "" { whole.why = "$start in the environment" }
     if sh.mode == "off" || whole.why != "" { return whole }
     // In a script no program takes the place of Bash, so it gets other variables.
     let own: Option<Direct> = if zero is .None { direct(sh, job) } else { .None }
@@ -55,9 +56,11 @@ pub fn run_raw(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move inpu
 }
 
 /// These change how Bash starts, or are functions that may stand for any command.
-pub fn changed_start(sh: Shell) -> bool {
-    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT=", "BASH_FUNC_"] { if std.text.ascii_upper_str(e).starts_with(w) { return true } } }
-    false
+pub fn changed_start(sh: Shell) -> bool { start_name(sh) != "" }
+
+priv fn start_name(sh: Shell) -> str {
+    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT=", "BASH_FUNC_"] { if std.text.ascii_upper_str(e).starts_with(w) { return e.split("=")[0].clone() } } }
+    ""
 }
 
 /// Whether a waiting Bash does with `cmd` all that one started for it would. Its output is in files, it has

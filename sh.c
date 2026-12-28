@@ -10,21 +10,24 @@
 static HANDLE in, out, err;
 // The daemon counts what ran, also when that was Bash in here.
 static HANDLE tell;
-// --strict-nobash: Bash never starts. What it would be needed for is said instead.
-static int strict;
-static char why[400];
-#define BECAUSE(...) (snprintf(why, sizeof why, __VA_ARGS__), 0)
-
-static int refuse(int code) {
-    fprintf(stderr, "bloodsh (--strict-nobash): %s (set BLOODSH_NOBASH=0 to allow Git Bash)\n", *why ? why : "nothing answered for bloodsh.exe");
-    return code;
-}
 
 static int put(HANDLE h, const void *b, DWORD n) {
     DWORD did;
     for (const char *p = b; n; p += did, n -= did) if (!WriteFile(h, p, n, &did, NULL) || !did) return 0;
     return 1;
 }
+// --strict-nobash: Bash never starts. What it would be needed for is said instead.
+static int strict;
+static char why[400];
+#define BECAUSE(...) (snprintf(why, sizeof why, __VA_ARGS__), 0)
+
+static int refuse(int code) {
+    char say[600];
+    int n = snprintf(say, sizeof say, "bloodsh (--strict-nobash): %s (set BLOODSH_NOBASH=0 to allow Git Bash)\n", *why ? why : "bloodsh.exe did not answer");
+    if (n > 0) put(GetStdHandle(STD_ERROR_HANDLE), say, (DWORD)n);
+    return code;
+}
+
 static int get(HANDLE h, void *b, DWORD n) {
     DWORD did;
     for (char *p = b; n; p += did, n -= did) if (!ReadFile(h, p, n, &did, NULL) || !did) return 0;
@@ -627,7 +630,8 @@ static int more_of(const wchar_t *p, Task *t) {
     wchar_t *w = malloc(room * sizeof *w);
     int is_cmd = 0;
     if (!w || !*p) return BECAUSE("commands from stdin or a terminal"), -1;
-    while (*p == '-' && !is_cmd) {
+    // Those behind `-c` count too: Claude Code says `-c -l "command"`.
+    while (*p == '-') {
         if (word_of(&p, w, 1) < 0) return BECAUSE("quotes of this kind in the command line"), -1;
         if (!wcscmp(w, L"--login") || !wcscmp(w, L"--noprofile") || !wcscmp(w, L"--norc")) continue;
         if (!wcscmp(w, L"--")) break;

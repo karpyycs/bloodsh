@@ -896,6 +896,9 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         // `${1+"$@"}` is an old way to write `"$@"`.
         let all = std.bytes.of_str("1+\"$$@\"}")
         if !size && at + all.len() <= b.len() && std.bytes.eq(b[at..at + all.len()], all) { p.i = at + all.len(); w.bits.push(.All { live: false }); return }
+        // How Claude Code asks whether this is Bash or zsh, when it has no snapshot. In Bash it is `false`.
+        let kind = std.bytes.of_str("BASH_VERSINFO+false}$${ZSH_VERSION+false}")
+        if !size && at + kind.len() <= b.len() && std.bytes.eq(b[at..at + kind.len()], kind) { p.i = at + kind.len(); w.bits.push(.Text { s: "false", live: false }); return }
         // `${1}`, `${10}` and `${#}`
         if name.len() == 0 && byte(b, at) == '#' && !size { name = "#" }
         if name.len() == 0 && byte(b, at) >= '0' && byte(b, at) <= '9' {

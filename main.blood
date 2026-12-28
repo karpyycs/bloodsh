@@ -14,6 +14,30 @@ const TOOLS: str = """
 [{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
 """
 
+const HELP: str = """
+Your AI app starts it by itself, as an MCP server. All of it is optional:
+
+  --version              the version
+  --help, -h             this text
+  --stats [24h|7d|all]   what it did and how much output it saved
+  --quick                skips extra Bash compatibility checks for speed
+  --strict-nobash        never starts Git Bash; what only Bash can do is an error
+  -c "command"           runs one command like bash.exe -c (bloodsh-sh.exe starts faster);
+                         --compact, --quick and --strict-nobash go in front of it
+  --compact              with -c: shorter lists of files and matches
+  --daemon               answers shells in the background; they start it themselves
+
+Variables:
+
+  BLOODSH_NOBASH=1       as --strict-nobash; 0 beats the flag and the file `nobash`
+  BLOODSH_QUICK=1        as --quick; `off` has Git Bash do everything
+  BLOODSH_COMPACT=1      as --compact; 0 beats the flag and the file `compact`
+  BLOODSH_GIT            the folder of Git for Windows, if it isn't found
+  BLOODSH_STATS          a file for the numbers, or `off`
+
+There are more in the README: https://github.com/karpyycs/bloodsh#commands
+"""
+
 pub shareable extern service Client {
     fn run() -> i32 = "bloodsh_sh"
 }
@@ -26,19 +50,21 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
             tell("bloodsh $VERSION\n")
             return 0
         }
+        if a == "--help" || a == "-h" { tell("bloodsh $VERSION\n$HELP\n"); return 0 }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
         let k: u64 = 0
         while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick"], f) {
             if f == "--strict-nobash" { nobash_flag = true }
+            if f == "--quick" { quick_flag = true }
             k += 1
         }
         let next = std.sys.Env.arg(k) ?? ""
-        if has(["-c", "-lc", "-cl", "-l"], next) || (a == "--compact" && next != "") { provide { Client } { return Client.run().to_u8() } }
+        if has(["-c", "-lc", "-cl", "-l"], next) || (a != "--quick" && k > 0 && next != "") { provide { Client } { return Client.run().to_u8() } }
         if a == "--daemon" { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_daemon() } }
         if a == "--quick" || a == "-quick" { quick_flag = true }
     } else if std.sys.Stdio.is_tty(0) {
-        tell("bloodsh $VERSION: your AI app starts this by itself.\nbloodsh --stats [24h|7d|all] shows what it saved.\nbloodsh --quick skips extra Bash compatibility checks for speed.\n")
+        tell("bloodsh $VERSION\n$HELP\n")
         return 0
     }
     let stats = stats_path()

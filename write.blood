@@ -302,6 +302,7 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     if st.old != "" {
         let there = ctx.clone()
         there.cwd = st.old.clone()
+        there.sh.far = st.far_old
         // One with an odd name Bash spells itself.
         let name = where_now(there) catch { _ => "" }
         s.push(if name != "" { "OLDPWD=${in_quotes(name)}; " } else { "cd ${in_quotes(st.old)}; cd ${in_quotes(st.cwd.replace("\\", "/"))}; " })
@@ -495,6 +496,7 @@ pub const RESTS: u64 = 4
 priv fn write_act(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let here = ctx.clone()
     here.cwd = st.cwd.clone()
+    here.sh.far = st.far
     // Where its input, output and complaints go. What needs a file is checked before anything is made.
     let to = if s.write.len() > 0 { target(here, one(here, s.write[0].bits, mut st, "$tag-o")?)? } else { "" }
     let notes = if s.errs.len() > 0 { target(here, one(here, s.errs[0].bits, mut st, "$tag-e")?)? } else { "" }
@@ -554,6 +556,7 @@ priv fn list_text(src: str, list: Vec<Chain>) -> str { src[list[0].pipes[0].at..
 priv fn write_body(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let here = ctx.clone()
     here.cwd = st.cwd.clone()
+    here.sh.far = st.far
     if call is .Some(f) { return write_call(here, f, s, mut st, mut input, mut g, tag, mut out)? }
     if is_inner(s) { return write_inner(here, src, s, mut st, mut input, mut g, tag, mut out)? }
     match s.act {
@@ -727,6 +730,7 @@ priv fn is_hot(ctx: Ctx, g: Got, words: Vec<str>) -> bool {
 priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let here = ctx.clone()
     here.cwd = st.cwd.clone()
+    here.sh.far = st.far
     let n = p.steps.len()
     let end = p.steps[n - 1]
     if st.whole_pipe && !reads_all(p) { fail Skip { why: "pipefail with a reader that may stop early" } }
@@ -807,6 +811,7 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut input: Input, mut g: Got,
                 ran.push(Start { args: [], env: [], step: q.clone() })
                 let env: Vec<str> = []
                 let fast = ctx.sh.mode == "quick"
+                for name in own.gone { if value(own, name) is .None { env.push(name.clone()) } }
                 for name in own.shared {
                     let raw = value(own, name) ?? continue
                     if name == "PATH" && own.path != "" { env.push("PATH=${own.path}"); continue }
@@ -918,7 +923,8 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
         let kept: Vec<str> = []
         for v in all { if std.text.ascii_upper_str(v.split("=")[0].clone()) != name { kept.push(v.clone()) } }
         all = kept
-        all.push(e.clone())
+        // Only a name: it is unset.
+        if e.contains("=") { all.push(e.clone()) }
     }
     all
 }
