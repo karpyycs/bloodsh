@@ -3,20 +3,26 @@ namespace setup
 
 /// The numbers are places in `apps()`, so a click means the same app however the list changes.
 @derive(Copy, Eq)
-pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More, Restart }
+pub enum Msg { Add(u64), Remove(u64), AddAll, RemoveAll, GetGit, More, Restart, Show(Tab), Use(u64), Restore(u64), Compact, Copy }
+
+/// Two ways to use bloodsh: as an MCP server, or as the shell that an app starts by itself.
+@derive(Copy, Eq)
+pub enum Tab { Mcp, Shell }
 
 /// One app that is here.
 struct Row { at: u64, app: App, status: Status, picture: ui.ImageId }
 
-struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
+struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, tab: Tab = .Mcp, shells: Vec<Row> = [], compact: bool = false, exe: str = "", note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
 
 /// How high the list is, how far it is scrolled and how far it can go.
 @derive(Copy)
 struct Place { key: u64 = 0, view: f32 = 0.0, at: f32 = 0.0, most: f32 = 0.0 }
 
 const ROW_H: f32 = 60.0
-/// The title, the buttons and the space around them.
-const REST_H: f32 = 24.0 * 2.0 + 52.0 + 18.0 * 2.0 + 34.0
+/// The title, the tabs, the buttons and the space around them.
+const REST_H: f32 = 24.0 * 2.0 + 52.0 + 18.0 * 3.0 + 38.0 + 34.0
+/// The bar with the path: a long one takes two lines.
+const PATH_H: f32 = 72.0
 /// How often the window looks again at what is installed.
 const LOOK_NS: u64 = 1_000_000_000
 
@@ -38,7 +44,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
         v.col("top", ui.Box { gap: 2.0 }) { mut v =>
             v.text("title", "bloodsh ${s.pack.version()}", title)
             let on = s.rows.len() - missing(s)
-            v.text("sub", if s.rows.len() == 0 { "Looking for your apps." } else if on == 0 { "Pick the apps that should use it." } else if on == s.rows.len() { "Installed in every app here." } else { "Installed in $on of ${s.rows.len()} apps." }, small)
+            v.text("sub", if s.tab is .Shell { "Makes it the shell that an app starts for its own commands." } else if s.rows.len() == 0 { "Looking for your apps." } else if on == 0 { "Pick the apps that should use it." } else if on == s.rows.len() { "Installed in every app here." } else { "Installed in $on of ${s.rows.len()} apps." }, small)
         }
         if !s.git {
             v.row("git", ui.Box { h: .Fixed(48.0), align: .Center, gap: 12.0, style: line }) { mut v =>
@@ -46,6 +52,46 @@ fn draw(s: State, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "get", "Get it", ui.kit.ButtonStyle {}, .Dark, .GetGit)
             }
         }
+        v.row("tabs", ui.Box { h: .Fixed(38.0), align: .Center, gap: 4.0, style: v.style(ui.Style { radius: 9.0, bg: .Some(t.surface), pad: ui.Insets.xy(4.0, 0.0) }) }) { mut v =>
+            ui.kit.button(mut v, "mcp", "MCP", ui.kit.ButtonStyle { kind: if s.tab is .Mcp { .Secondary } else { .Ghost }, fill: true }, .Dark, .Show(.Mcp))
+            ui.kit.button(mut v, "shell", "Shell", ui.kit.ButtonStyle { kind: if s.tab is .Shell { .Secondary } else { .Ghost }, fill: true }, .Dark, .Show(.Shell))
+        }
+        if s.tab is .Shell {
+        v.scroll("shells", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            if s.shells.len() == 0 { v.text("none", "This works with opencode and Pi. Open yours once and it shows up here.", small) }
+            for r in s.shells {
+                v.row_ix(r.at, ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+                    if r.picture.is_none() {
+                        v.col("tile", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), justify: .Center, style: tile }) { mut v => v.text_box("l", std.text.ascii_upper_str(r.app.name[0..1].clone()), .Fill, .Hug, letter) }
+                    } else { v.image("picture", ui.Size { w: 32.0, h: 32.0 }, r.picture) }
+                    v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        v.text("name", r.app.name, name)
+                        match r.status {
+                            .Installed => v.text("status", "Runs its commands in bloodsh", good)
+                            .Old => v.text("status", "Update available", old)
+                            _ => v.text("status", "Uses its own shell", small)
+                        }
+                    }
+                    if r.status is .Installed || r.status is .Old { ui.kit.button(mut v, "remove", "Remove", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Restore(r.at)) }
+                    if r.status is .Ready || r.status is .Old { ui.kit.button(mut v, "add", if r.status is .Old { "Update" } else { "Install" }, ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Use(r.at)) }
+                }
+            }
+            v.row("compact", ui.Box { h: .Fixed(ROW_H - 8.0), align: .Center, gap: 12.0, style: line }) { mut v =>
+                v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                    v.text("name", "Compact shell output", name)
+                    v.text("why", "Best left off for Code Mode and scripts.", small)
+                }
+                ui.kit.button(mut v, "flip", if s.compact { "Turn off" } else { "Turn on" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Compact)
+            }
+        }
+        v.row("path", ui.Box { h: .Fixed(PATH_H), align: .Center, gap: 12.0, style: line }) { mut v =>
+            v.col("words", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                v.text("for", "For any other app", name)
+                v.text("exe", s.exe, small)
+            }
+            ui.kit.button(mut v, "copy", "Copy path", ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .Copy)
+        }
+        } else {
         v.row("list", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
         v.scroll("apps", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
             if s.rows.len() == 0 { v.text("none", "No supported app found yet. Open yours once and it shows up here.", small) }
@@ -79,10 +125,12 @@ fn draw(s: State, mut v: ui.View<Msg>) {
             }
         }
         }
+        }
         v.row("end", ui.Box { h: .Fixed(34.0), align: .Center, gap: 8.0 }) { mut v =>
             v.text_box("note", s.note, .Fill, .Hug, if s.bad { red } else { small })
             if s.restart { ui.kit.button(mut v, "restart", "Restart opencode", ui.kit.ButtonStyle { kind: .Primary }, .Dark, .Restart) }
             let below = below(s)
+            if s.tab is .Shell { return }
             if below > 0 && s.note == "" && !s.restart { ui.kit.button(mut v, "more", if below == 1 { "1 more below" } else { "$below more below" }, ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .More) }
             if s.rows.len() - missing(s) > 1 && !s.restart { ui.kit.button(mut v, "none", "Uninstall all", ui.kit.ButtonStyle { kind: .Ghost }, .Dark, .RemoveAll) }
             if waiting(s) > 1 { ui.kit.button(mut v, "all", if missing(s) == 0 { "Update all" } else { "Install all" }, ui.kit.ButtonStyle { kind: .Secondary }, .Dark, .AddAll) }
@@ -117,10 +165,19 @@ fn look(mut s: State, pictures: Vec<ui.ImageId>) -> bool needs { std.sys.Env, st
         let now = status(all[i], fresh)
         if !(now is .Missing) { rows.push(Row { at: i, app: all[i].clone(), status: now, picture: pictures[i] }) }
     }
+    let using: Vec<Row> = []
+    for x in shells() {
+        let now = shell_status(x, fresh)
+        if !(now is .Missing) { using.push(Row { at: x.at, app: x.app.clone(), status: now, picture: pictures[x.at] }) }
+    }
     let git = has_git()
-    let same = git == s.git && rows.len() == s.rows.len()
+    let compact = is_compact()
+    let same = git == s.git && compact == s.compact && rows.len() == s.rows.len() && using.len() == s.shells.len()
     if same { for i in 0..rows.len() { if rows[i].at != s.rows[i].at || rows[i].status != s.rows[i].status { same = false } } }
+    if same { for i in 0..using.len() { if using[i].at != s.shells[i].at || using[i].status != s.shells[i].status { same = false } } }
     s.rows = rows
+    s.shells = using
+    s.compact = compact
     s.git = git
     !same
 }
@@ -140,6 +197,14 @@ fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Pro
             if !s.bad { s.note = "Gone from every app. Restart them." }
         }
         .More => {}
+        .Show(tab) => { s.tab = tab; s.note = "" }
+        .Use(i) => { for x in shells() { if x.at == i { use_shell(mut s, x) } } }
+        .Restore(i) => { for x in shells() { if x.at == i { restore(mut s, x) } } }
+        .Compact => {
+            let on = !is_compact()
+            s.note = { set_compact(on)?; if on { "Lists of files and matches are shorter now." } else { "Output is as it was again." } } catch { e => { s.bad = true; e.why } }
+        }
+        .Copy => { s.note = { copy_path(s.pack)?; "Copied. Paste it as the shell of your app." } catch { e => { s.bad = true; e.why } } }
         .Restart => {
             s.restart = false
             let ok = Win.restart(std.bytes.of_str(opencode())) == 1
@@ -165,6 +230,14 @@ fn after(mut s: State, app: App) needs { std.sys.Env, std.sys.Fs } { if app.name
 
 fn take_out(mut s: State, app: App) needs { Win, std.sys.Env, std.sys.Fs } {
     s.note = { remove(app)?; after(mut s, app); "Uninstalled from ${app.name}. Restart it." } catch { e => { s.bad = true; e.why } }
+}
+
+fn use_shell(mut s: State, x: ShellApp) needs { Win, std.sys.Env, std.sys.Fs } {
+    s.note = { shell_install(x, s.pack)?; after(mut s, x.app); if s.restart { "Set. A restart stops what opencode is doing." } else { "Set in ${x.app.name}. Restart it to use bloodsh." } } catch { e => { s.bad = true; e.why } }
+}
+
+fn restore(mut s: State, x: ShellApp) needs { Win, std.sys.Env, std.sys.Fs } {
+    s.note = { shell_remove(x)?; after(mut s, x.app); "${x.app.name} has its old shell back. Restart it." } catch { e => { s.bad = true; e.why } }
 }
 
 /// The app's logo from the pack, or else the picture of its program.
@@ -193,8 +266,9 @@ pub fn main() -> u8 needs { std.sys.Host } {
 /// `--install [app]` and `--uninstall [app]`: the same without a window. No app means all that are here.
 fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let only = std.sys.Env.arg(1) ?? ""
+    if what.starts_with("--shell-") { return quiet_shell(what, only, pack) }
     let code: u8 = if what == "--install" || what == "--uninstall" || what == "--list" { 0 } else { 2 }
-    if code != 0 { std.sys.Stdio.eprintln("Use --install, --uninstall or --list, and the name of an app if you want just one.") }
+    if code != 0 { std.sys.Stdio.eprintln("Use --install, --uninstall or --list, and the name of an app if you want just one. --shell-install, --shell-remove and --shell-list do the same for the shell of an app.") }
     let fresh = current(pack)
     for a in apps() {
         let now = status(a, fresh)
@@ -207,22 +281,48 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
     code
 }
 
+/// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list` and `--shell-compact on|off`: the Shell tab without a window.
+fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let known = what == "--shell-install" || what == "--shell-remove" || what == "--shell-list" || (what == "--shell-compact" && (only == "on" || only == "off"))
+    if !known { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, or --shell-compact on|off."); return 2 }
+    if what == "--shell-compact" {
+        { set_compact(only == "on")? } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+        return 0
+    }
+    let code: u8 = 0
+    let fresh = current(pack)
+    for x in shells() {
+        let now = shell_status(x, fresh)
+        if now is .Missing || (only != "" && std.text.ascii_upper_str(only) != std.text.ascii_upper_str(x.app.name)) { continue }
+        let said = {
+            if what == "--shell-install" { shell_install(x, pack)?; "installed" } else if what == "--shell-list" { if now is .Ready { "ready" } else if now is .Old { "old" } else { "installed" } } else if now is .Ready { "not installed" } else { shell_remove(x)?; "removed" }
+        } catch { e => { code = 1; e.why } }
+        if what != "--shell-list" && x.app.name == "opencode" && (said == "installed" || said == "removed") && exists(opencode()) { said = "$said, now run: opencode service restart" }
+        std.sys.Stdio.write_out("${x.app.name}: $said\n") catch { _ => {} }
+    }
+    code
+}
+
 fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     let count: u64 = 0
     let fresh = current(pack)
     for a in apps() { if !(status(a, fresh) is .Missing) { count += 1 } }
+    let using: u64 = 0
+    for x in shells() { if !(shell_status(x, fresh) is .Missing) { using += 1 } }
+    // The Shell tab has the switch and the path below its apps.
+    let least = (std.num.max(using, 1) + 1).to_f32() * ROW_H + PATH_H + 10.0
     let git = has_git()
     // As high as the list, if the screen is. Otherwise half an app shows that there is more.
     let rest = REST_H + if git { 0.0 } else { 66.0 }
     let room = std.num.max(((Win.room().to_f32() - 60.0 - rest) / ROW_H).to_u64(), 3)
-    let h = rest + if count <= room { std.num.max(count, 1).to_f32() * ROW_H } else { (room - 1).to_f32() * ROW_H + ROW_H / 2.0 }
+    let h = rest + if count <= room { std.num.max(count.to_f32() * ROW_H, least) } else { (room - 1).to_f32() * ROW_H + ROW_H / 2.0 }
     let hidden = std.sys.Env.var("BLOODSH_SETUP_SHOT") is .Some(_)
     let sh = ui.Window.open(460.0, h, "bloodsh setup", .Dark, if hidden { .Headless {} } else { .Standard { min_w_pt: 400.0, min_h_pt: 260.0 } })
     if !sh.is_open() { return 2 }
     defer sh.close()
     let pictures: Vec<ui.ImageId> = []
     for a in apps() { let one = picture(a, pack, mut sh); pictures.push(one) }
-    let s = State { pack: pack.clone(), rows: [], git }
+    let s = State { pack: pack.clone(), rows: [], git, exe: shell_exe(), tab: if (std.sys.Env.var("BLOODSH_SETUP_TAB") ?? "") == "shell" { .Shell } else { .Mcp } }
     let _ = look(mut s, pictures)
     let looked = std.sys.Clock.now()
     let w = ui.Scene.new<Msg>(460.0, h)

@@ -109,6 +109,32 @@ end:
     return did;
 }
 
+// Puts text on the clipboard. Another program can have it open for a moment, so this tries for half a second.
+int32_t setup_copy(const uint8_t *s, size_t len) {
+    int32_t ok = 0;
+    wchar_t *w = widen(s, len);
+    size_t bytes = w ? (wcslen(w) + 1) * sizeof *w : 0;
+    // The clipboard needs an owner. This window is never shown.
+    HWND owner = w ? CreateWindowExW(0, L"STATIC", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, NULL, NULL) : NULL;
+    HGLOBAL mem = owner ? GlobalAlloc(GMEM_MOVEABLE, bytes) : NULL;
+    void *to = mem ? GlobalLock(mem) : NULL;
+    if (to) {
+        memcpy(to, w, bytes);
+        GlobalUnlock(mem);
+        for (int i = 0; i < 25 && !ok; i++) {
+            if (!OpenClipboard(owner)) { Sleep(20); continue; }
+            // From here on the memory is the clipboard's.
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, mem)) { ok = 1; mem = NULL; }
+            CloseClipboard();
+            break;
+        }
+    }
+    if (mem) GlobalFree(mem);
+    if (owner) DestroyWindow(owner);
+    free(w);
+    return ok;
+}
+
 // Runs `<exe> service restart`. Returns 1 if that went well within 30 s. The console it gets is hidden,
 // and the service it starts shares it: with none, that one would open a window.
 int32_t setup_restart(const uint8_t *exe, size_t len) {

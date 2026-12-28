@@ -45,6 +45,8 @@ You'll need 64-bit Windows and [Git for Windows](https://git-scm.com/download/wi
 2. Hit Install next to the apps you want it in.
 3. Restart the app. opencode keeps running in the background, so use the Restart opencode button or run `opencode service restart`.
 
+The MCP tab gives your agent a new tool. The Shell tab makes bloodsh the shell that opencode or Pi starts by itself. They work alone or together.
+
 Open it again to update or remove it. Every app has its own Uninstall button.
 
 Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No arguments needed.
@@ -53,11 +55,9 @@ Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No argu
 
 Some agents don't call tools one by one but write scripts that start lots of shell commands, like opencode's Code Mode. For those there's `bloodsh-sh.exe`. It takes `-c "command"` just like Git's `bash.exe`, gives back the same output, errors and exit code, and gets the answer from a bloodsh that's already running.
 
-The installer puts it in place but doesn't change your shell. To use it in opencode, add this to `opencode.json`:
+Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to opencode or Pi. Remove puts back the shell you had. It's never changed unless you ask.
 
-```json
-"shell": "C:\\Users\\YOURNAME\\.bloodsh\\bloodsh-sh.exe"
-```
+For another app, hit Copy path at the bottom and paste it where that app asks for its shell. Claude Code only takes a shell whose file is named `bash` or `sh`, so it isn't in the list.
 
 In milliseconds, in this repo:
 
@@ -72,7 +72,7 @@ In milliseconds, in this repo:
 Good to know:
 
 - Anything else you could give `bash.exe`, like a script, `-i` or `-e -c`, goes straight to real Git Bash. So does everything if bloodsh can't be reached.
-- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or put an empty file named `compact` beside `bloodsh-sh.exe`. Leave it off for scripts that read the output. `BLOODSH_COMPACT=0` always wins.
+- Output is never shortened or changed. If you do want the shorter lists of files and matches from MCP mode, start it with `--compact`, set `BLOODSH_COMPACT=1`, or turn it on in the Shell tab (that puts a file named `compact` beside `bloodsh-sh.exe`). Leave it off for scripts that read the output. `BLOODSH_COMPACT=0` always wins.
 - `BLOODSH_QUICK=1` skips the extra checks, like `--quick`.
 - The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that).
 - `bloodsh -c "command"` does the same, just a little slower to start.
@@ -94,6 +94,10 @@ The installer works without the window too:
 bloodsh-setup.exe --list                 # apps it found
 bloodsh-setup.exe --install opencode     # leave the name out for all of them
 bloodsh-setup.exe --uninstall opencode
+bloodsh-setup.exe --shell-list           # and the same for the Shell tab
+bloodsh-setup.exe --shell-install opencode
+bloodsh-setup.exe --shell-remove opencode
+bloodsh-setup.exe --shell-compact on     # or off
 ```
 
 ## Build

@@ -116,8 +116,12 @@ pub fn status(a: App, fresh: bool) -> Status needs { std.sys.Env, std.sys.Fs } {
         if !has { continue }
         return if fresh { .Installed } else { .Old }
     }
-    for s in a.found.split("|") { if exists(if s == "" { a.folder() } else { full(s) }) { return .Ready } }
-    .Missing
+    if a.here() { .Ready } else { .Missing }
+}
+
+fn App.here(a: App) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for s in a.found.split("|") { if exists(if s == "" { a.folder() } else { full(s) }) { return true } }
+    false
 }
 
 pub fn install(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
@@ -146,8 +150,14 @@ pub fn remove(a: App) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     for f in a.files() { if exists(f) { save(f, edit(a, f, false)?)? } }
     if a.rule() is .Some(path) && exists(path) { save(path, if a.own_rule { "" } else { line_end(without_block(read_text(path)?, MARK_BEGIN, MARK_END)) })? }
     if a.skill() { clear("$dir\\skills\\bloodsh") }
+    clean_up()
+}
+
+/// Takes the programs away when nothing uses them any more, neither as a server nor as a shell.
+fn clean_up() needs { Win, std.sys.Env, std.sys.Fs } {
     for other in apps() { let s = status(other, true); if s is .Installed || s is .Old { return } }
-    // Nothing uses it any more. An open app can still hold a file; the next install cleans up.
+    if shell_used() { return }
+    // An open app can still hold a file; the next install cleans up.
     clear(target())
     on_path(false)
 }
@@ -158,6 +168,7 @@ pub extern service Win {
     fn path(dir: [u8], key: [u8], add: i32) -> i32 = "setup_path"
     fn room() -> i32 = "setup_room"
     fn restart(exe: [u8]) -> i32 = "setup_restart"
+    fn copy(text: [u8]) -> i32 = "setup_copy"
 }
 
 /// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.
@@ -204,11 +215,10 @@ fn edit(a: App, file: str, add: bool) -> str needs { std.sys.Env, std.sys.Fs } f
     let bad = Oops { why: "${a.name} has its MCP servers written in a way this can't change safely. Nothing was changed." }
     match a.kind {
         .Json => {
-            if exists("${file}c") { fail Oops { why: "${a.name} uses ${file}c. Rename it to .json (without comments) first." } }
-            if old.trim() == "" { old = if a.fresh == "" { "{}" } else { a.fresh.clone() } }
+            old = json_text(a, file)?
             // Crush reads this as Bash would, where a backslash means something else.
             if a.name == "Crush" { exe = exe.replace("\\\\", "/") }
-            let new = put_json(old, a.keys(), if add { a.entry.replace("EXE", exe).replace("ENV", ENV) } else { "" }) catch { _ => fail Oops { why: "${a.name}'s settings have a mistake or a comment in them, so nothing was changed: $file" } }
+            let new = put_json(old, a.keys(), if add { a.entry.replace("EXE", exe).replace("ENV", ENV) } else { "" }) catch { _ => fail mistake(a, file) }
             if new == "{}" { "" } else { pretty(new)? }
         }
         .Toml => {
@@ -230,6 +240,15 @@ fn edit(a: App, file: str, add: bool) -> str needs { std.sys.Env, std.sys.Fs } f
         }
     }
 }
+
+/// The app's JSON settings, or what new ones start with.
+fn json_text(a: App, file: str) -> str needs { std.sys.Fs } fails { Oops } {
+    if exists("${file}c") { fail Oops { why: "${a.name} uses ${file}c. Rename it to .json (without comments) first." } }
+    let old = if exists(file) { read_text(file)? } else { "" }
+    if old.trim() != "" { old } else if a.fresh == "" { "{}" } else { a.fresh.clone() }
+}
+
+fn mistake(a: App, file: str) -> Oops { Oops { why: "${a.name}'s settings have a mistake or a comment in them, so nothing was changed: $file" } }
 
 /// Hermes: one entry of the map `mcp_servers`, indented like the ones already there.
 fn yaml_map(old: str, exe: str) -> Option<str> {
