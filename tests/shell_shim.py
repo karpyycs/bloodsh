@@ -130,7 +130,7 @@ def inner():
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 # Where Bash still takes over in `native.txt`.
-NOT_YET = re.compile(r"c=nosuch|c=trap|<<E \\\n|a \\$|timeout 5 nosuch|trap|xe9|alpha|\$\{a\[@\]:1|declare -A|a\[5\]|\[2\]=|BASH_SOURCE|a\[0\]\+=|export a;|local_g|a=\(false\)|cat a.txt; timeout|\$\{a\[3\]|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
+NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|<<E \\\n|a \\$|timeout 5 nosuch|trap|xe9|alpha|declare -A|BASH_SOURCE|export a;|a=\(false\)|cat a.txt; timeout|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
 NEAR = {'inc.sh': 'echo x\nnosuch\n', 'crlf.txt': 'a\r\nb\r\n', 'crlf.py': 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n', 'count.py': 'open("runs.txt", "a").write("x")\nprint("k")\n'}
 def natively():
     """What needed Bash once: complaints of Bash and its tools, `$SHELL`, `sleep`, `\\u`, programs in `$(...)`, arrays. None may start for them."""
@@ -182,7 +182,7 @@ def strict():
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
-    NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]:1}': 'array slicing', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
+    NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]

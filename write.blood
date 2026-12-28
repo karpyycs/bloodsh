@@ -251,7 +251,7 @@ priv fn blank(w: Word) -> Word {
 
 /// Whether a sum in there sets something: then it matters what comes first.
 priv fn any_changes(words: Vec<Word>) -> bool {
-    for w in words { for b in w.bits { match b { .Sum { expr } => if sum_sets(expr) { return true }, .Cut { op, text, to, .. } => if op == ":" && (sum_sets(text) || sum_sets(to)) { return true }, .Item { index, .. } => if sum_sets(index) { return true }, _ => {} } } }
+    for w in words { for b in w.bits { match b { .Sum { expr } => if sum_sets(expr) { return true }, .Cut { name, op, text, to, .. } => if sum_sets(name) || op == ":" && (sum_sets(text) || sum_sets(to)) { return true }, .Item { index, .. } => if sum_sets(index) { return true }, .Size { name } => if sum_sets(name) { return true }, _ => {} } } }
     false
 }
 
@@ -261,7 +261,7 @@ priv fn run_ahead(ctx: Ctx, src: str, mut p: Pipe, mut st: State, mut input: Inp
     for k in 0..p.steps.len() {
         let s = p.steps[k].clone()
         if any_changes(s.words) || any_changes(s.input) || any_changes(s.write) { return "a sum that sets something beside $$(...)" }
-        for x in s.sets { if any_changes(words_in(x)) || sum_sets(x.index) { return "a sum that sets something beside $$(...)" } }
+        for x in s.sets { if any_changes(words_in(x)) || sum_sets(x.index) || sum_sets(std.text.join(x.places, " ")) { return "a sum that sets something beside $$(...)" } }
         let cur = st.clone()
         let words = s.words.clone()
         let why = ahead(ctx, src, s, mut words, cur, mut st, mut input, mut g, "$tag-a$k", mut out)?
@@ -537,7 +537,7 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     let s = ""
     if from is .Some(d) { if d != st.cwd { s.push("cd ${in_quotes(st.cwd.replace("\\", "/"))}; ") } }
     s.push(st.extra)
-    for k in 0..st.names.len() { s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}=${in_text(st.values[k])}; ") }
+    for k in 0..st.names.len() { if st.values[k] == NO_VALUE { s.push("unset ${st.names[k]}; "); continue }; s.push("${if has(st.shared, st.names[k]) { "export " } else { "" }}${st.names[k]}=${in_text(st.values[k])}; ") }
     for n in st.shared { if value(st, n) is .None { s.push("export $n; ") } }
     for n in st.gone { if value(st, n) is .None { s.push("unset $n; ") } }
     for f in st.funcs { s.push("${f.src}; ") }
@@ -1078,7 +1078,7 @@ priv fn write_call(here: Ctx, f: Func, s: Step, mut st: State, mut input: Input,
         g.made += 1
         let name = "__bloodsh_${g.made}"
         let own = ""
-        for v in st.saved { own.push(" ${v.name}"); if raw_value(st, v.name) is .Some(x) { own.push("=${in_text(x)}") } }
+        for v in st.saved { own.push(" ${v.name}"); if raw_value(st, v.name) is .Some(x) { if x != NO_VALUE { own.push("=${in_text(x)}") } } }
         let r = "$name() { ${if own != "" { "local$own; " } else { "" }}$rest\n}; ${with_code(st)}$name"
         for a in st.args { r.push(" ${in_quotes(a)}") }
         rest = r

@@ -688,3 +688,45 @@ python code.py 3 | cat; trap : EXIT; echo ${PIPESTATUS[@]}
 python code.py 3 | cat && trap : EXIT; ! python code.py 2; type trap; echo ${PIPESTATUS[@]}
 %%
 python code.py 3 | grep -P '(?<=x)y' | cat; echo ${PIPESTATUS[@]}
+%%
+a=(one two three four); echo "${a[@]:1:2} ${a[-1]} ${#a[0]}"; echo ${a[@]: -2} "${a[*]:1:2}" "[${a[@]:9}]" "${a[@]:1}" "${a[@]::2}"
+%%
+a=(a b c d); for i in "${a[@]:1:2}"; do echo "<$i>"; done; for i in "${a[*]:1:2}"; do echo "<$i>"; done; for i in "${a[@]:9}"; do echo no; done; i=1; echo ${a[i]} ${a[$i+1]} ${a[@]:i:1} ${a[@]:$i}; echo "x${a[@]:1}y"; q=("${a[@]:1}" new); echo ${#q[@]}
+%%
+b=([5]=x [2]=y z); echo "${b[@]:3:1}|${b[@]: -2:1}|${#b[@]}|${!b[@]}|${b[3]}|${b[@]:0:2}|${b[0]}|${b[-1]}"; unset "b[5]"; echo "${!b[@]} ${b[-1]}"; b+=(n); echo "${!b[@]}"; b+=([9]=k l); echo "${!b[@]}"; for i in "${!b[@]}"; do echo "$i=${b[$i]}"; done
+%%
+f(){ local a; echo "u:${a-unset} ${#a[@]} [${!a[@]}]"; a+=(1); echo ${#a[@]}; local b=; b+=(1); echo ${#b[@]}; local -a c; c+=(q); echo ${#c[@]}; local d; d=5; echo $d ${d[0]}; }; a=(9 9); f; echo ${#a[@]} ${b-none}
+%%
+set -- p q r s; echo "${@:2}" "|${@:2:2}|${@: -1}|${*:3}|${@:1:0}|${@:9}"; for x in "${@:2}"; do echo "<$x>"; done; f(){ shift; echo "${@:2}" "${@}" ${*} "${#@}"; }; f 1 2 3 4
+%%
+a=(foo barbar baz); echo ${#a[1]} ${#a[9]} "${a[1]:0:1}" "${a[7]:-dflt}" "${a[1]/b/X}" "${a[2]%z}" ${a[-1]:1}; a[1]+=ZZ; echo ${a[1]}; a[8]+=n; echo "${a[@]}" ${#a[@]}
+%%
+declare -a z; z+=(1); echo ${#z[@]}; declare -a z; echo ${#z[@]}; declare -a y; echo ${#y[@]} "[${y[@]}]"; y[3]=q; echo "${!y[@]}"
+%%
+u=; echo "e:${#u[@]} ${u[0]-un}"; u+=(w); echo ${#u[@]}; e=(); echo "${e[@]:0:2}|"; a=(0 1 2 3); unset "a[-1]"; echo "${!a[@]}"; unset "a[0]"; echo "$a|${a-un}|${a[@]}"; a=v; echo "${a[@]}"; x=(${a[@]:0:2}); echo ${#x[@]}
+%%
+a=(1 2 3); a[-1]=z; echo ${a[@]}; a[5]=w; echo ${#a[@]} "${!a[@]}" "${a[@]}"; a[4]=; echo ${#a[@]} "[${a[4]}]"; a[1+1]=q; i=0; a[i++]=r; a[i++]=s; echo $i "${a[@]}"
+%%
+a=([2]=x y); python -c 'print(1)'; a+=(z); echo "${!a[@]}" ${a[4]}; for k in "${!a[@]}"; do python say.py $k ${a[k]} 2>/dev/null; done
+%%
+a=([2]=x "y z"); f(){ local q; q+=(1); type trap; echo "${!a[@]} ${#q[@]} ${a[3]}"; }; python -c 'print(1)'; f; trap : EXIT; echo "${!a[@]}" "${a[@]}"
+%%
+f(){ local q r=(); python -c 'print(1)'; trap : EXIT; echo "${q-unset} ${#r[@]}"; q+=(1); echo ${#q[@]}; }; f
+%%
+args=(-n); args+=(-e "s/one/1 2/p"); args[${#args[@]}]=a.txt; sed "${args[@]}"; printf '%s,' "${args[@]:1}"; echo; echo "last ${args[${#args[@]}-1]}" "${args[@]: -1}"
+%%
+a=(1 2 3 4 5); s=0; for v in "${a[@]:1:3}"; do ((s+=v)); done; echo $s; ((a[10]=7)); echo ${#a[@]} ${a[-1]}; echo $((a[-1]+a[0])) $((${a[-1]}+${#a[1]}))
+%%
+a=("x y" z); echo ${a[@]:0:1}; for w in ${a[@]:0:1}; do echo "<$w>"; done; printf '<%s>' "${a[@]: -1}" "${!a[@]}"; echo
+%%
+stack=(); stack+=(a); stack+=(b); echo ${stack[-1]}; unset 'stack[-1]'; echo ${#stack[@]} ${stack[@]}; unset 'stack[0]'; echo ${#stack[@]}; stack+=(n); echo "${!stack[@]}"
+%%
+a=(1 2 3); unset a; echo "${#a[@]}[${a[@]}]"; a[2]=x; b=("${a[@]}"); echo "${!a[@]} ${!b[@]}"; [[ ${#b[@]} -eq 1 && -n ${a[2]} ]] && echo ok; [ -z "${a[0]}" ] && echo empty
+%%
+readonly_test=([0]="a" [1]="b c"); for i in "${!readonly_test[@]}"; do printf '%s:%s\n' "$i" "${readonly_test[$i]}"; done; n=1; x=([n]=p [n+3]=q); echo ${!x[@]}
+%%
+a=(1 2 3); echo "${a[@]:1}" > out; cat out; for i in "${!a[@]}"; do echo "$i" >> out; done; wc -l < out; export E="${a[-1]}"; python -c "import os; print(os.environ['E'])"
+%%
+echo ${@:0:1}; a=(q); a[0]=; echo "[${a[@]}]" ${#a[@]}; echo "${a[*]}" "${#a}"; a+=x; echo ${a[0]}
+%%
+f(){ local a=(1 2) i; for i in ${!a[@]}; do local v=${a[i]}; echo $i$v; done; unset 'a[0]'; echo ${a[@]}; }; f; echo ${a-none}${i-none}

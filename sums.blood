@@ -5,7 +5,7 @@
 namespace bloodsh
 
 /// `op` is the sign, or `n` a number, `v` a variable, `i` an item of an array, and for what the text itself holds, put in
-/// before Bash looks at it: `$$v`, `$$i`, `$$c` for `$${#a[@]}` and `$$s` for `$${#a}`. `x+` and `x-` are `x++` and `x--`, `+x`
+/// before Bash looks at it: `$$v`, `$$i`, `$$c` for `$${#a[@]}` and `$$s` for `$${#a}` and `$${#a[1]}`. `x+` and `x-` are `x++` and `x--`, `+x`
 /// and `-x` the other way round, `u-`, `u+`, `!` and `~` stand in front of one, `=` sets, `text` says with which sign, and
 /// `#` is `10#$$x`. `near` says that a `-` stands right between a name and it, where a second one would mean `--`.
 struct Tree { op: str, text: str = "", kids: Vec<Tree> = [], near: bool = false }
@@ -226,8 +226,7 @@ priv fn tree_text(b: [u8], mut i: u64, deep: u64) -> Tree fails { Skip } {
     let t = Tree { op: if size { "$$s" } else { "$$v" }, text: name.clone(), near }
     if byte(b, i) == '[' {
         if size && (byte(b, i + 1) == '@' || byte(b, i + 1) == '*') && byte(b, i + 2) == ']' { t.op = "$$c"; i += 3 } else {
-            if size { fail Skip { why: "a sum with an odd $${" } }
-            t = Tree { op: "$$i", text: name, kids: [tree_index(b, mut i, deep)?], near }
+            t = Tree { op: if size { "$$s" } else { "$$i" }, text: name, kids: [tree_index(b, mut i, deep)?], near }
         }
     }
     if byte(b, i) != '}' { fail Skip { why: "a sum with an odd $${" } }
@@ -280,7 +279,7 @@ priv fn text_in(ctx: Ctx, name: str, at: Option<i64>, st: State, w: Work) -> Opt
         if !is_list(v) { return if (at ?? 0) == 0 { .Some(v) } else { .None } }
         return item_at(items_in(v), at ?? 0)?
     }
-    if at is .Some(n) { return item_at(items_now(ctx, st, name)? ?? [], n)? }
+    if at is .Some(n) { return one_item(ctx, name, n, st)? }
     look(ctx, st, name)?
 }
 
@@ -308,7 +307,7 @@ priv fn worth(ctx: Ctx, t: Tree, st: State, mut w: Work) -> i64 needs { std.sys.
             return if neg { -n } else { n }
         },
         "$$c" | "$$s" => {
-            if t.op == "$$s" { let v = text_in(ctx, t.text, .None, st, w)? ?? ""; if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }; return v.len().to_i64() }
+            if t.op == "$$s" { let at: Option<i64> = if t.kids.len() > 0 { .Some(worth(ctx, t.kids[0], st, mut w)?) } else { .None }; let v = text_in(ctx, t.text, at, st, w)? ?? ""; if !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }; return v.len().to_i64() }
             for s in w.sets { if s.0 == t.text { return if is_list(s.1) { those_there(items_in(s.1)).len().to_i64() } else { 1 } } }
             return those_there(items_now(ctx, st, t.text)? ?? []).len().to_i64()
         },
@@ -368,6 +367,7 @@ priv fn keep(ctx: Ctx, name: str, at: Option<i64>, v: i64, st: State, mut w: Wor
     for s in w.sets { if s.0 == name { raw = .Some(s.1.clone()) } }
     let new = "$v"
     let is_one = if raw is .Some(r) { is_list(r) } else { false }
+    if (at ?? 0) < 0 && !is_one { fail Skip { why: "a bad array subscript" } }
     if at is .Some(_) || is_one {
         let all: Vec<str> = if raw is .Some(r) { if is_list(r) { items_in(r) } else { items_now(ctx, st, name)? ?? [] } } else { items_now(ctx, st, name)? ?? [] }
         put_item(mut all, at ?? 0, new)?
