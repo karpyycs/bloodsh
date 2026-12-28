@@ -8,13 +8,23 @@
 #include "file.h"
 
 #define MOST 4
-// What to start: Bash, its command line, the folder and the environment. `key` tells one such set from the next.
-typedef struct { volatile LONG users; wchar_t *key, *exe, *line, *dir, *vars; } Set;
 typedef struct { HANDLE proc, thread, job, in, out; } Ready;
+// What to start: Bash, its command line, the folder and the environment. `key` tells one such set from the next.
+// `ready` are those that wait.
+typedef struct { volatile LONG users; wchar_t *key, *exe, *line, *dir, *vars; Ready ready[MOST]; int waiting, starting; ULONGLONG used; } Set;
 static SRWLOCK lock = SRWLOCK_INIT;
-static Ready ready[MOST];
-static int waiting, starting;
-static Set *now;
+// One for MCP, and two for shells (`RAW_KEY` in pool.blood): each has the variables of its caller.
+#define SETS 3
+static Set *sets[SETS];
+
+static Set *find_set(const wchar_t *key) {
+    for (int i = 0; i < SETS; i++) if (sets[i] && !wcscmp(sets[i]->key, key)) return sets[i];
+    return NULL;
+}
+static int current(const Set *s) {
+    for (int i = 0; i < SETS; i++) if (sets[i] == s) return 1;
+    return 0;
+}
 
 wchar_t *wide(const uint8_t *t, size_t n) {
     int len = n ? MultiByteToWideChar(CP_UTF8, 0, (const char *)t, (int)n, NULL, 0) : 0;
@@ -121,9 +131,9 @@ static void CALLBACK start_ready(PTP_CALLBACK_INSTANCE i, void *a) {
     // a wait that ended meanwhile is over at once when it goes on. Nor does it cost anything until then.
     if (ok && (hear(r.out, &w, 1, 10000) != 1 || w != 'W' || SuspendThread(r.thread) == (DWORD)-1)) ok = 0, end(&r);
     AcquireSRWLockExclusive(&lock);
-    if (s == now) {
-        starting--;
-        if (ok && waiting < MOST) ready[waiting++] = r, ok = 0;
+    if (current(s)) {
+        s->starting--;
+        if (ok && s->waiting < MOST) s->ready[s->waiting++] = r, ok = 0;
     }
     ReleaseSRWLockExclusive(&lock);
     // Of a set that is over.
@@ -140,44 +150,68 @@ int32_t bloodsh_warm(const uint8_t *key, size_t key_len, const uint8_t *exe, siz
     int olds = 0, go = 0;
     if (!k) return 0;
     AcquireSRWLockExclusive(&lock);
-    if (!now || wcscmp(now->key, k)) {
-        Set *s = exe_len ? calloc(1, sizeof *s) : NULL;
+    Set *s = find_set(k);
+    if (!s) {
+        s = exe_len ? calloc(1, sizeof *s) : NULL;
         if (s) {
             *s = (Set){1, _wcsdup(k), wide(exe, exe_len), wide(line, line_len), wide(dir, dir_len), malloc(vars_len * sizeof *vars + 4)};
             if (s->vars) memcpy(s->vars, vars, vars_len * sizeof *vars), memset(s->vars + vars_len, 0, 4);
             if (!s->key || !s->exe || !s->line || !s->dir || !s->vars) leave(s), s = NULL;
         }
         if (!s) { ReleaseSRWLockExclusive(&lock); free(k); return !exe_len; }
-        olds = waiting;
-        memcpy(old, ready, sizeof old);
-        waiting = starting = 0;
-        leave(now);
-        now = s;
+        int at = 0;
+        // The one that was not used for longest makes room.
+        if (!wcsncmp(k, L"raw ", 4)) for (at = 1; sets[at] && at < SETS - 1; at++) {}
+        if (at == SETS - 1 && sets[at] && sets[1]->used < sets[at]->used) at = 1;
+        if (sets[at]) {
+            olds = sets[at]->waiting;
+            memcpy(old, sets[at]->ready, sizeof old);
+            leave(sets[at]);
+        }
+        sets[at] = s;
     }
-    for (; waiting + starting < (int)want && waiting + starting < MOST; starting++, go++) InterlockedIncrement(&now->users);
-    Set *s = now;
+    s->used = GetTickCount64();
+    for (; s->waiting + s->starting < (int)want && s->waiting + s->starting < MOST; s->starting++, go++) InterlockedIncrement(&s->users);
     ReleaseSRWLockExclusive(&lock);
     free(k);
     for (int i = 0; i < go; i++)
-        if (!TrySubmitThreadpoolCallback(start_ready, s, NULL)) { AcquireSRWLockExclusive(&lock); if (s == now) starting--; ReleaseSRWLockExclusive(&lock); leave(s); }
+        if (!TrySubmitThreadpoolCallback(start_ready, s, NULL)) { AcquireSRWLockExclusive(&lock); if (current(s)) s->starting--; ReleaseSRWLockExclusive(&lock); leave(s); }
     for (int i = 0; i < olds; i++) end(&old[i]);
     return 0;
 }
 
-// Has one run `job`, which is a folder, a file for the output and a command, a zero behind each. It says `R`
-// once it runs, and at the end `E` and the exit code, if nothing is left that Bash does on its way out.
+// Closes it without ending what it started: that lives on, as it does after `bash -c`.
+static void let_go(Ready *r) {
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION none = {0};
+    if (r->job && SetInformationJobObject(r->job, JobObjectExtendedLimitInformation, &none, sizeof none)) CloseHandle(r->job), r->job = NULL;
+    else { end(r); return; }
+    CloseHandle(r->proc), CloseHandle(r->thread), CloseHandle(r->in), CloseHandle(r->out);
+    *r = (Ready){0};
+}
+
+// Has one run `job`, which is a folder, a file for the output, one for stderr and a command, a zero behind each.
+// It says `R` once it runs, and at the end `E` and the exit code, if nothing is left that Bash does on its way out.
 // Returns 0 and the code, 1 when time ran out, or -1 if the command never began, so that it can run elsewhere.
 int32_t bloodsh_run_warm(const uint8_t *key, size_t key_len, const uint8_t *job, size_t job_len, uint64_t ms, uint64_t *code, size_t code_len) {
+    return code_len ? run_warm(key, key_len, job, job_len, ms, code, NULL) : -1;
+}
+
+// The same. With `w` it has no time limit: `w->look` is called every few milliseconds, and the command is stopped
+// (2) once `w->gone` is set or that returns 0.
+int run_warm(const uint8_t *key, size_t key_len, const uint8_t *job, size_t job_len, uint64_t ms, uint64_t *code, Watch *w) {
     wchar_t *k = wide(key, key_len);
     Ready r = {0};
     AcquireSRWLockExclusive(&lock);
-    if (k && now && waiting && !wcscmp(now->key, k)) {
-        r = ready[0];
-        memmove(ready, ready + 1, (size_t)--waiting * sizeof *ready);
+    Set *s = k ? find_set(k) : NULL;
+    if (s && s->waiting) {
+        r = s->ready[0];
+        memmove(s->ready, s->ready + 1, (size_t)--s->waiting * sizeof *s->ready);
+        s->used = GetTickCount64();
     }
     ReleaseSRWLockExclusive(&lock);
     free(k);
-    if (!r.proc || !code_len) { if (r.proc) end(&r); return -1; }
+    if (!r.proc) return -1;
+    DWORD nap = 5;
     DWORD sent = 0, got = 0;
     OVERLAPPED at = {.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL)};
     char said[256], more[256];
@@ -193,11 +227,19 @@ int32_t bloodsh_run_warm(const uint8_t *key, size_t key_len, const uint8_t *job,
         }
         int began = len && said[0] == 'R';
         ULONGLONG t = GetTickCount64(), stop = began || until < soon ? until : soon;
-        HANDLE both[2] = {at.hEvent, r.proc};
-        DWORD w = WaitForMultipleObjects(reading ? 2 : 1, reading ? both : both + 1, FALSE, t < stop ? (DWORD)(stop - t) : 0);
-        if (w == WAIT_TIMEOUT) { result = began ? 1 : -1; break; }
-        if (w == WAIT_FAILED) { result = began ? 1 : -1; break; }
-        if (reading && w == WAIT_OBJECT_0) {
+        HANDLE all[3] = {at.hEvent, r.proc, w ? w->gone : NULL};
+        DWORD left = t < stop ? (DWORD)(stop - t) : 0;
+        if (w && began) left = nap;
+        DWORD what = WaitForMultipleObjects((reading ? 2 : 1) + (w ? 1 : 0), reading ? all : all + 1, FALSE, left);
+        if (w && what == (DWORD)WAIT_OBJECT_0 + (reading ? 2 : 1)) { result = 2; break; }
+        if (w && began && what == WAIT_TIMEOUT) {
+            if (nap < 50) nap += nap / 2;
+            if (w->look(w->arg)) continue;
+            result = 2;
+            break;
+        }
+        if (what == WAIT_TIMEOUT || what == WAIT_FAILED) { result = began ? 1 : -1; break; }
+        if (reading && what == WAIT_OBJECT_0) {
             reading = 0;
             if (!GetOverlappedResult(r.out, &at, &got, FALSE)) { open = 0; continue; }
             if (got > sizeof said - len) got = (DWORD)(sizeof said - len);
@@ -214,6 +256,7 @@ int32_t bloodsh_run_warm(const uint8_t *key, size_t key_len, const uint8_t *job,
     }
     if (reading) { CancelIoEx(r.out, &at); GetOverlappedResult(r.out, &at, &got, TRUE); }
     if (at.hEvent) CloseHandle(at.hEvent);
+    if (w && !result) { let_go(&r); return result; }
     // One that got to its end has let go of the folder and the output already. Closing it takes a while.
     Ready *late = done ? malloc(sizeof r) : NULL;
     if (late) *late = r;

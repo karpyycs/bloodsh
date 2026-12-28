@@ -31,6 +31,13 @@ pub struct Shell {
     pub known: str = ""
     /// Where bloodsh was started.
     pub home: str = ""
+    /// It answers as a shell, not over MCP: every byte as it is, see `raw.blood`. `split` keeps stderr apart,
+    /// and `typed` says that the caller has input that a command may read.
+    pub raw: bool = false
+    pub split: bool = false
+    pub typed: bool = false
+    /// Bash as a login shell. `direct` then has what your profile sets.
+    pub login: bool = false
 }
 
 /// One command to run.
@@ -59,14 +66,21 @@ pub struct Done {
     pub log: str = ""
 }
 
+/// One variable of `vars`, which are `name=value`.
+pub fn of_vars(vars: Vec<str>, name: str) -> Option<str> {
+    let up = "${std.text.ascii_upper_str(name)}="
+    for v in vars { if v.len() >= up.len() && v.is_char_boundary(up.len()) && std.text.ascii_upper_str(v[..up.len()].clone()) == up { return .Some(v[up.len()..].clone()) } }
+    .None
+}
+
 /// The Git folder: `BLOODSH_GIT`, else the usual install folders.
-priv fn find_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+priv fn find_git(vars: Vec<str>) -> Option<str> needs { std.sys.Fs } {
     let spots: Vec<str> = []
-    if std.sys.Env.var("BLOODSH_GIT") is .Some(p) { spots.push(p) }
+    if of_vars(vars, "BLOODSH_GIT") is .Some(p) { spots.push(p) }
     for name in ["ProgramFiles", "ProgramW6432"] {
-        if std.sys.Env.var(name) is .Some(p) { spots.push("$p\\Git") }
+        if of_vars(vars, name) is .Some(p) { spots.push("$p\\Git") }
     }
-    if std.sys.Env.var("LOCALAPPDATA") is .Some(p) { spots.push("$p\\Programs\\Git") }
+    if of_vars(vars, "LOCALAPPDATA") is .Some(p) { spots.push("$p\\Programs\\Git") }
     for s in spots {
         let found = std.sys.Fs.exists("$s\\usr\\bin\\bash.exe") catch { _ => false }
         if found { return .Some(s.clone()) }
@@ -77,7 +91,27 @@ priv fn find_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 /// Finds Bash and prepares its environment. Starting `usr\bin\bash.exe` directly skips Git's
 /// launcher, so this sets what the launcher would have set.
 pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys } {
-    let .Some(git) = find_git() else { return .None }
+    let .Some(sh) = shell_of(own_vars(), false) else { return .None }
+    clean(sh.tmp)
+    sh.home = std.sys.cwd() catch { _ => "" }
+    .Some(sh)
+}
+
+/// The variables this program was started with.
+pub fn own_vars() -> Vec<str> needs { std.sys.Env } {
+    let vars: Vec<str> = []
+    for e in std.sys.Env.vars_bytes() {
+        let key = e.key.to_str() catch { _ => continue }
+        let value = e.value.to_str() catch { _ => continue }
+        vars.push("$key=$value")
+    }
+    vars
+}
+
+/// Bash with these variables. `raw` is for `raw.blood`: then nothing of ours is in it but the tools behind
+/// all others in PATH, and it has all that Git's launcher sets.
+pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(git) = find_git(vars) else { return .None }
     let sys = "mingw64"
     for s in ["ucrt64", "mingw64", "clangarm64"] {
         let found = std.sys.Fs.exists("$git\\$s\\bin") catch { _ => false }
@@ -85,17 +119,30 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     }
     let env: Vec<str> = []
     let path = ""
-    for e in std.sys.Env.vars_bytes() {
-        let key = e.key.to_str() catch { _ => continue }
-        let value = e.value.to_str() catch { _ => continue }
+    for e in vars {
+        // `=C:=C:\\x` is Windows' own.
+        let at = e.find("=") catch { _ => continue }
+        if at == 0 { continue }
+        let key = e[..at].clone()
+        let value = e[at + 1..].clone()
         let upper = std.text.ascii_upper_str(key)
         // Meant for bloodsh itself: the installer sets it.
         if upper == "BLOOD_THREADS" && value == "16" { continue }
-        if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" { env.push("$key=$value") }
+        if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" {
+            // A script that starts `$$SHELL` means Bash, not us.
+            env.push(if raw && upper == "SHELL" && is_ours(value) { "$key=/usr/bin/bash" } else { "$key=$value" })
+        }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
     let tools = "${folder(std.sys.Process.self_path()?)}\\tools" catch { _ => "" }
-    env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$path;$tools")
+    let mine = ""
+    if raw {
+        mine = "${of_vars(vars, "HOME") ?? of_vars(vars, "USERPROFILE") ?? ""}\\bin;"
+        if mine == "\\bin;" { mine = "" }
+        if of_vars(vars, "PLINK_PROTOCOL") is .None { env.push("PLINK_PROTOCOL=ssh") }
+        if of_vars(vars, "EXEPATH") is .None { env.push("EXEPATH=$git\\bin") }
+    }
+    env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$mine$path;$tools")
     let rg = "$tools\\rg.exe"
     let direct = env.clone()
     direct.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
@@ -104,21 +151,28 @@ pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     if !(std.sys.Fs.exists(rg) catch { _ => false }) { rg = "" }
     let awk = "$tools\\awk.exe"
     if !(std.sys.Fs.exists(awk) catch { _ => false }) { awk = "" }
-    let plain = (std.sys.Env.var("BLOODSH_PLAIN") ?? "") == "1"
-    let mode = std.sys.Env.var("BLOODSH_QUICK") ?? ""
+    let plain = (of_vars(vars, "BLOODSH_PLAIN") ?? "") == "1"
+    let mode = of_vars(vars, "BLOODSH_QUICK") ?? ""
     // `off` is what the tests compare with: nothing of ours in it.
-    if rg.len() > 0 && mode != "off" {
+    if rg.len() > 0 && mode != "off" && !raw {
         env.push("BLOODSH_RG=$rg")
         env.push("BASH_FUNC_grep%%=$GREP")
     }
     env.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
     // Bash sets this one for its programs.
-    if std.sys.Env.var("HOME") is .None { if std.sys.Env.var("USERPROFILE") is .Some(p) { direct.push("HOME=$p") } }
-    let base = std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"
+    if of_vars(vars, "HOME") is .None { if of_vars(vars, "USERPROFILE") is .Some(p) { direct.push("HOME=$p") } }
+    if raw { for i in 0..direct.len() { if direct[i] == "SHELL=/usr/bin/bash" { direct[i] = "SHELL=$git\\usr\\bin\\bash.exe" } } }
+    let base = of_vars(vars, "TEMP") ?? "C:\\Windows\\Temp"
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
-    clean(tmp)
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, home: std.sys.cwd() catch { _ => "" } })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, raw })
+}
+
+/// `bloodsh.exe` or `bloodsh-sh.exe`, however it is written.
+pub fn is_ours(path: str) -> bool {
+    let p = std.text.ascii_lower_str(path).replace("\\", "/")
+    if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
+    p == "bloodsh" || p == "bloodsh-sh" || p.ends_with("/bloodsh") || p.ends_with("/bloodsh-sh")
 }
 
 /// The folder a Windows path is in.

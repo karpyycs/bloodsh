@@ -190,7 +190,8 @@ priv fn stops(s: Step) -> bool {
 }
 
 /// How far a line got.
-struct Got { wrote: bool = false, mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0 }
+/// `errs` is what stderr had at `mark`, if that is kept apart.
+struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0 }
 
 /// Runs the line. Returns what is left of it for Bash, or nothing.
 pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote: bool, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
@@ -202,6 +203,7 @@ pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote
         if !go { continue }
         in_time(ctx)?
         g.mark = out.len()
+        g.errs = st.errs.clone()
         g.next = 0
         g.worst = 0
         let before = st.clone()
@@ -218,6 +220,7 @@ pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut wrote
         if !g.wrote { fail Skip {} }
         out.truncate(g.mark)
         st = before.clone()
+        st.errs = g.errs.clone()
         return rest_of(ctx, src, list, p, before, g)?
     } }
     ""
@@ -296,11 +299,14 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         if last && to != "" && end.both { s.merge = true }
         let own = st.clone()
         own.errs = ""
-        own.piped = !last || to != "" || notes[k] != ""
-        if own.piped && (s.call || !(s.act is .Plain)) { own.strict = true }
+        let apart = !last || to != "" || notes[k] != ""
+        own.piped = apart || st.piped
+        if apart && (s.call || !(s.act is .Plain)) { own.strict = true }
         if n > 1 { own.loops = 0 }
         let made = std.bytes.Bytes.new()
         let input = if k == 0 { nothing() } else { Input { data: move data, feed: .Pipe } }
+        // It has to be stopped with its caller and show its output while it runs. Neither can happen here.
+        if ctx.sh.raw && starts(s) { fail Skip {} }
         if starts(s) || writer(s) || tees(s) {
             // Another program starts long after that was said, so it stays in front.
             if !tees(s) { later = "" }
@@ -325,9 +331,10 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
             if tees(s) {
                 if k > 0 && (later == "" || said == "") {
                     // Bash can go on from here.
-                    out.push_str(said)
+                    speak(said, mut st, mut out)
                     said = ""
                     g.mark = out.len()
+                    g.errs = st.errs.clone()
                     g.data = input.data.clone()
                     g.next = k
                     g.worst = worst
@@ -353,10 +360,11 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
             if !last {
                 // Bash can go on from here: again would say it in the file twice.
                 out.truncate(out.len() - later.len())
-                out.push_str(said)
+                speak(said, mut st, mut out)
                 said = ""
                 out.push_str(later)
                 g.mark = out.len()
+                g.errs = st.errs.clone()
                 g.data = made.clone()
                 g.next = k + 1
                 g.worst = if own.code != 0 { own.code } else { worst }
@@ -364,19 +372,22 @@ priv fn run_pipe(ctx: Ctx, p: Pipe, mut st: State, mut g: Got, tag: str, mut out
         } else { said.push(own.errs) }
         data = move made
         if own.code != 0 { worst = own.code }
-        if n == 1 { own.errs = ""; own.piped = false; own.strict = false; st = own.clone() }
+        if n == 1 { own.errs = st.errs.clone(); own.piped = st.piped; own.strict = false; st = own.clone() }
         if last { st.code = if n > 1 && st.whole_pipe { worst } else { own.code } }
     }
     if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
     // What it said after the reader had enough comes after what the reader printed.
     if later != "" { out.truncate(out.len() - later.len()) }
-    out.push_str(said)
+    speak(said, mut st, mut out)
     if to == "" { out.push_bytes(data.view_of()); out.push_str(later) } else {
         out.push_str(later)
         // Written here, so a failure is one to tell about, not to run again.
         if end.append { put_all(to, data.view_of(), .Append)? } else { put_all(to, data.view_of(), .Truncate)? }
     }
 }
+
+/// What a command said on stderr: with the output, unless the two are kept apart.
+priv fn speak(said: str, mut st: State, mut out: std.bytes.Bytes) { if st.piped { st.errs.push(said) } else { out.push_str(said) } }
 
 priv fn put_all(path: str, b: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } fails { Skip } {
     try {

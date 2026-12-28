@@ -142,3 +142,12 @@ test "words with braces in them" {
     assert spread("{} {a} \"{a,b}\" {1..x}") == "{} {a} {a,b} {1..x}"
     for s in ["{a,b", "}{a,b}", "{a,b}{}", "'{'{a,b}", "{a..Z}", "{a{b,c}}", "{1234567890..1234567892}", "{0000000001..3}"] { assert spread(s) == "bash" }
 }
+
+test "a shell knows its own name, and what outlives a command" {
+    for p in ["bloodsh", "C:\\Users\\me\\.bloodsh\\bloodsh-sh.exe", "/c/x/BLOODSH.EXE", "C:/x/bloodsh-sh"] { assert is_ours(p) }
+    for p in ["", "/usr/bin/bash", "C:\\bloodsh\\bash.exe", "xbloodsh"] { assert !is_ours(p) }
+    for c in ["sleep 9 &", "(a &)", "a & b", "nohup x", "a& ", "echo 'a & b'"] { assert leaves_some(c) }
+    for c in ["a && b", "a 2>&1 | b", "a &> f", "a >&2", "a |& b", "a <&3", "a"] { assert !leaves_some(c) }
+    assert of_vars(["Path=x;y", "A=1"], "PATH") == .Some("x;y")
+    assert of_vars(["AB=1"], "A") is .None
+}

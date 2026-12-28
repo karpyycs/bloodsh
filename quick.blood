@@ -30,6 +30,8 @@ pub struct Out {
     /// What it says on stderr, and both together in the order they came. Empty when it has no complaint.
     err: str = ""
     mix: str = ""
+    /// With `sh.split`: all that went to stderr. `data` has none of it then.
+    apart: str = ""
     /// What Bash still has to run, and where.
     rest: str = ""
     cwd: str = ""
@@ -87,13 +89,14 @@ pub fn quick(sh: Shell, job: Job) -> Out needs { std.sys.Process, std.sys.Fs, st
     if !(home is .Dir) { fail Skip {} }
     let ctx = Ctx { sh: sh.clone(), cwd: job.cwd.clone(), until: std.sys.Clock.now() + job.timeout_ms * 1_000_000, id: job.id.clone() }
     let out = std.bytes.Bytes.new()
-    let st = State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: job.cwd.clone() }
+    // What goes to stderr then waits in `st.errs`, as it does in front of a `|`.
+    let st = State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: job.cwd.clone(), piped: sh.split }
     let late = false
     let rest = ""
     let wrote = false
     let reads = all_known(list)
     try { if reads { run_list(ctx, list, mut st, mut nothing(), "", mut out)? } else { rest = run_writes(ctx, job.cmd, list, mut st, mut wrote, mut out)? } } catch { Skip { late: l } => if l { late = true } else { fail Skip {} } }
-    Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote }
+    Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, apart: st.errs.clone() }
 }
 
 pub fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
@@ -250,11 +253,13 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
 priv fn keep_set(mut st: State, from: State) {
     for n in from.dirty { if value(from, n) is .Some(v) { set(mut st, n, v) } }
     for n in from.shared { if !has(st.shared, n) { st.shared.push(n.clone()) } }
+    st.errs.push(from.errs)
 }
 
 /// `list` on its own, for running beside others.
 priv fn part(ctx: Ctx, list: Vec<Chain>, base: State, tag: str) -> Part needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let st = base.clone()
+    st.errs = ""
     let out = std.bytes.Bytes.new()
     let end = 0u8
     try {
@@ -287,8 +292,8 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             let own = st.clone()
             own.loops = 0
             own.errs = ""
-            own.piped = k + 1 < p.steps.len()
-            if own.piped && (p.steps[k].call || !(p.steps[k].act is .Plain)) { own.strict = true }
+            own.piped = k + 1 < p.steps.len() || st.piped
+            if k + 1 < p.steps.len() && (p.steps[k].call || !(p.steps[k].act is .Plain)) { own.strict = true }
             let made = std.bytes.Bytes.new()
             let sorted = k + 1 < p.steps.len() && sorts(p.steps[k + 1])
             if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
@@ -302,7 +307,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         }
         if !last || p.flip { st.calm -= 1 }
         if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
-        if said != "" { if st.strict { fail Skip {} }; out.push_str(said) }
+        if said != "" { if st.strict { fail Skip {} }; if st.piped { st.errs.push(said) } else { out.push_str(said) } }
         out.push_bytes(data.view_of())
         if last && gives_up(st, p) { st.leave = 3u8; return }
     }
@@ -394,6 +399,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
                 own.loops = 0
                 run_list(ctx, body, mut own, mut input, tag, mut out)?
                 st.code = own.code
+                st.errs = own.errs.clone()
             } else { run_list(ctx, body, mut st, mut input, tag, mut out)? }
         },
         .If { tests, bodies } => {
@@ -666,7 +672,7 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     // `IFS= read` keeps the spaces around a line. Other settings for one command are Bash's.
     if s.sets.len() > 0 && (args[0] != "read" || s.sets.len() > 1 || s.sets[0].name != "IFS" || (fixed(s.sets[0].word) ?? "x").len() > 0) { fail Skip {} }
     match args[0] {
-        "read" => { st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
+        "read" => { if ctx.sh.typed && input.feed is .None { fail Skip {} }; st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
         "[" | "test" => { st.code = if check(ctx, args)? { 0 } else { 1 }; return },
         "printf" => { let mark = out.len(); print_format(args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return },
         "break" | "continue" => {
@@ -724,6 +730,8 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         _ => {},
     }
     let feed = input.feed
+    // What the caller types or pipes in is there for real programs only.
+    if ctx.sh.typed && feed is .None && may_read(ctx, args) { fail Skip {} }
     if input.shared { if !own_files(ctx, args) { fail Skip {} }; feed = .None }
     let none = std.bytes.Bytes.new()
     let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
