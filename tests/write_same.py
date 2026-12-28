@@ -1,11 +1,11 @@
 """Commands that change files must leave the same files and say the same with and without Bash."""
-import json, os, re, shutil, stat, sys, tempfile
+import json, os, re, shutil, stat, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, stats_rows
+from mcp_client import Mcp, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
-top = tempfile.mkdtemp(prefix='bloodsh-write-')
+top = temp_dir('bloodsh-write-')
 FILES = {'a.txt': 'one\ntwo\nthree\n', 'b.txt': 'foo bar\nfoo\n', 'crlf.txt': 'a\r\nb\r\n', 'no-end.txt': 'x\ny', 'ro.txt': 'keep\n', 'sp ace.txt': 's\n', 'src/m.py': 'import os\nprint("m")\n', 'src/deep/z.py': 'z = 1\n', 'src/n.txt': 'n\n', 'out/old.txt': 'old\n', 'x.exe': 'exe\n', 'uni.txt': 'é ü 日本\n',
          'say.py': 'import sys\nprint("args", sys.argv[1:])\nprint("err", file=sys.stderr, flush=True)\n', 'in.py': 'import sys\nd = sys.stdin.read()\nprint(len(d), repr(d[:60]))\n', 'code.py': 'import sys\nprint("c")\nsys.exit(int(sys.argv[1]))\n', 'count.py': 'open("runs.txt", "a").write("x")\nfor i in range(30): print("line", i)\n', 'env.py': 'import os\nprint(os.environ.get("FOO"), os.environ.get("BAR"))\n',
          'loop.py': 'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: print("closed", file=sys.stderr, flush=True); os._exit(3)\n', 'slow.py': 'import sys, time\nfor i in range(int(sys.argv[1])): print("line", i, flush=True); time.sleep(.3)\nopen("runs.txt", "a").write("end")\n'}
@@ -76,6 +76,8 @@ def one(x):
     for side, m in (('p', off), ('q', on)):
         d = os.path.join(top, side, str(i), 'w'); make(d)
         out = m.call('run', cmd=c, cwd=d, timeout_ms=20000, t=60)
+        # `curl ... &d`: which of the two speaks first is chance, in Bash as well.
+        if c.endswith('a?b=c&d'): out = '\n'.join(sorted(out.replace('\r', '').split('\n')))
         got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
     if got[0] != got[1]: bad.append((c, *got))
     for side in 'pq': shutil.rmtree(os.path.join(top, side, str(i)), onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))

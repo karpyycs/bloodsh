@@ -1,4 +1,4 @@
-import subprocess,json,threading,time,queue,os
+import atexit,json,os,queue,shutil,stat,subprocess,tempfile,threading,time
 def stats_rows(path,least=1):
     """The whole lines of a stats file. A line is written just after its answer, so give it a moment."""
     end=time.time()+10
@@ -7,6 +7,18 @@ def stats_rows(path,least=1):
         rows=[l.split('\t') for l in t.split('\n')[:-1]]
         if len(rows)>=least or time.time()>end: return rows
         time.sleep(.05)
+def temp_dir(prefix):
+    """A new folder that is gone when the test ends, however it ends."""
+    d=tempfile.mkdtemp(prefix=prefix);atexit.register(remove,d);return d
+def remove(d):
+    def again(f,p,e):
+        # Read-only files: git makes them, and so do the tests.
+        try: os.chmod(p,stat.S_IWRITE);f(p)
+        except OSError: pass
+    for _ in range(20):
+        shutil.rmtree(d,onerror=again)
+        if not os.path.exists(d): return
+        time.sleep(.1)  # a program that just ended may still hold it
 ENV={'BLOOD_THREADS':'16','BLOODSH_STATS':'off','BLOODSH_PLAIN':'1'}  # the first is what the installer puts in the app's config
 class Mcp:
     def __init__(s,argv,client='bench',env={}):

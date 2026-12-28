@@ -49,6 +49,34 @@ Open it again to update or remove it. Every app has its own Uninstall button.
 
 Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No arguments needed.
 
+## As your agent's shell
+
+Some agents don't call tools one by one but write scripts that start lots of shell commands, like opencode's Code Mode. For those there's `bloodsh-sh.exe`. It takes `-c "command"` just like Git's `bash.exe`, gives back the same output, errors and exit code, and gets the answer from a bloodsh that's already running.
+
+The installer puts it in place but doesn't change your shell. To use it in opencode, add this to `opencode.json`:
+
+```json
+"shell": "C:\\Users\\YOURNAME\\.bloodsh\\bloodsh-sh.exe"
+```
+
+In milliseconds, in this repo:
+
+| | Git's `bash.exe -c` | `bloodsh-sh.exe -c` |
+|---|---|---|
+| `echo hi` | 30 | 4 |
+| `ls -la` | 53 | 4 |
+| `awk '{print $1}' README.md \| sort \| uniq -c` | 66 | 4 |
+| `grep -rn "TODO" .` | 1122 | 36 |
+| 8 different commands at once | 1143 | 56 |
+
+Good to know:
+
+- Anything else you could give `bash.exe`, like a script, `-i` or `-e -c`, goes straight to real Git Bash. So does everything if bloodsh can't be reached.
+- Output is never shortened or changed. If you do want the shorter lists from MCP mode, set `BLOODSH_COMPACT=1`.
+- `BLOODSH_QUICK=1` skips the extra checks, like `--quick`.
+- The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that).
+- `bloodsh -c "command"` does the same, just a little slower to start.
+
 ## Commands
 
 See what it did and how much output it kept away from your agent:

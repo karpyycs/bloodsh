@@ -1,7 +1,7 @@
 """Runs bloodsh.exe as an agent would. Usage: python tests/e2e.py [path to bloodsh.exe]"""
-import ctypes, json, os, re, shutil, subprocess, sys, tempfile, time, winreg
+import atexit, ctypes, json, os, re, shutil, subprocess, sys, tempfile, time, winreg
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, stats_rows
+from mcp_client import Mcp, stats_rows, remove, temp_dir
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
 BEGAN = time.time() - 1
@@ -71,14 +71,14 @@ def basics():
             break
     whole = open('quick.blood', encoding='utf-8', newline='').read()
     check('a long file can be read on from each cut', got == whole + '[no output]', len(got))
-    r = real.call('run', cmd='mkdir -p a/long/one; touch a/long/one/x a/long/one/y a/long/one/z; find a -type f | sort; find a -type f | sort | tail -1', cwd=tempfile.mkdtemp())
+    r = real.call('run', cmd='mkdir -p a/long/one; touch a/long/one/x a/long/one/y a/long/one/z; find a -type f | sort; find a -type f | sort | tail -1', cwd=temp_dir('bloodsh-e2e-'))
     check('a list names its folder once', r == 'a/long/one/:\n x\n y\n z\n z\n', r)
     r = m.call('run', cmd='if then')
     check('syntax error', 'syntax error' in r and '[exit 2]' in r, r)
 
 
 def stats():
-    path = os.path.join(tempfile.mkdtemp(), 'stats.txt')
+    path = os.path.join(temp_dir('bloodsh-e2e-'), 'stats.txt')
     env = {'BLOODSH_STATS': path}
     show = lambda *a: subprocess.run([EXE, '--stats', *a], env={**os.environ, **env}, capture_output=True, text=True, encoding='utf-8').stdout
     check('stats before any call', 'Nothing yet' in show(), show())
@@ -120,7 +120,7 @@ def hangs():
 
 def seen_before():
     """Bugs that were there once."""
-    d = tempfile.mkdtemp(prefix='bloodsh-once-')
+    d = temp_dir('bloodsh-once-')
     put = lambda name, text: open(os.path.join(d, name), 'w', newline='\n').write(text)
     look = lambda name: open(os.path.join(d, name)).read()
     b = Mcp([EXE], client='kimi-code', env={'BLOODSH_PLAIN': ''})
@@ -164,7 +164,7 @@ WARM = ['case x in [x]) exit 7;; esac', 'if', 'echo a\nif x', 'x=(1 2', 'case x 
 
 def warm():
     """Bash that waits ahead of time must be no different from one started for the command."""
-    d = tempfile.mkdtemp(prefix='bloodsh-warm-'); a = Mcp([EXE]); off = Mcp([EXE], env={'BLOODSH_QUICK': 'off'})
+    d = temp_dir('bloodsh-warm-'); a = Mcp([EXE]); off = Mcp([EXE], env={'BLOODSH_QUICK': 'off'})
     run = lambda cmd, **k: (time.sleep(.15), a.call('run', cmd=cmd, cwd=d, **k))[1]
     only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'}); own = [c for c in WARM if '[x]' in c and only.call('run', cmd=c, cwd=d) != 'needs bash\n[exit 199]']; only.close()
     check('what is tried here needs Bash', not own, own)
@@ -196,7 +196,7 @@ def warm():
     for p in old:
         if os.path.exists(p): os.remove(p)
     # Windows renames no folder that a program is still in.
-    os.rename(d, d + '-moved')
+    os.rename(d, d + '-moved'); atexit.register(remove, d + '-moved')
     check('it lets go of the folder', r == 'hi\n' and os.path.exists(os.path.join(d + '-moved', 'f.txt')), r)
     r = a.call('run', cmd='case x in [x]) pwd;; esac', cwd=d)
     check('a folder that is gone', 'could not start' in r, r)
@@ -212,7 +212,7 @@ def warm():
 
 def quick_mode():
     """`--quick`: what Bash is asked for otherwise, to be sure of every byte."""
-    d = tempfile.mkdtemp(prefix='bloodsh-fast-'); os.mkdir(os.path.join(d, 'sub'))
+    d = temp_dir('bloodsh-fast-'); os.mkdir(os.path.join(d, 'sub'))
     open(os.path.join(d, 'args.py'), 'w').write('import os, sys\nprint(os.path.basename(os.getcwd()), *sys.argv[1:])\n')
     open(os.path.join(d, 'n.txt'), 'w', newline='\n').write('a 1\nb 2\na 3\nc 4\nb 5\n')
     open(os.path.join(d, 'bin.dat'), 'wb').write(b'\0only here\n')
@@ -229,12 +229,11 @@ def quick_mode():
             elif 'only here' in cmd: check('without --quick a binary file is named', 'inary file' in r, r)
             elif 'python' in cmd: check(f'without --quick the same: {cmd[:30]}', r == want, r)
         a.close()
-    shutil.rmtree(d, ignore_errors=True)
 
 
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
-    key, d = r'Software\bloodsh-path-test', tempfile.mkdtemp(prefix='new prog ')
+    key, d = r'Software\bloodsh-path-test', temp_dir('new prog ')
     shutil.copy(os.path.join(os.environ['SystemRoot'], r'System32\where.exe'), os.path.join(d, 'brandnew.exe'))
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as k:
         winreg.SetValueEx(k, 'Path', 0, winreg.REG_EXPAND_SZ, r'C:\nothing')

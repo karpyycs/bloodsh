@@ -98,10 +98,13 @@ fn App.files(a: App) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
     real
 }
 
-/// Whether the program that is installed is the one in here.
+/// Whether the programs that are installed are those in here.
 pub fn current(p: Pack) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let now = std.sys.Fs.read("${target()}\\bloodsh.exe") catch { _ => [] }
-    now == p.get("bloodsh.exe")
+    for f in ["bloodsh.exe", "bloodsh-sh.exe"] {
+        let now = std.sys.Fs.read("${target()}\\$f") catch { _ => [] }
+        if now != p.get(f) { return false }
+    }
+    true
 }
 
 /// Looks at the files each time: nothing is remembered.
