@@ -102,6 +102,14 @@ try:
     got = run(a, 'gzip -k f.txt && ls && zcat f.txt.gz', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: gzip', got == (0, 'f.tgz\nf.txt\nf.txt.gz\ntmp\nx\nhi\nyo\n', ''), got)
     got = run(a, "printf 'zz\\n' | zstd -c | zstdcat", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: zstd', got == (0, 'zz\n', ''), got)
     got = run(a, 'tar --zstd -cf f.tar.zst f.txt && tar -tf f.tar.zst', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar --zstd', got == (0, 'f.txt\n', ''), got)
+    head = subprocess.run(['git', '-C', a[0], 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout
+    short = subprocess.run(['git', '-C', a[0], 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout
+    br = subprocess.run(['git', '-C', a[0], 'branch', '--show-current'], capture_output=True, text=True).stdout
+    got = run(a, 'git status --short', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: status clean', got[0] == 0 and got[1].splitlines() == [x for x in got[1].splitlines() if x.startswith('??')], got)
+    got = run(a, 'git rev-parse HEAD', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: rev-parse HEAD', got == (0, head, ''), got)
+    got = run(a, 'git branch --show-current', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: branch --show-current', got == (0, br, ''), got)
+    got = run(a, 'git log --oneline -1', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: log --oneline', got == (0, short.strip() + ' first\n', ''), got)
+    got = run(a, 'echo more >> f.txt; git status --short', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: status modified', got[0] == 0 and ' M f.txt' in got[1] and all(x.startswith('??') or x == ' M f.txt' for x in got[1].splitlines()), got)
     out = os.path.join(top, 'out.txt')
     for cmd in (f"echo bad > '{slashes(out)}'", f"cp f.txt '{slashes(out)}'"):
         got = run(a, cmd); check('nothing is written outside: ' + cmd[:8], got[0] != 0 and not os.path.exists(out), got)

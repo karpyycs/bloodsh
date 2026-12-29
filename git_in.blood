@@ -1,0 +1,756 @@
+/// Read-only `git` in-process via pkg/git: `status --short`, `rev-parse`, `branch`, `log` (common
+/// formats), `ls-files` and `diff` (name lists and patches). Anything not matched exactly here answers
+/// `.None` and the real `git.exe` runs as before, so a risky repository or config can only be slow,
+/// never wrong. No repository is ever written.
+namespace bloodsh
+
+/// The few config values that change what the output below may say. `has_include` means an include
+/// directive was seen (not followed), so the rest cannot be trusted alone.
+struct GitCfg {
+    show_untracked: str = ""
+    abbrev: str = ""
+    renames: str = ""
+    autocrlf: str = ""
+    eol: str = ""
+    safecrlf: str = ""
+    has_include: bool = false
+}
+
+/// In-process read-only git for `all` (starting with "git"), or `.None` when the real one should run.
+pub fn git_in(ctx: Ctx, all: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    // Environment that would point git at another repository, index or config than discovery finds.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_PREFIX", "GIT_QUARANTINE_PATH"] {
+        if of_vars(ctx.sh.direct, name) is .Some(_) { return .None }
+    }
+    let start = ctx.cwd.clone()
+    let i: u64 = 1
+    while i < all.len() {
+        let a = all[i].clone()
+        if a == "--no-pager" { i += 1; continue }
+        if a == "-C" {
+            if i + 1 >= all.len() { return .None }
+            let d = try { git_dir_arg(all[i + 1].clone())? } catch { _ => return .None }
+            start = git_join_abs(start.clone(), d)
+            i += 2
+            continue
+        }
+        if a == "-c" || a.starts_with("--git-dir") || a.starts_with("--work-tree") || a.starts_with("--namespace") || a.starts_with("--super-prefix") || a.starts_with("--config-env") || a.starts_with("--html-path") || a.starts_with("--man-path") || a.starts_with("--info-path") { return .None }
+        break
+    }
+    if i >= all.len() { return .None }
+    let repo_o: Option<git.Repo> = try { .Some(git.open(start)?) } catch { _ => .None }
+    let .Some(repo) = repo_o else { return .None }
+    let cfg = git_cfg(ctx, repo) ?? return .None
+    if cfg.has_include { return .None }
+    let sub = all[i].clone()
+    let rest: Vec<str> = all[i + 1..].to_vec()
+    if sub == "status" { return git_status(ctx, repo, cfg, rest) }
+    if sub == "rev-parse" { return git_rev_parse(repo, cfg, rest) }
+    if sub == "branch" { return git_branch(ctx, repo, rest) }
+    if sub == "log" { return git_log(repo, cfg, rest) }
+    if sub == "ls-files" { return git_ls_files(repo, rest) }
+    if sub == "diff" { return git_diff(repo, cfg, rest) }
+    .None
+}
+
+/// A folder for `-C`: absolute as given, else under the folder the command started in.
+priv fn git_join_abs(base: str, p: str) -> str {
+    if p.len() >= 2 && p.byte(1) == ':' { return p.clone() }
+    if p.starts_with("\\\\") || p.starts_with("/") { return p.clone() }
+    if p.starts_with("./") { return git_join_abs(base, p[2..].clone()) }
+    "$base\\$p"
+}
+
+/// The object store for `repo`, or `.None` when it cannot be opened.
+priv fn git_store(repo: git.Repo) -> Option<git.object.Store> needs { std.sys.Fs } {
+    try { .Some(git.object.Store.open(repo)?) } catch { _ => .None }
+}
+
+/// How many hex digits git prints for `oid`: at least `min_len` (4 at the least), then until no other
+/// object starts with the same prefix. `None` when a prefix cannot be resolved at all.
+priv fn git_abbrev_len(store: git.object.Store, oid: git.Oid, min_len: u64) -> u64 needs { std.sys.Fs } {
+    let hex = oid.to_hex()
+    let top = store.format.hex_len()
+    let len: u64 = if min_len < 4 { 4 } else { min_len }
+    let at: u64 = len
+    let exists = store.exists(oid)
+    while at < top {
+        let pre = hex[..at].clone()
+        if exists {
+            let found: Option<git.Oid> = try { .Some(store.resolve_prefix(pre)?) } catch { _ => .None }
+            if found is .Some(f) && f.to_hex() == hex { return at }
+        } else if git_prefix_unique(store, oid, pre.clone()) { return at }
+        at += 1
+    }
+    top
+}
+
+/// Whether no object in the store starts with `pre` other than `oid` itself. For a worktree hash that
+/// git has computed but not stored, resolve_prefix cannot tell "no match" from "several", so count the
+/// packed and loose matches directly. Alternates make the count incomplete, so they are not unique.
+priv fn git_prefix_unique(store: git.object.Store, oid: git.Oid, pre: str) -> bool needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let alt = std.path.join_in(flavor, std.path.join_in(flavor, store.objects_dir.clone(), "info"), "alternates")
+    if std.sys.Fs.exists(alt) catch { _ => false } { return false }
+    let hex = oid.to_hex()
+    let packs_dir = std.path.join_in(flavor, store.objects_dir.clone(), "pack")
+    let set_o: Option<git.pack.Set> = try { .Some(git.pack.Set.open_dir(store.format, packs_dir)?) } catch { _ => .None }
+    let .Some(set) = set_o else { return false }
+    let matches: Vec<git.Oid> = []
+    set.find_prefix(std.bytes.of_str(pre), 4, mut matches)
+    for m in matches { if m.to_hex() != hex { return false } }
+    let dir_name = pre[..2].clone()
+    let tail = pre[2..].clone()
+    let dir = std.path.join_in(flavor, store.objects_dir.clone(), dir_name.clone())
+    let want_len = store.format.hex_len() - 2
+    for e in std.sys.Fs.list(dir) catch { _ => return true } {
+        if e.name.len() == want_len && e.name.starts_with(tail.clone()) {
+            if "$dir_name${e.name.clone()}" != hex { return false }
+        }
+    }
+    true
+}
+
+/// The repository config values that matter here, read with pkg/git's own lexer. `.None` when the
+/// config cannot be read or parsed (then the real git runs).
+priv fn git_cfg(ctx: Ctx, repo: git.Repo) -> Option<GitCfg> needs { std.sys.Fs } {
+    let cfg = GitCfg {}
+    // Lowest precedence first, so the last value seen wins: system, XDG, global, then this repo.
+    let paths: Vec<str> = []
+    let git_root = folder(folder(ctx.sh.unix.clone()))
+    paths.push("$git_root\\etc\\gitconfig")
+    let home: Option<str> = if of_vars(ctx.sh.direct, "HOME") is .Some(h0) { .Some(h0) } else { of_vars(ctx.sh.direct, "USERPROFILE") }
+    let xdg = of_vars(ctx.sh.direct, "XDG_CONFIG_HOME")
+    if xdg is .Some(x) && x != "" { paths.push("$x\\git\\config") } else if home is .Some(h) && h != "" { paths.push("$h\\.config\\git\\config") }
+    if home is .Some(h) && h != "" { paths.push("$h\\.gitconfig") }
+    paths.push(std.path.join_in(std.path.host_flavor(), repo.common_dir.clone(), "config"))
+    for path in paths {
+        let b = std.bytes.Bytes.new()
+        let read_ok = try { std.sys.Fs.read_into(path.clone(), mut b)?; true } catch { _ => false }
+        if !read_ok { continue }
+        if b.len() > 1_048_576 { return .None }
+        let data: Vec<u8> = b.view_of().to_vec()
+        let at: u64 = 0
+        let section = ""
+        while true {
+            let item: Option<git.config.Item> = try { git.config.next_item(data.view_of(), mut at)? } catch { _ => return .None }
+            let .Some(it) = item else { break }
+            match it {
+                .Section(s) => {
+                    let nm = std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[s.from..s.to]))
+                    if nm == "include" || nm == "includeif" { cfg.has_include = true }
+                    section = if s.has_subsection { "@" } else { nm.clone() }
+                },
+                .BareKey { from, to } => {
+                    let k = "${section.clone()}.${std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))}"
+                    if k == "status.showuntrackedfiles" { cfg.show_untracked = "true".clone() } else if k == "core.abbrev" { cfg.abbrev = "true".clone() } else if k == "status.renames" { cfg.renames = "true".clone() } else if k == "core.autocrlf" { cfg.autocrlf = "true".clone() } else if k == "core.safecrlf" { cfg.safecrlf = "true".clone() } else if k == "extensions.worktreeconfig" { cfg.has_include = true }
+                },
+                .Key { from, to } => {
+                    let vals: Vec<u8> = []
+                    let ok = try { git.config.scan_value_into(data.view_of(), mut at, mut vals)?; true } catch { _ => false }
+                    if !ok { return .None }
+                    let v = std.text.ascii_lower_str(std.text.from_utf8_lossy(vals.view_of()))
+                    let k = "${section.clone()}.${std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))}"
+                    if k == "status.showuntrackedfiles" { cfg.show_untracked = v.clone() } else if k == "core.abbrev" { cfg.abbrev = v.clone() } else if k == "status.renames" { cfg.renames = v.clone() } else if k == "core.autocrlf" { cfg.autocrlf = v.clone() } else if k == "core.eol" { cfg.eol = v.clone() } else if k == "core.safecrlf" { cfg.safecrlf = v.clone() } else if k == "extensions.worktreeconfig" && (v == "true" || v == "yes" || v == "on" || v == "1") { cfg.has_include = true }
+                },
+            }
+        }
+    }
+    .Some(cfg)
+}
+
+/// Whether clean conversion (CRLF in the working tree to LF in the index) is on for this repository.
+priv fn gitcfg_convert(cfg: GitCfg) -> bool {
+    cfg.autocrlf == "true" || cfg.autocrlf == "input" || cfg.eol == "native" || cfg.eol == "crlf" || cfg.eol == "lf"
+}
+
+/// Working-tree bytes as git's clean filter stores them: CRLF becomes LF. Binary content (a NUL in
+/// the first 8000 bytes) is left alone, as git leaves it.
+priv fn git_norm_crlf(data: [u8]) -> Vec<u8> {
+    let n = data.len()
+    let lim = if n > 8000 { 8000 } else { n }
+    for i in 0..lim { if data[i] == 0 { return data.to_vec() } }
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < n {
+        if data[i] == '\r' && i + 1 < n && data[i + 1] == '\n' { i += 1; continue }
+        out.push(data[i])
+        i += 1
+    }
+    out
+}
+
+/// Whether a `.gitattributes` in the root or a folder of `rel` could change how its bytes compare.
+priv fn git_has_attrs(repo: git.Repo, rel: str) -> bool needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let dir = repo.root.clone()
+    if std.sys.Fs.exists(std.path.join_in(flavor, dir.clone(), ".gitattributes")) catch { _ => false } { return true }
+    let parts = rel.split("/")
+    let at: u64 = 0
+    while at + 1 < parts.len() {
+        dir = std.path.join_in(flavor, dir.clone(), parts[at].clone())
+        if std.sys.Fs.exists(std.path.join_in(flavor, dir.clone(), ".gitattributes")) catch { _ => false } { return true }
+        at += 1
+    }
+    false
+}
+
+/// Whether git would put quotes around this path: then the real git runs, which knows its quoting.
+priv fn git_bad_path(p: str) -> bool {
+    for c in std.bytes.of_str(p) { if c < 0x20 || c >= 0x7f || c == '"' || c == '\\' { return true } }
+    false
+}
+
+/// `path` (from the repository root) as git prints it from a folder with this `prefix` ("" or "a/b/").
+priv fn git_rel(prefix: str, path: str) -> str {
+    if prefix == "" { return path.clone() }
+    if path.starts_with(prefix) { return path[prefix.len()..].clone() }
+    let pfx = prefix.split("/")
+    let pth = path.split("/")
+    let common: u64 = 0
+    while common < pfx.len() && common < pth.len() && pfx[common] == pth[common] { common += 1 }
+    let ups = ""
+    for j in common..pfx.len() { if pfx[j] != "" { ups.push("../") } }
+    let rest = if common < pth.len() { std.text.join(pth[common..].to_vec(), "/") } else { "".clone() }
+    "$ups$rest"
+}
+
+/// The two status letters of one entry, as `Entry.xy(porcelain v1)` gives them.
+priv fn git_xy(e: git.status.Entry) -> str {
+    if e.conflict is git.status.ConflictState.BothDeleted { return "DD" }
+    if e.conflict is git.status.ConflictState.AddedByUs { return "AU" }
+    if e.conflict is git.status.ConflictState.DeletedByThem { return "UD" }
+    if e.conflict is git.status.ConflictState.AddedByThem { return "UA" }
+    if e.conflict is git.status.ConflictState.DeletedByUs { return "DU" }
+    if e.conflict is git.status.ConflictState.BothAdded { return "AA" }
+    if e.conflict is git.status.ConflictState.BothModified { return "UU" }
+    if e.worktree is git.status.WorktreeState.Untracked { return "??" }
+    if e.worktree is git.status.WorktreeState.Ignored { return "!!" }
+    let x = if e.index is git.status.IndexState.Added { "A" } else if e.index is git.status.IndexState.Modified { "M" } else if e.index is git.status.IndexState.Deleted { "D" } else if e.index is git.status.IndexState.TypeChanged { "T" } else { " " }
+    let y = if e.worktree is git.status.WorktreeState.Added { "A" } else if e.worktree is git.status.WorktreeState.Modified { "M" } else if e.worktree is git.status.WorktreeState.Deleted { "D" } else if e.worktree is git.status.WorktreeState.TypeChanged { "T" } else { " " }
+    "${x}${y}"
+}
+
+/// Whether git would warn that this working copy's bare LF lines become CRLF the next time it is
+/// touched: text (no NUL in the first 8000 bytes) with an LF that has no CR before it.
+priv fn git_would_warn_crlf(data: [u8]) -> bool {
+    let n = data.len()
+    let lim = if n > 8000 { 8000 } else { n }
+    for i in 0..lim { if data[i] == 0 { return false } }
+    let i: u64 = 0
+    while i < n {
+        if data[i] == '\n' && (i == 0 || data[i - 1] != '\r') { return true }
+        i += 1
+    }
+    false
+}
+
+/// `git status --short` / `--porcelain` (v1): the whole repository, paths relative to the folder.
+/// Untracked modes other than the default (and renames, which pkg/git does not detect) go to git.exe.
+priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    if repo.bare { return .None }
+    let short = false
+    let porcelain = false
+    let renames_off = false
+    let untracked = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--short" || a == "-s" { short = true; continue }
+        if a == "--porcelain" || a == "--porcelain=v1" { short = true; porcelain = true; continue }
+        if a.starts_with("--untracked-files=") {
+            let v = a[18..].clone()
+            if v == "no" || v == "normal" { untracked = v.clone() } else { return .None }
+            continue
+        }
+        if a == "--no-renames" { renames_off = true; continue }
+        if a == "--color=never" || a == "--no-color" { continue }
+        return .None
+    }
+    if !short { return .None }
+    // Sparse checkout and submodules change what status may say in ways pkg/git does not model here.
+    let flavor = std.path.host_flavor()
+    let sparse = std.path.join_in(flavor, std.path.join_in(flavor, repo.git_dir.clone(), "info"), "sparse-checkout")
+    if std.sys.Fs.exists(sparse) catch { _ => false } { return .None }
+    let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.all_with_oids())?) } catch { _ => .None }
+    let .Some(ix) = ix_o else { return .None }
+    if ix.has_gitlinks() { return .None }
+    for j in 0..ix.len() {
+        let .Some(e) = ix.entry(j) else { continue }
+        if e.skip_worktree() { return .None }
+    }
+    let include_untracked = true
+    if untracked == "no" { include_untracked = false } else if untracked == "normal" { include_untracked = true } else if cfg.show_untracked == "no" { include_untracked = false } else if cfg.show_untracked == "all" { return .None } else if cfg.show_untracked == "normal" || cfg.show_untracked == "" { include_untracked = true } else { return .None }
+    let opts = git.status.Options { include_untracked: include_untracked, include_ignored: false, respect_ignore: true, recurse_untracked_dirs: false }
+    let got: Option<Vec<git.status.Entry>> = try { .Some(git.status.status(repo, opts)?) } catch { _ => .None }
+    let .Some(entries) = got else { return .None }
+    // With clean conversion on, a file whose only change is CRLF line endings is clean in git but
+    // modified to a plain byte comparison: compare as git stores it, and drop it when it then matches.
+    if gitcfg_convert(cfg) {
+        let store = git_store(repo) ?? return .None
+        let oids: std.Map<str, str> = std.Map.new()
+        for j in 0..ix.len() {
+            let .Some(e) = ix.entry(j) else { continue }
+            if !e.stage0() { continue }
+            if ix.entry_oid(j) is .Some(o) { oids.insert(std.text.from_utf8_lossy(e.path(ix)), o.to_hex()) }
+        }
+        let kept: Vec<git.status.Entry> = []
+        for j in 0..entries.len() {
+            let e = entries[j].clone()
+            if e.worktree is git.status.WorktreeState.Modified && !git_has_attrs(repo, e.path.clone()) {
+                let want = oids.get_cloned(e.path.clone())
+                if want is .Some(w) {
+                    let wt = std.path.join_in(flavor, repo.root.clone(), e.path.clone())
+                    let wb = std.bytes.Bytes.new()
+                    let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
+                    if read_ok && git.Oid.hash_object(store.format, git.ObjectKind.Blob, git_norm_crlf(wb.view_of()).view_of()).to_hex() == w {
+                        if e.index is git.status.IndexState.Unchanged && e.conflict is git.status.ConflictState.None { continue }
+                        kept.push(git.status.Entry { path: e.path.clone(), index: e.index, worktree: git.status.WorktreeState.Unchanged, conflict: e.conflict })
+                        continue
+                    }
+                }
+            }
+            kept.push(e)
+        }
+        entries = kept
+    }
+    // A staged rename shows as R in git but as a deletion plus an addition here: let git.exe say it.
+    let renames_on = !renames_off && cfg.renames != "false" && cfg.renames != "no" && cfg.renames != "0"
+    if renames_on {
+        let has_add = false
+        let has_del = false
+        for j in 0..entries.len() {
+            if entries[j].index is git.status.IndexState.Added { has_add = true }
+            if entries[j].index is git.status.IndexState.Deleted { has_del = true }
+        }
+        if has_add && has_del { return .None }
+    }
+    let out = std.bytes.Bytes.new()
+    for j in 0..entries.len() {
+        let p = if porcelain { entries[j].path.clone() } else { git_rel(repo.prefix.clone(), entries[j].path.clone()) }
+        if git_bad_path(p.clone()) { return .None }
+        out.push_str("${git_xy(entries[j])} $p\n")
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// `git rev-parse`: full and abbreviated revisions, `HEAD` forms, and the location questions.
+/// Anything else (unknown flags, flags after a revision, a revision that does not resolve) is git.exe's,
+/// errors included.
+priv fn git_rev_parse(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let store = git_store(repo) ?? return .None
+    let mode = ""
+    let abbrev_min: u64 = 0
+    let specs: Vec<str> = []
+    let infos: Vec<str> = []
+    let seen_spec = false
+    for a0 in args {
+        let a = a0.clone()
+        if a.starts_with("-") && seen_spec { return .None }
+        if a == "--show-toplevel" { infos.push("top".clone()) } else if a == "--git-dir" { infos.push("dir".clone()) } else if a == "--show-prefix" { infos.push("prefix".clone()) } else if a == "--is-inside-work-tree" { infos.push("inside".clone()) } else if a == "--is-bare-repository" { infos.push("bare".clone()) } else if a == "--short" {
+            if mode != "" { return .None }
+            mode = "short"
+        } else if a.starts_with("--short=") {
+            if mode != "" { return .None }
+            let n = number(a[8..].clone()) ?? return .None
+            mode = "short"
+            abbrev_min = n
+        } else if a == "--abbrev-ref" {
+            if mode != "" { return .None }
+            mode = "abbrev-ref"
+        } else if a.starts_with("-") { return .None } else {
+            specs.push(a.clone())
+            seen_spec = true
+        }
+    }
+    if infos.len() > 0 {
+        if specs.len() > 0 || mode != "" { return .None }
+        if repo.bare {
+            for f in infos { if f == "top" || f == "prefix" { return .None } }
+        }
+        let out = std.bytes.Bytes.new()
+        for f in infos {
+            if f == "top" { out.push_str("${repo.root.replace("\\", "/")}\n") } else if f == "prefix" { out.push_str("${repo.prefix}\n") } else if f == "inside" { out.push_str(if repo.bare { "false\n" } else { "true\n" }) } else if f == "bare" { out.push_str(if repo.bare { "true\n" } else { "false\n" }) } else if f == "dir" {
+                if repo.bare { out.push_str(".\n") } else {
+                    let root_f = repo.root.replace("\\", "/")
+                    let dir_f = repo.git_dir.replace("\\", "/")
+                    if repo.prefix == "" && dir_f == "$root_f/.git" { out.push_str(".git\n") } else { out.push_str("$dir_f\n") }
+                }
+            }
+        }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    if specs.len() == 0 { return .None }
+    // The minimum abbreviation length: the flag's, else core.abbrev's number, else git's default (7
+    // until uniqueness needs more, which every real repository size agrees on).
+    let min_len: u64 = abbrev_min
+    if mode == "short" && min_len == 0 {
+        if cfg.abbrev == "" || cfg.abbrev == "auto" { min_len = 7 } else if cfg.abbrev == "no" { min_len = 1_000_000 } else {
+            let n = number(cfg.abbrev.clone()) ?? return .None
+            min_len = n
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    for spec in specs {
+        if mode == "abbrev-ref" {
+            if spec != "HEAD" { return .None }
+            let br: Option<str> = try { git.refs.head_branch(repo)? } catch { _ => return .None }
+            if br is .Some(b) { out.push_str("$b\n") } else { out.push_str("HEAD\n") }
+            continue
+        }
+        let oid_o: Option<git.Oid> = try { .Some(git.rev.rev_parse(repo, mut store, spec.clone())?) } catch { _ => .None }
+        let .Some(oid) = oid_o else { return .None }
+        if mode == "short" {
+            let n = git_abbrev_len(store, oid, min_len)
+            out.push_str("${oid.short_hex(n)}\n")
+        } else { out.push_str("${oid.to_hex()}\n") }
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// `git branch` (bare) and `git branch --show-current`. Listing flags go to git.exe.
+priv fn git_branch(ctx: Ctx, repo: git.Repo, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let store = git_store(repo) ?? return .None
+    let cur: Option<str> = try { git.refs.head_branch(repo)? } catch { _ => return .None }
+    if args.len() == 1 && args[0] == "--show-current" {
+        let out = std.bytes.Bytes.new()
+        if cur is .Some(b) { out.push_str("$b\n") }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    if args.len() != 0 { return .None }
+    let branches_o: Option<Vec<git.refs.Ref>> = try { .Some(git.refs.list_branches(repo)?) } catch { _ => .None }
+    let .Some(branches) = branches_o else { return .None }
+    let out = std.bytes.Bytes.new()
+    if cur is .None {
+        // Detached HEAD: that line is translated by git in some locales, so only in the plain order.
+        if odd_locale(ctx) { return .None }
+        let head_o: Option<git.Oid> = try { git.refs.resolve_head(repo)? } catch { _ => .None }
+        let .Some(head) = head_o else { return .None }
+        let n = git_abbrev_len(store, head, 7)
+        out.push_str("* (HEAD detached at ${head.short_hex(n)})\n")
+    }
+    for r in branches {
+        let name = r.name.clone()
+        if !name.starts_with("refs/heads/") { return .None }
+        let short = name[11..].clone()
+        if git_bad_path(short.clone()) { return .None }
+        let mark = if cur is .Some(c) && c == short { "* " } else { "  " }
+        out.push_str("$mark$short\n")
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// The subject of a commit as git folds it, or `.None` when folding would change the first line.
+priv fn git_subject(c: git.object.Commit) -> Option<str> {
+    let msg = c.message.clone()
+    let at = std.bytes.find_byte(std.bytes.of_str(msg), 0, msg.len(), '\n')
+    if at < msg.len() {
+        let rest = msg[at + 1..].clone()
+        let nl = std.bytes.find_byte(std.bytes.of_str(rest), 0, rest.len(), '\n')
+        let second = if nl < rest.len() { rest[..nl].clone() } else { rest.clone() }
+        if second != "" { return .None }
+    }
+    .Some(c.summary.clone())
+}
+
+/// One `git log --format=...` entry for the tokens listed in git_log, or `.None` for any other token.
+priv fn git_log_format(store: git.object.Store, oid: git.Oid, c: git.object.Commit, fmt: str, min_len: u64) -> Option<str> needs { std.sys.Fs } {
+    let subject = git_subject(c) ?? return .None
+    let out = std.bytes.Bytes.new()
+    let fb = std.bytes.of_str(fmt)
+    let i: u64 = 0
+    while i < fb.len() {
+        let ch = fb[i]
+        i += 1
+        if ch != '%' { out.push_byte(ch); continue }
+        if i >= fb.len() { return .None }
+        let t = fb[i]
+        i += 1
+        if t == '%' { out.push_byte('%') } else if t == 'H' { out.push_str(oid.to_hex()) } else if t == 'h' {
+            let n = git_abbrev_len(store, oid, min_len)
+            out.push_str(oid.short_hex(n))
+        } else if t == 's' { out.push_str(subject.clone()) } else if t == 'P' {
+            for j in 0..c.parents.len() { if j > 0 { out.push_byte(' ') }; out.push_str(c.parents[j].to_hex()) }
+        } else if t == 'p' {
+            for j in 0..c.parents.len() {
+                if j > 0 { out.push_byte(' ') }
+                let n = git_abbrev_len(store, c.parents[j], min_len)
+                out.push_str(c.parents[j].short_hex(n))
+            }
+        } else if t == 'n' { out.push_byte('\n') } else if t == 'a' || t == 'c' {
+            if i >= fb.len() { return .None }
+            let w = fb[i]
+            i += 1
+            let sig = if t == 'a' { c.author.clone() } else { c.committer.clone() }
+            if w == 'n' { out.push_str(sig.name.clone()) } else if w == 'e' { out.push_str(sig.email.clone()) } else if w == 't' { out.push_str("${sig.timestamp}") } else { return .None }
+        } else if t == 'x' {
+            if i + 1 >= fb.len() { return .None }
+            let hi = std.enc.hex_nibble(fb[i]) ?? return .None
+            let lo = std.enc.hex_nibble(fb[i + 1]) ?? return .None
+            let v = hi * 16u8 + lo
+            if v == 0 { return .None }
+            out.push_byte(v)
+            i += 2
+        } else { return .None }
+    }
+    let text: Option<str> = try { .Some(std.bytes.to_str(out.view_of())?) } catch { _ => .None }
+    text
+}
+
+/// `git log` with `--oneline` or a `--format`/`--pretty` of the tokens in git_log_format, a count, and
+/// at most one revision (or range). The default medium format and every other option go to git.exe.
+priv fn git_log(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let store = git_store(repo) ?? return .None
+    let max_count: u64 = 0
+    let oneline = false
+    let fmt: Option<str> = .None
+    let rev = ""
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--oneline" { oneline = true; fmt = .None; continue }
+        if a.starts_with("--pretty=") {
+            let v = a[9..].clone()
+            if v == "oneline" { fmt = .Some("%H %s".clone()); oneline = false } else if v.starts_with("%") || v.contains(" ") || v.contains("%") { fmt = .Some(v.clone()); oneline = false } else { return .None }
+            continue
+        }
+        if a.starts_with("--format=") { fmt = .Some(a[9..].clone()); oneline = false; continue }
+        if a == "--pretty" || a == "--format" {
+            if i >= args.len() { return .None }
+            let v = args[i].clone()
+            i += 1
+            if a == "--pretty" && v == "oneline" { fmt = .Some("%H %s".clone()); oneline = false } else if a == "--pretty" && !(v.starts_with("%") || v.contains("%")) { return .None } else { fmt = .Some(v.clone()); oneline = false }
+            continue
+        }
+        if a == "-n" || a == "--max-count" {
+            if i >= args.len() { return .None }
+            let n = number(args[i].clone()) ?? return .None
+            i += 1
+            max_count = n
+            continue
+        }
+        if a.starts_with("--max-count=") {
+            let n = number(a[12..].clone()) ?? return .None
+            max_count = n
+            continue
+        }
+        if a.starts_with("-n") && a.len() > 2 {
+            let n = number(a[2..].clone()) ?? return .None
+            max_count = n
+            continue
+        }
+        if a.len() > 1 && a.byte(0) == '-' && a.byte(1) >= '0' && a.byte(1) <= '9' {
+            let n = number(a[1..].clone()) ?? return .None
+            max_count = n
+            continue
+        }
+        if a.starts_with("-") { return .None }
+        if rev != "" { return .None }
+        rev = a.clone()
+    }
+    if !oneline && fmt is .None { return .None }
+    let min_len: u64 = 7
+    if cfg.abbrev == "no" { min_len = 1_000_000 } else if cfg.abbrev != "" && cfg.abbrev != "auto" {
+        let n = number(cfg.abbrev.clone()) ?? return .None
+        min_len = n
+    }
+    let spec = if rev == "" { "HEAD".clone() } else { rev.clone() }
+    let opts = git.rev.WalkOptions { max_count: max_count }
+    let w = git.rev.Walk.new(opts)
+    let pushed = try { w.push_range(repo, mut store, spec.clone())?; true } catch { _ => false }
+    if !pushed { return .None }
+    let got: Option<Vec<git.rev.Entry>> = try { .Some(w.walk(mut store)?) } catch { _ => .None }
+    let .Some(entries) = got else { return .None }
+    let out = std.bytes.Bytes.new()
+    for e in entries {
+        if oneline {
+            let subject = git_subject(e.commit) ?? return .None
+            if subject == "" { return .None }
+            let n = git_abbrev_len(store, e.oid, min_len)
+            out.push_str("${e.oid.short_hex(n)} $subject\n")
+        } else {
+            let f = fmt ?? return .None
+            let line = git_log_format(store, e.oid, e.commit, f.clone(), min_len) ?? return .None
+            out.push_str(line)
+            out.push_byte('\n')
+        }
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// `git ls-files` (bare or `--cached`): the tracked paths under the folder, as git prints them there.
+priv fn git_ls_files(repo: git.Repo, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    if repo.bare { return .None }
+    for a in args { if a != "--cached" && a != "-c" { return .None } }
+    let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.default())?) } catch { _ => .None }
+    let .Some(ix) = ix_o else { return .None }
+    if ix.has_conflicts() { return .None }
+    let listed = ix.list(repo.prefix.clone(), git.index.Options.default())
+    let out = std.bytes.Bytes.new()
+    for l in listed {
+        let p_o: Option<str> = try { .Some(std.bytes.to_str(l.path(ix))?) } catch { _ => .None }
+        let .Some(p) = p_o else { return .None }
+        if git_bad_path(p.clone()) { return .None }
+        out.push_str("$p\n")
+    }
+    .Some(Out { data: move out, code: 0 })
+}
+
+/// HEAD's tree, `.None` for an unborn HEAD, and `false` (in the outer `.None`) when that cannot be told.
+priv fn git_head_tree(repo: git.Repo, mut store: git.object.Store) -> Option<Option<git.Oid>> needs { std.sys.Fs } {
+    let head_o: Option<git.Oid> = try { git.refs.resolve_head(repo)? } catch { _ => return .None }
+    if head_o is .None { return .Some(.None) }
+    let .Some(head) = head_o else { return .Some(.None) }
+    let tree_o: Option<git.Oid> = try { .Some(store.peel_to_tree(head)?) } catch { _ => .None }
+    let .Some(t) = tree_o else { return .None }
+    .Some(.Some(t))
+}
+
+/// The tree of one revision, or `.None` when it does not resolve to a tree.
+priv fn git_rev_tree(repo: git.Repo, mut store: git.object.Store, spec: str) -> Option<git.Oid> needs { std.sys.Fs } {
+    let oid_o: Option<git.Oid> = try { .Some(git.rev.rev_parse(repo, mut store, spec.clone())?) } catch { _ => .None }
+    let .Some(oid) = oid_o else { return .None }
+    try { .Some(store.peel_to_tree(oid)?) } catch { _ => .None }
+}
+
+/// Whether the list holds both an addition and a deletion (a possible rename, which pkg/git does not
+/// detect and git would print with a similarity score).
+priv fn git_maybe_renamed(fds: Vec<git.diff.FileDiff>) -> bool {
+    let has_add = false
+    let has_del = false
+    for j in 0..fds.len() {
+        if fds[j].kind is git.diff.DeltaKind.Added { has_add = true }
+        if fds[j].kind is git.diff.DeltaKind.Deleted { has_del = true }
+    }
+    has_add && has_del
+}
+
+/// The bytes behind one side of a file diff for a patch, or `.None` when they cannot be had exactly.
+priv fn git_blob(mut store: git.object.Store, oid: Option<git.Oid>, worktree_path: Option<str>) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if worktree_path is .Some(p) {
+        let b = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(p.clone(), mut b) catch { _ => return .None }
+        return .Some(b.view_of().to_vec())
+    }
+    if oid is .None { return .Some([]) }
+    let .Some(id) = oid else { return .Some([]) }
+    try { .Some(store.read_blob(id)?) } catch { _ => .None }
+}
+
+/// `git diff` in its map and patch forms between the index, the worktree and at most two revisions.
+/// Renames, `--stat` and every other option go to git.exe; a patch whose index line would not use the
+/// same 7-digit abbreviations, or whose worktree side carries CR line endings, also goes there.
+priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let store = git_store(repo) ?? return .None
+    let cached = false
+    let renames_off = false
+    let mode = ""
+    let revs: Vec<str> = []
+    for a0 in args {
+        let a = a0.clone()
+        if a == "--cached" || a == "--staged" { cached = true; continue }
+        if a == "--name-only" { mode = "name-only"; continue }
+        if a == "--name-status" { mode = "name-status"; continue }
+        if a == "-p" || a == "--patch" { mode = "patch"; continue }
+        if a == "--no-renames" { renames_off = true; continue }
+        if a == "--color=never" || a == "--no-color" { continue }
+        if a.starts_with("-") { return .None }
+        revs.push(a.clone())
+    }
+    if revs.len() > 2 { return .None }
+    if cached && revs.len() > 1 { return .None }
+    if mode == "" { mode = "patch" }
+    let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.all_with_oids())?) } catch { _ => .None }
+    let .Some(ix) = ix_o else { return .None }
+    if ix.has_conflicts() || ix.has_gitlinks() { return .None }
+    // Which change list, and where each side's bytes come from in a patch: repository objects ("o")
+    // or the working file ("w") for the new side of an unstaged diff.
+    let fds_o: Option<Vec<git.diff.FileDiff>> = .None
+    let worktree_new = false
+    if cached && revs.len() == 0 {
+        let ht = git_head_tree(repo, mut store) ?? return .None
+        fds_o = try { .Some(git.diff.diff_tree_to_index(mut store, ht, ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+    } else if cached && revs.len() == 1 {
+        let t = git_rev_tree(repo, mut store, revs[0].clone()) ?? return .None
+        fds_o = try { .Some(git.diff.diff_tree_to_index(mut store, .Some(t), ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+    } else if !cached && revs.len() == 0 {
+        if repo.bare { return .None }
+        worktree_new = true
+        fds_o = try { .Some(git.diff.diff_index_to_worktree(repo, ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+    } else if !cached && revs.len() == 2 {
+        let t1 = git_rev_tree(repo, mut store, revs[0].clone()) ?? return .None
+        let t2 = git_rev_tree(repo, mut store, revs[1].clone()) ?? return .None
+        fds_o = try { .Some(git.diff.diff_trees(mut store, .Some(t1), .Some(t2), git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+    } else { return .None }
+    let .Some(fds) = fds_o else { return .None }
+    let convert = gitcfg_convert(cfg)
+    if worktree_new && convert {
+        let kept: Vec<git.diff.FileDiff> = []
+        for fd in fds {
+            if fd.kind is git.diff.DeltaKind.Modified && fd.old_oid is .Some(o) && !git_has_attrs(repo, fd.path.clone()) {
+                let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())
+                let wb = std.bytes.Bytes.new()
+                let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
+                if read_ok && git.Oid.hash_object(store.format, git.ObjectKind.Blob, git_norm_crlf(wb.view_of()).view_of()).to_hex() == o.to_hex() { continue }
+            }
+            kept.push(fd.clone())
+        }
+        fds = kept
+    }
+    let renames_on = !renames_off && cfg.renames != "false" && cfg.renames != "no" && cfg.renames != "0"
+    if renames_on && git_maybe_renamed(fds.clone()) { return .None }
+    // With conversion to CRLF on, git warns for each changed working file that still has bare LF lines.
+    let errt = ""
+    if worktree_new && (cfg.autocrlf == "true" || cfg.eol == "crlf" || cfg.eol == "native") {
+        if cfg.safecrlf == "true" || cfg.safecrlf == "warn" { return .None }
+        for j in 0..fds.len() {
+            if fds[j].kind is git.diff.DeltaKind.Deleted { continue }
+            if git_has_attrs(repo, fds[j].path.clone()) { return .None }
+            let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fds[j].path.clone())
+            let wb = std.bytes.Bytes.new()
+            let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
+            if !read_ok { return .None }
+            if git_would_warn_crlf(wb.view_of()) { errt.push("warning: in the working copy of '${fds[j].path.clone()}', LF will be replaced by CRLF the next time Git touches it\n") }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    if mode == "name-only" || mode == "name-status" {
+        for j in 0..fds.len() {
+            let fd = fds[j]
+            if git_bad_path(fd.path.clone()) { return .None }
+            if mode == "name-only" { out.push_str(fd.path.clone()); out.push_byte('\n') } else {
+                let letter = if fd.kind is git.diff.DeltaKind.Added { "A" } else if fd.kind is git.diff.DeltaKind.Deleted { "D" } else if fd.kind is git.diff.DeltaKind.TypeChanged { "T" } else { "M" }
+                out.push_str("$letter\t${fd.path.clone()}\n")
+            }
+        }
+        return .Some(Out { data: move out, code: 0, err: errt.clone(), mix: errt.clone() })
+    }
+    // Patch: one file at a time, exactly as git prints it.
+    for j in 0..fds.len() {
+        let fd = fds[j]
+        if git_bad_path(fd.path.clone()) { return .None }
+        if fd.kind is git.diff.DeltaKind.TypeChanged { return .None }
+        if fd.old_oid is .Some(o1) && fd.new_oid is .Some(o2) && o1.to_hex() == o2.to_hex() { return .None }
+        if fd.old_oid is .Some(o1) && git_abbrev_len(store, o1, 7) != 7 { return .None }
+        let wt_path: Option<str> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) { .Some(std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())) } else { .None }
+        if wt_path is .None && !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
+        let old_data = git_blob(mut store, fd.old_oid, .None) ?? return .None
+        let new_data = git_blob(mut store, fd.new_oid, wt_path) ?? return .None
+        if worktree_new && convert {
+            new_data = git_norm_crlf(new_data.view_of())
+        } else if worktree_new {
+            for c in new_data.view_of() { if c == '\r' { return .None } }
+        }
+        // The index line carries the cleaned blob's hash, not the raw working file's.
+        let new_oid_use = fd.new_oid
+        if worktree_new && convert && !(fd.kind is git.diff.DeltaKind.Deleted) {
+            new_oid_use = .Some(git.Oid.hash_object(store.format, git.ObjectKind.Blob, new_data.view_of()))
+        }
+        if new_oid_use is .Some(o2) && git_abbrev_len(store, o2, 7) != 7 { return .None }
+        let patch = git.diff.format_file_patch(fd.path.clone(), fd.old_mode, fd.new_mode, fd.old_oid, new_oid_use, old_data.view_of(), new_data.view_of(), 3)
+        out.push_bytes(patch.view_of())
+    }
+    .Some(Out { data: move out, code: 0, err: errt.clone(), mix: errt.clone() })
+}

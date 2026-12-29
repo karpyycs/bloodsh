@@ -840,7 +840,78 @@ def archives():
     check('archive strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     check('archive: strict list is Git list', run(SH, ['--strict-nobash', '-c', 'tar -tzf a2.tgz']) == want, want)
 
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives)
+def git_in():
+    """Read-only git in-process (pkg/git): byte parity with Git Bash in every repository state, and no Bash in strict mode for the forms it knows."""
+    repo = os.path.join(d, 'repo')
+    for sub in ('sub/deep', 'newdir/nested'):
+        os.makedirs(os.path.join(repo, sub), exist_ok=True)
+    GITEXE = os.path.join(GIT, 'cmd', 'git.exe')
+    E = {**os.environ, 'GIT_AUTHOR_NAME': 'A U Thor', 'GIT_AUTHOR_EMAIL': 'a@x', 'GIT_COMMITTER_NAME': 'A U Thor', 'GIT_COMMITTER_EMAIL': 'a@x', 'GIT_AUTHOR_DATE': '1700000000 +0000', 'GIT_COMMITTER_DATE': '1700000000 +0000'}
+    def G(*a, cwd=None):
+        r = subprocess.run([GITEXE, *a], capture_output=True, timeout=60, cwd=cwd or repo, env=E)
+        assert r.returncode == 0, (a, r.stdout, r.stderr)
+        return r
+    def q(x):
+        return x if re.fullmatch(r"[A-Za-z0-9_./=:-]+", x) else "'" + x.replace("'", "'\"'\"'") + "'"
+    def both(args, cwd=None):
+        same(['-c', 'git ' + ' '.join(q(x) for x in args)], cwd=cwd or repo)
+    put('repo/top.txt', b'one\n'); put('repo/sub/inner.txt', b'inner\n'); put('repo/sub/deep/d.txt', b'deep\n'); put('repo/crlf.txt', b'a\r\nb\r\n')
+    G('init', '-q'); G('config', 'user.email', 'a@x'); G('config', 'user.name', 'A')
+    branch = G('branch', '--show-current').stdout.decode().strip()
+    G('add', '.'); G('commit', '-qm', 'first commit\n\nbody line')
+    put('repo/top.txt', b'one\ntwo\n'); G('add', 'top.txt'); G('commit', '-qm', 'second subject')
+    CLEAN = [['status', '--short'], ['status', '--porcelain'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['rev-parse', '--short=2', 'HEAD'], ['rev-parse', '--short=12', 'HEAD'], ['rev-parse', '--abbrev-ref', 'HEAD'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--git-dir'], ['rev-parse', '--show-prefix'], ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--is-bare-repository'], ['rev-parse', 'HEAD', 'HEAD'], ['branch'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['log', '-1', '--pretty=oneline'], ['log', '-1', '--format=%h %s'], ['log', '-1', '--format=%H'], ['log', '-1', '--pretty=%s'], ['log', '--format=%an <%ae> %at', '-1'], ['log', '--format=%P|%p|%cn|%ce', '-1'], ['log', '--format=%x41%x42', '-1'], ['log', '--oneline'], ['log', 'HEAD~1..HEAD', '--oneline', '-5'], ['log', '^HEAD~1', '--oneline'], ['ls-files'], ['ls-files', '--cached'], ['diff', '--name-only'], ['diff', '--cached', '--name-only'], ['diff'], ['diff', '--cached'], ['diff', 'HEAD~1', 'HEAD', '--name-only'], ['diff', 'HEAD~1', 'HEAD'], ['status']]
+    for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
+        for a in CLEAN: both(a, cwd)
+    # Detached HEAD.
+    G('checkout', '-q', '--detach', 'HEAD')
+    for a in (['branch'], ['branch', '--show-current'], ['rev-parse', '--abbrev-ref', 'HEAD'], ['status', '--short'], ['log', '--oneline', '-1']): both(a)
+    G('checkout', '-q', branch)
+    # A dirty tree: staged and unstaged changes, a deletion, collapsed untracked folders, an ignored
+    # file, and a CRLF file changed in content.
+    put('repo/top.txt', b'one\ntwo\nthree\n')
+    put('repo/staged.txt', b'staged\n'); G('add', 'staged.txt')
+    put('repo/sub/inner.txt', b'inner\nx\n'); G('add', 'sub/inner.txt')
+    put('repo/newdir/a.txt', b'u\n'); put('repo/newdir/nested/b.txt', b'u2\n'); put('repo/untracked.txt', b'u\n')
+    put('repo/ignored.log', b'i\n'); put('repo/.gitignore', b'*.log\n')
+    os.remove(os.path.join(repo, 'sub', 'deep', 'd.txt'))
+    put('repo/crlf.txt', b'a\r\nb\r\nc\r\n')
+    DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff'], ['diff', '--cached']]
+    for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
+        for a in DIRTY: both(a, cwd)
+    at = '/' + repo[0].lower() + repo[2:].replace('\\', '/')
+    same(['-c', f'git -C {at} status --short'], cwd=d)
+    # In strict mode the known forms need no Bash at all (answers computed with Git Bash beforehand).
+    STRICT = [['status', '--short'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['ls-files'], ['diff', '--name-only'], ['diff'], ['diff', '--cached', '--name-only']]
+    want = {}
+    for a in STRICT:
+        cmd = 'git ' + ' '.join(q(x) for x in a); want[cmd] = run(BASH, ['-c', cmd], cwd=repo)
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for a in STRICT:
+            cmd = 'git ' + ' '.join(q(x) for x in a)
+            r = run(SH, ['--strict-nobash', '-c', cmd], cwd=repo); check(f'git_in strict: {cmd}', r == want[cmd], (r, want[cmd]))
+        time.sleep(1.5)
+    check('git_in strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # A staged rename is git.exe's to describe (similarity scores), in either mode.
+    G('checkout', '--', 'top.txt'); G('mv', 'top.txt', 'renamed.txt')
+    for a in (['status', '--short'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached']): both(a)
+    # A fresh repository with no commits yet, then its first staged file.
+    repo2 = os.path.join(d, 'repo2'); os.makedirs(repo2)
+    G('init', '-q', cwd=repo2)
+    put('repo2/new.txt', b'n\n')
+    for a in (['status', '--short'], ['branch'], ['branch', '--show-current'], ['ls-files'], ['rev-parse', 'HEAD'], ['log', '--oneline', '-1']): both(a, cwd=repo2)
+    G('add', 'new.txt', cwd=repo2)
+    for a in (['status', '--short'], ['diff', '--cached', '--name-only'], ['diff', '--cached']): both(a, cwd=repo2)
+    # Bare repositories and no repository at all.
+    G('init', '-q', '--bare', 'bare.git', cwd=d)
+    for a in (['rev-parse', '--is-bare-repository'], ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--git-dir'], ['branch'], ['status', '--short'], ['ls-files']): both(a, cwd=os.path.join(d, 'bare.git'))
+    G('clone', '-q', '--bare', repo, os.path.join(d, 'bare2.git'), cwd=d)
+    for a in (['branch'], ['rev-parse', 'HEAD'], ['log', '--oneline', '-1'], ['log', '--format=%s', '-1']): both(a, cwd=os.path.join(d, 'bare2.git'))
+    for a in (['status', '--short'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--is-inside-work-tree']): both(a, cwd=d)
+
+
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives, git_in)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:
