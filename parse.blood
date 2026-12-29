@@ -928,7 +928,9 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             put(mut w, b[p.i..p.i], false)?
             quoted_bits(b, mut p, mut w, false, depth)?
         } else if c == '\\' {
-            if p.i + 1 >= n || b[p.i + 1] == '\r' { fail Skip {} }
+            // A lone `\` at the very end is a literal backslash, as Bash has it (only `\` before a newline joins lines).
+            if p.i + 1 >= n { put(mut w, b[p.i..p.i + 1], false)?; p.i += 1; break }
+            if b[p.i + 1] == '\r' { fail Skip {} }
             if b[p.i + 1] == '\n' { p.i += 2; continue }
             let e = p.i + 2
             while e < n && (b[e] & 0xC0u8) == 0x80u8 { e += 1 }
