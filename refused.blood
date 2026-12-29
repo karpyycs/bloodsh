@@ -1,0 +1,497 @@
+/// `refused.log`: what `--strict-nobash` could not run, made to be pasted into an issue, and `bloodsh --report`.
+/// Nothing of a command gets in there. All that is written comes from the lists in this file: a word that is in
+/// none of them becomes `<arg>`, `<name>` or the like. So a new reason has to be added here before it shows.
+namespace bloodsh
+
+/// As LOG_HEAD in wire.h.
+const REFUSED_HEAD: str = "--- BLOODSH ERROR "
+const UNKNOWN: str = "unclassified command"
+
+/// Programs that agents use, beside those in `known` and `is_builtin`. A name says nothing about whose PC it is.
+const COMMON: [str; 84] = ["bash", "zsh", "dash", "curl", "wget", "ssh", "scp", "rsync", "tar", "gzip", "gunzip", "zip", "unzip", "xz", "perl", "python", "python3", "py", "pip", "pip3", "uv", "uvx", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "ruby", "gem", "php", "java", "javac", "mvn", "gradle", "go", "cargo", "rustc", "rustup", "dotnet", "gcc", "g++", "clang", "cmake", "make", "ninja", "docker", "kubectl", "helm", "terraform", "gh", "jq", "yq", "fd", "tee", "cp", "mv", "rm", "mkdir", "rmdir", "touch", "chmod", "chown", "ln", "mktemp", "timeout", "nohup", "nice", "kill", "ps", "less", "more", "vim", "nano", "code", "powershell", "pwsh", "cmd", "winget", "openssl", "patch", "blood"]
+/// Words of Bash after which a command follows, and those after which none does.
+const LEADS: [str; 10] = ["if", "then", "elif", "else", "while", "until", "do", "time", "coproc", "!"]
+const OTHERS: [str; 8] = ["for", "case", "select", "function", "fi", "done", "esac", "in"]
+/// Bash's own variables.
+const VARIABLES: [str; 44] = ["BASH", "BASHOPTS", "BASHPID", "BASH_ALIASES", "BASH_ARGC", "BASH_ARGV", "BASH_CMDS", "BASH_COMMAND", "BASH_ENV", "BASH_LINENO", "BASH_REMATCH", "BASH_SOURCE", "BASH_SUBSHELL", "BASH_VERSINFO", "BASH_VERSION", "COMP_WORDS", "DIRSTACK", "ENVIRON", "EPOCHREALTIME", "EPOCHSECONDS", "EUID", "FUNCNAME", "GROUPS", "HISTCMD", "HOME", "HOSTNAME", "HOSTTYPE", "IFS", "LINENO", "MACHTYPE", "OLDPWD", "OPTARG", "OPTIND", "OSTYPE", "PATH", "PIPESTATUS", "POSIXLY_CORRECT", "PPID", "PWD", "RANDOM", "SECONDS", "SHELLOPTS", "SHLVL", "UID"]
+const OPTIONS: [str; 14] = ["allexport", "errtrace", "functrace", "histexpand", "history", "ignoreeof", "monitor", "noclobber", "noexec", "noglob", "physical", "posix", "verbose", "xtrace"]
+/// Signs of Bash, the longest first.
+const BASH_SIGNS: [str; 28] = ["2>&1", "$$((", "<<<", "&>>", ";;&", "$$(", "((", "))", "<(", ">(", "<<", ">>", ">|", ">&", "<&", "&>", "|&", "||", "&&", ";;", ";&", "<>", "|", "&", ";", "<", ">", "("]
+/// Longer shapes end with `...`.
+const SHAPE_MOST: u64 = 40
+
+/// Where refusals go: `BLOODSH_REFUSED_LOG` of the caller, who is in `cwd`, else beside the program. Empty is off.
+pub fn refused_path(vars: Vec<str>, cwd: str) -> str needs { std.sys.Process } {
+    let p = of_vars(vars, "BLOODSH_REFUSED_LOG") ?? ""
+    if p == "off" { return "" }
+    if p != "" { return if cwd == "" || p.starts_with("\\") || p.starts_with("/") || p.contains(":") { p } else { "$cwd\\$p" } }
+    "${folder(std.sys.Process.self_path()?)}\\refused.log" catch { _ => "" }
+}
+
+/// `quick, nobash`, or `none`.
+pub fn settings_line(quick: bool, compact: bool, nobash: bool) -> str {
+    let on: Vec<str> = []
+    if quick { on.push("quick") }
+    if compact { on.push("compact") }
+    if nobash { on.push("nobash") }
+    if on.len() == 0 { "none" } else { std.text.join(on, ", ") }
+}
+
+/// One entry. `why` and `cmd` are as they came: here is where they lose all that is the user's.
+pub fn refused_entry(at: str, source: str, settings: str, code: u64, why: str, cmd: str) -> str {
+    let s = "$REFUSED_HEAD$code ---\ntime:     $at\nversion:  $VERSION\nsource:   $source\nsettings: $settings\nexit:     $code\nreason:   ${safe_reason(why)}\n"
+    let shape = shape_of(cmd)
+    if shape != "" { s.push("shape:    $shape\n") }
+    s.push("\n")
+    s
+}
+
+/// Writes one down. Whatever goes wrong with that is no concern of the command.
+pub fn log_refused(path: str, source: str, settings: str, code: u64, why: str, cmd: str) needs { std.sys.Clock, Info } {
+    if path == "" { return }
+    let now = "${std.time.format_rfc3339(std.sys.Clock.wall())[..19]}Z"
+    let _ = Info.log(std.bytes.of_str(path), std.bytes.of_str(refused_entry(now, source, settings, code, why, cmd)))
+}
+
+/// Whether a name is one that everybody has.
+priv fn public_name(w: str) -> bool { has(COMMON, w) || known(w) || is_builtin(w) }
+
+/// The program or builtin in `w`, by its last part if it is a path.
+priv fn name_in(w: str) -> str {
+    let p = w.replace("\\", "/").split("/")
+    let n = p[p.len() - 1].clone()
+    if n.ends_with(".exe") { n = n[..n.len() - 4].clone() }
+    if public_name(n) { return n }
+    let first = w.split(" ")[0].clone()
+    if first != w && public_name(first) { "$first <arg>" } else { "<name>" }
+}
+
+priv fn var_in(w: str) -> str { if has(VARIABLES, w) { w.clone() } else { "<name>" } }
+
+/// What a complaint about syntax is near to: only signs and words of Bash itself.
+priv fn mark_in(w: str) -> str {
+    let m = w.replace("`", "")
+    if has(BASH_SIGNS, m) || has(LEADS, m) || has(OTHERS, m) || has([")", "{", "}", "]]", "[[", "the end", "the line end"], m) { "`$m`" } else { "`<text>`" }
+}
+
+priv fn one_letter(w: str) -> bool { w.len() == 2 && (w.byte(0) == '-' || w.byte(0) == '+') && letter(w.byte(1)) }
+
+/// What comes after `start` in `s`, and what before `end`.
+priv fn what_after(s: str, start: str) -> Option<str> { if s.starts_with(start) { .Some(s[start.len()..].clone()) } else { .None } }
+priv fn what_before(s: str, end: str) -> Option<str> { if s.ends_with(end) { .Some(s[..s.len() - end.len()].clone()) } else { .None } }
+
+/// A reason without what it says of the command: names, paths and values.
+pub fn safe_reason(why: str) -> str {
+    let r = known_reason(why)
+    if r != "" { return r }
+    // `... in the function f` and `... in file.sh`
+    for w in [(" in the function ", "a function"), (" in ", "a sourced file")] {
+        let parts = why.split(w.0)
+        let head = parts[0].clone()
+        for i in 1..parts.len() {
+            let r = known_reason(head)
+            if r != "" { return "$r, in ${w.1}" }
+            head = "$head${w.0}${parts[i]}"
+        }
+    }
+    UNKNOWN
+}
+
+/// The same for one without a place behind it. Empty if it is not known.
+priv fn known_reason(why: str) -> str {
+    if is_fixed(why) || public_name(why) { return why.clone() }
+    if what_after(why, "more than 4 MB of ") is .Some(w) { let r = known_reason(w); return if r == "" { "" } else { "more than 4 MB of $r" } }
+    for p in ["syntax error near ", "syntax error: no ", "syntax near "] { if what_after(why, p) is .Some(w) { return "$p${mark_in(w)}" } }
+    for p in ["piped stdin for ", "unsupported builtin: ", "the command "] { if what_after(why, p) is .Some(w) { return "$p${name_in(w)}" } }
+    for p in ["the variable ", "a change of ", "printenv ", "an odd folder in "] {
+        if what_after(why, p) is .Some(w) { return if what_before(w, " from outside") is .Some(v) { "$p${var_in(v)} from outside" } else { "$p${var_in(w)}" } }
+    }
+    if what_after(why, "set -o ") is .Some(w) { return if has(OPTIONS, w) { why.clone() } else { "set -o <arg>" } }
+    if what_after(why, "set ") is .Some(w) { if !w.contains(" ") { return if one_letter(w) { why.clone() } else { "set <arg>" } } }
+    if what_after(why, "fd redirect ") is .Some(w) { return if w.len() > 1 && w.byte(0) >= '0' && w.byte(0) <= '9' && (w.byte(1) == '<' || w.byte(1) == '>') { "fd redirect ${w[..2]}" } else { "fd redirect" } }
+    // What follows these is always the user's.
+    for p in [("a function named ", "<name>"), ("the alias ", "<name>"), ("a function that is not there yet: ", "<name>"), ("source of a file that is not there: ", "<path>"), ("source of what is no small file: ", "<path>"), ("source of what is no text: ", "<path>"), ("a file in a folder that is not there: ", "<path>"),
+        ("cd to a folder that is not there: ", "<path>"), ("rm -r of a folder outside of this one: ", "<path>"), ("a regular expression with ", "`<text>`"), ("pwd ", "<arg>"), ("unset ", "<arg>"), ("local ", "<arg>"), ("export ", "<arg>"), ("variables in front of ", "<name>"), ("[[ ]] with ", "that many words"), ("$${", "...} of this kind")] {
+        if why.starts_with(p.0) { return "${p.0}${p.1}" }
+    }
+    if why.starts_with("the function ") {
+        let at = why.find(": ") catch { _ => return "" }
+        let r = known_reason(why[at + 2..].clone())
+        return "a function with ${if r == "" { "something odd in it" } else { r }}"
+    }
+    // The user's part is in the middle.
+    for p in [("cd to ", ", which is no folder", "<path>"), ("rm: ", " is not there", "<path>"), ("rm: ", " is a folder", "<path>"), ("a sum with ", ", which is not set", "<name>"), ("a part of ", ", which is no array", "<name>"), ("a ", " of its own in PATH", "<name>")] {
+        if why.len() >= p.0.len() + p.1.len() && why.starts_with(p.0) && why.ends_with(p.1) { return "${p.0}${p.2}${p.1}" }
+    }
+    if why.starts_with("`") {
+        if what_before(why, ", as it is used here") is .Some(w) { return "`${name_in(w.replace("`", "").split(" ")[0].clone())}`, as it is used here" }
+        for e in [" as a sum", " as a number", " in a sum", " in an array", " as the name of a loop", " in front of a command"] { if why.ends_with(e) { return "`<text>`$e" } }
+        return ""
+    }
+    if what_before(why, " in the environment") is .Some(w) { return "${if w.starts_with("BASH_FUNC_") { "an exported function" } else { var_in(w) }} in the environment" }
+    for e in [", which is not set", " set again after unset"] { if why.ends_with(e) { return "<name>$e" } }
+    if why.ends_with(" could not be written") { return "<path> could not be written" }
+    // A program first.
+    for e in [" started by the command", " that may read the file it writes", " in a pipeline", " >&2 in this place", " >&2", " before something that may stop early", " with exported variables", " of a function", " from another folder in PATH", " inside each other this deep", " of what writes or starts programs, in this place",
+        ": there is no such program, or only Bash can start it", ": it did not start", " with a path in it for a program", " without a daemon", " in a sum"] {
+        if what_before(why, e) is .Some(w) { return "${name_in(w)}$e" }
+    }
+    if why.starts_with("source ") { return "source <path>" }
+    if why.starts_with("$$") { return "a $$ of this kind" }
+    ""
+}
+
+/// The reasons that are the same whatever the command. tests/shell_shim.py finds those that are missing.
+priv fn is_fixed(why: str) -> bool {
+    match why {
+        " }}` from a variable"
+        | " }}` of no variable"
+        | "$$((...)) with an odd end"
+        | "$$(...) in a sum"
+        | "$$(...) with an odd end"
+        | "$$(...) with output that is no UTF-8"
+        | "$${#...} with an odd end"
+        | "$${...:...} with more than a sum"
+        | "$${...:...} with one : more"
+        | "$${...:...} without its end"
+        | "$${...:} with nothing"
+        | "&& and || together in [[ ]]"
+        | "( without ) in a sum"
+        | "(( )) with nothing in it"
+        | "(( without its ))"
+        | "<< without its end"
+        | "<< without its text"
+        | "=~ and letters beyond ASCII"
+        | "? without : in a sum"
+        | "Bash did not start"
+        | "ENVIRON with exported variables"
+        | "Git for Windows was not found, and its tools are needed"
+        | "PATH without /usr/bin"
+        | "PIPESTATUS of what may not be read to its end"
+        | "Windows line ends in the command"
+        | "[ without ] in a pattern"
+        | "[...] and file names beyond ASCII"
+        | "[[ ]] with 4 words"
+        | "\\u in printf with this locale"
+        | "`++` of no variable"
+        | "`--` of no variable"
+        | "`...`"
+        | "`?` or [...] and letters beyond ASCII"
+        | "a (( )) command"
+        | "a <<< here-string in this place"
+        | "a [[ ]] test of this kind"
+        | "a bad array subscript"
+        | "a change of PATH"
+        | "a class of this kind in [...]"
+        | "a command from a variable"
+        | "a command in the background (&)"
+        | "a command that took longer than ten minutes"
+        | "a file that is written twice at once"
+        | "a function that calls itself this often"
+        | "a function that writes or starts programs, in this place"
+        | "a function with a redirect"
+        | "a function with variables of its own in front"
+        | "a function without { }"
+        | "a here-document in this place"
+        | "a local array made from one of the same name"
+        | "a loop that writes or starts programs in front of a |"
+        | "a number of this kind"
+        | "a part of a text with letters beyond ASCII"
+        | "a part that ends before it begins"
+        | "a pattern with `(` from a variable"
+        | "a pattern with `\\` from a variable"
+        | "a pipe of this kind after set -o pipefail"
+        | "a power below 0"
+        | "a program in a loop that has input"
+        | "a program or a write inside $$(...)"
+        | "a program that writes to one that is not there"
+        | "a redirect after >&2"
+        | "a redirect in the middle of a pipeline"
+        | "a redirect of stderr in this place"
+        | "a redirect without a command"
+        | "a regular expression of this kind"
+        | "a regular expression that takes long"
+        | "a shift of this kind"
+        | "a sum in a variable in a sum this often"
+        | "a sum in for (( ))"
+        | "a sum that sets something beside $$(...)"
+        | "a sum this deep"
+        | "a sum this long"
+        | "a sum with -- in it"
+        | "a sum with an odd $$"
+        | "a sum with an odd $${"
+        | "a sum with nothing where a number has to be"
+        | "an array in front of a command"
+        | "an array in this place"
+        | "an array index of this kind"
+        | "an array of this kind"
+        | "an exported array"
+        | "an odd \\u in printf"
+        | "an odd folder in OLDPWD"
+        | "an odd folder in PATH"
+        | "an odd name in what Bash says"
+        | "an odd path in SHELL"
+        | "an odd range in [...]"
+        | "associative arrays"
+        | "cd -P through a link"
+        | "cd out of /tmp"
+        | "commands inside each other this deep"
+        | "control characters"
+        | "division by 0"
+        | "env in this place"
+        | "env with these variables"
+        | "env with words"
+        | "env without windir"
+        | "export of what was unset"
+        | "extglob patterns"
+        | "file names with [...]"
+        | "for (( )) without two ;"
+        | "for (( without its ))"
+        | "it did not start"
+        | "keep: true with more than one program"
+        | "local without a name"
+        | "more words than a program can take"
+        | "nobody waits for it"
+        | "numbers this big"
+        | "options of printenv"
+        | "piped stdin for read"
+        | "pipefail with a reader that may stop early"
+        | "process substitution <(...)"
+        | "process substitution >(...)"
+        | "pwd of an odd folder"
+        | "return outside a function"
+        | "set -o"
+        | "set without words"
+        | "several redirects of one output"
+        | "source of a file in PATH"
+        | "source without a file"
+        | "syntax error: no `)`"
+        | "syntax error: no closing '"
+        | "syntax error: no closing )"
+        | "syntax error: no closing \""
+        | "syntax error: unexpected end"
+        | "syntax near `(`"
+        | "tee in this place"
+        | "text behind an array"
+        | "the line number in $$(...)"
+        | "the name of a long command"
+        | "the text of a << in an odd place"
+        | "this kind of command"
+        | "this way to declare an array"
+        | "too many loops with input inside each other"
+        | "too many programs at once"
+        | "two << on a line"
+        | "unset -f"
+        | "|&"
+        | "~ behind =~" => true,
+        _ => false,
+    }
+}
+
+/// How a command is built, with nothing that is in it: `declare -A <var>=( <arg> )`. Names of programs stay only if
+/// everybody has them, and what is quoted, a comment or the text of a `<<` is never looked at.
+pub fn shape_of(cmd: str) -> str {
+    let b = std.bytes.of_str(cmd)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    // Whether a command comes next, whether `-x` stays behind it, and for each open `(` whether it is part of a word.
+    let first = true
+    let flags = false
+    let open: Vec<bool> = []
+    let here = false
+    let square = false
+    while i < b.len() && out.len() < SHAPE_MOST {
+        let c = b[i]
+        if c == ' ' || c == '\t' || c == '\r' { i += 1; continue }
+        if c == '\\' && i + 1 < b.len() && b[i + 1] == '\n' { i += 2; continue }
+        if c == '\n' {
+            if here { out.push("<text>"); return std.text.join(out, " ") }
+            if out.len() > 0 && !first { out.push(";") }
+            first = true
+            flags = false
+            i += 1
+            continue
+        }
+        if c == '#' { while i < b.len() && b[i] != '\n' { i += 1 }; continue }
+        if c == ')' && (open.len() > 0 || !starts_at(b, i, "))")) {
+            i += 1
+            out.push(")")
+            // Behind `$$(...)` the same command goes on.
+            let inside = open.pop() catch { _ => false }
+            first = !inside
+            flags = false
+            continue
+        }
+        if c >= '0' && c <= '9' && i + 1 < b.len() && (b[i + 1] == '>' || b[i + 1] == '<') && !starts_at(b, i, "2>&1") {
+            out.push("${c - '0'}${if b[i + 1] == '>' { ">" } else { "<" }}")
+            i += 2
+            if i < b.len() && (b[i] == '>' || b[i] == '&' || b[i] == '|') { i += 1 }
+            i = skip_word(b, skip_blank(b, i))
+            out.push("<arg>")
+            continue
+        }
+        let sign = ""
+        for s in BASH_SIGNS { if sign == "" && starts_at(b, i, s) { sign = s.clone() } }
+        if sign != "" {
+            i += sign.len()
+            out.push(sign.clone())
+            match sign {
+                "2>&1" => {},
+                "$$(" | "<(" | ">(" => { open.push(true); first = true; flags = false },
+                "(" => { open.push(false); first = !square; flags = false },
+                "$$((" | "((" => {
+                    // A sum is all the user's.
+                    while i < b.len() && !starts_at(b, i, "))") { i += 1 }
+                    out.push("<arg>")
+                    if i < b.len() { i += 2; out.push("))") }
+                    first = false
+                },
+                "<<" => {
+                    if i < b.len() && b[i] == '-' { i += 1 }
+                    i = skip_word(b, skip_blank(b, i))
+                    out.push("<arg>")
+                    here = true
+                },
+                ">" | ">>" | ">|" | "<" | "<>" | ">&" | "<&" | "&>" | "&>>" | "<<<" => {
+                    i = skip_blank(b, i)
+                    if i < b.len() && b[i] != '<' && b[i] != '>' { i = skip_word(b, i); out.push("<arg>") }
+                },
+                _ => { first = !square; flags = false },
+            }
+            continue
+        }
+        if c == '`' {
+            i += 1
+            while i < b.len() && b[i] != '`' { if b[i] == '\\' { i += 1 }; i += 1 }
+            i += 1
+            out.push("`...`")
+            first = false
+            continue
+        }
+        let end = std.num.max(skip_word(b, i), i + 1)
+        let w = std.sys.decode_utf8_lossy(b[i..end].to_vec())
+        i = end
+        if w == "{" || w == "}" { out.push(w); first = true; flags = false; continue }
+        // `a=(...)`, and behind `declare` too.
+        let eq = if first || flags { name_end(w) } else { 0 }
+        if eq > 0 && eq == w.len() && i < b.len() && b[i] == '(' {
+            i = skip_list(b, i)
+            for t in ["<var>=(", "<arg>", ")"] { out.push(t.clone()) }
+            continue
+        }
+        if first {
+            if eq > 0 { out.push("<var>=<arg>"); continue }
+            if w == "[[" { out.push(w); first = false; square = true; continue }
+            if has(LEADS, w) { out.push(w); continue }
+            out.push(if has(OTHERS, w) || public_name(w) { w.clone() } else { "<cmd>" })
+            first = false
+            flags = has(["declare", "typeset", "local", "readonly", "export", "set", "shopt"], w)
+            continue
+        }
+        if square && w == "]]" { out.push(w); square = false; continue }
+        if (square && w == "=~") || (flags && one_letter(w)) { out.push(w); continue }
+        if out.len() == 0 || out[out.len() - 1] != "<arg>" { out.push("<arg>") }
+    }
+    if i < b.len() { out.push("...") }
+    std.text.join(out, " ")
+}
+
+priv fn starts_at(b: [u8], i: u64, s: str) -> bool { i + s.len() <= b.len() && std.bytes.eq(b[i..i + s.len()], std.bytes.of_str(s)) }
+priv fn skip_blank(b: [u8], from: u64) -> u64 { let i = from; while i < b.len() && (b[i] == ' ' || b[i] == '\t') { i += 1 }; i }
+
+/// Where `name=`, `name+=` or `name[...]=` ends in a word that begins with it. 0 if it doesn't.
+priv fn name_end(w: str) -> u64 {
+    let b = std.bytes.of_str(w)
+    if b.len() == 0 || !(letter(b[0]) || b[0] == '_') { return 0 }
+    let i: u64 = 0
+    while i < b.len() && (letter(b[i]) || b[i] == '_' || (b[i] >= '0' && b[i] <= '9')) { i += 1 }
+    if i < b.len() && b[i] == '[' { while i < b.len() && b[i] != ']' { i += 1 }; i += 1 }
+    if i < b.len() && b[i] == '+' { i += 1 }
+    if i < b.len() && b[i] == '=' { i + 1 } else { 0 }
+}
+
+/// The end of the quotes that begin at `from`.
+priv fn skip_quote(b: [u8], from: u64) -> u64 {
+    let q = b[from]
+    let i = from + 1
+    while i < b.len() && b[i] != q { if b[i] == '\\' && q == '"' { i += 1 }; i += 1 }
+    std.num.min(i + 1, b.len())
+}
+
+/// The end of a word: quotes and `$${...}` are part of it, a `$$(` is not.
+priv fn skip_word(b: [u8], from: u64) -> u64 {
+    let i = from
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i = skip_quote(b, i); continue }
+        if starts_at(b, i, "$${") {
+            while i < b.len() && b[i] != '}' { if b[i] == '"' || b[i] == '\'' { i = skip_quote(b, i) } else { i += 1 } }
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>' || c == '(' || c == ')' || c == '`' || starts_at(b, i, "$$(") { break }
+        i += 1
+    }
+    std.num.min(i, b.len())
+}
+
+/// The end of the `(...)` of an array.
+priv fn skip_list(b: [u8], from: u64) -> u64 {
+    let i = from
+    let deep: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '\\' { i += 2; continue }
+        if c == '"' || c == '\'' { i = skip_quote(b, i); continue }
+        if c == '(' { deep += 1 }
+        if c == ')' { deep -= 1; if deep == 0 { return i + 1 } }
+        i += 1
+    }
+    b.len()
+}
+
+/// The entries in a log. Only lines that look like ours count, whatever else is in the file.
+pub fn read_refused(text: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let now = ""
+    for l in text.replace("\r", "").split("\n") {
+        if l == "" || l.starts_with(REFUSED_HEAD) {
+            if now != "" { all.push(now.clone()) }
+            now = if l != "" && l.ends_with(" ---") { "$l\n" } else { "" }
+        } else if now != "" {
+            for k in ["time:", "version:", "source:", "settings:", "exit:", "reason:", "shape:"] { if l.starts_with(k) { now.push("$l\n") } }
+        }
+    }
+    if now != "" { all.push(now) }
+    all
+}
+
+/// The reasons and the last entries, as Markdown for an issue.
+pub fn show_refused(text: str) -> str {
+    let all = read_refused(text)
+    if all.len() == 0 { return "No strict-mode refusals logged yet.\n" }
+    let names: Vec<str> = []
+    let counts: Vec<u64> = []
+    for e in all {
+        for l in e.split("\n") {
+            if !l.starts_with("reason:") { continue }
+            let r = l[7..].clone().trim()
+            let at = names.len()
+            for i in 0..names.len() { if names[i] == r { at = i } }
+            if at == names.len() { names.push(r); counts.push(1) } else { counts[at] += 1 }
+        }
+    }
+    let s = "Top refusal reasons (${all.len()} logged):\n\n```\n"
+    for _ in 0..std.num.min(names.len(), 10) {
+        let best: u64 = 0
+        for i in 0..names.len() { if counts[i] > counts[best] { best = i } }
+        s.push("${right("${counts[best]}", 4)}x ${names[best]}\n")
+        counts[best] = 0
+    }
+    let shown = std.num.min(all.len(), 20)
+    s.push("```\n\nLast $shown:\n\n```\n")
+    for i in all.len() - shown..all.len() { s.push(all[i]); if i + 1 < all.len() { s.push("\n") } }
+    s.push("```\n")
+    s
+}

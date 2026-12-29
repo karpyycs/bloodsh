@@ -249,7 +249,14 @@ def no_bash():
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
     for h in ('--help', '-h'):
-        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+    log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
+    a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_REFUSED_LOG': log}); call = lambda c: a.call('run', cmd=c, cwd=d)
+    call('echo hi'); check('refused.log: nothing that worked', read() == '', read())
+    call('curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'); call('if x'); a.call('run_batch', cmds=['echo 1', 'TOKEN=abc123 declare -A m=([k]=secret)', 'echo secret; trap "secret" EXIT'], cwd=d); a.close(); t = read()
+    check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
+    check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
+    a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=ARRAY, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
 
 def new_program():

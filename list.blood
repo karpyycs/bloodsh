@@ -10,6 +10,8 @@ pub shareable extern service Info {
     fn same_dir(a: [u8], b: [u8]) -> i32 = "bloodsh_same_dir"
     fn real(path: [u8], mut out: [u8]) -> u64 = "bloodsh_real"
     fn known(key: [u8], text: [u8], mut out: [u8]) -> u64 = "bloodsh_known"
+    /// Puts an entry into `refused.log`, or empties that when there is none.
+    fn log(path: [u8], entry: [u8]) -> i32 = "bloodsh_log"
     fn row(client: u64, from: [u8], to: [u8], errs: [u8]) -> u64 = "bloodsh_row"
     fn add(run: u64, exe: [u8], line: [u8], dir: [u8], vars: [u16], how: u64) = "bloodsh_add"
     fn go(run: u64, input: [u8]) -> i32 = "bloodsh_go"

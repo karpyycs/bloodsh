@@ -122,7 +122,7 @@ pub fn size(b: u64) -> str {
 
 priv fn tenth(v: f64) -> str { std.text.fmt_f64_fixed(v, 1) }
 priv fn left(s: str, n: u64) -> str { let o = s.clone(); while o.len() < n { o.push(" ") }; o }
-priv fn right(s: str, n: u64) -> str { let o = ""; while o.len() + s.len() < n { o.push(" ") }; "$o$s" }
+pub fn right(s: str, n: u64) -> str { let o = ""; while o.len() + s.len() < n { o.push(" ") }; "$o$s" }
 
 /// The page for the calls in `text` since `since` (ms).
 pub fn show_stats(text: str, since: u64, window: str) -> str {

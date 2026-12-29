@@ -20,6 +20,8 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
   --version              the version
   --help, -h             this text
   --stats [24h|7d|all]   what it did and how much output it saved
+  --report [--clear]     what --strict-nobash refused, to paste into an issue: the reasons and
+                         the shape of each command, never its text. --clear empties that log
   --quick                skips extra Bash compatibility checks for speed
   --strict-nobash        never starts Git Bash; what only Bash can do is an error:
                          declare -A, trap, <(...), background &, getopts
@@ -40,13 +42,14 @@ Variables:
   BLOODSH_COMPACT=1      as --compact; 0 beats the flag and the file `compact`
   BLOODSH_GIT            the folder of Git for Windows, if it isn't found
   BLOODSH_STATS          a file for the numbers, or `off`
+  BLOODSH_REFUSED_LOG    a file for what --strict-nobash refused, or `off`
 
 There are more in the README: https://github.com/karpyycs/bloodsh#commands
 """
 
 pub shareable extern service Client {
     fn run() -> i32 = "bloodsh_sh"
-    /// `--status` (0), `--start` (1) and `--stop` (2)
+    /// `--status` (0), `--start` (1) and `--stop` (2). 3 only says whether it runs.
     fn life(what: i32) -> i32 = "bloodsh_life"
 }
 
@@ -60,6 +63,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         }
         if a == "--help" || a == "-h" { tell("bloodsh $VERSION\n$HELP\n"); return 0 }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
+        if a == "--report" { provide { Info, Client } { return print_report(std.sys.Env.arg(1) ?? "") } }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
         let k: u64 = 0
         while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick"], f) {
@@ -89,8 +93,39 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
     // BLOODSH_NOBASH=0 beats the flag and the file.
     let set = std.sys.Env.var("BLOODSH_NOBASH") ?? ""
-    if set == "1" || (set != "0" && (nobash_flag || (root != "" && (std.sys.Fs.exists("$root\\nobash") catch { _ => false })))) { sh.nobash = true; sh.strict = true; sh.mode = "quick" }
+    if set == "1" || (set != "0" && (nobash_flag || (root != "" && (std.sys.Fs.exists("$root\\nobash") catch { _ => false })))) {
+        sh.nobash = true
+        sh.strict = true
+        sh.mode = "quick"
+        sh.refused = refused_path(own_vars(), "")
+        sh.settings = settings_line(is_on("BLOODSH_QUICK", "quick", quick_flag), false, true)
+    }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
+    0
+}
+
+/// Whether a setting is on: its variable beats the flag and the file beside bloodsh.exe.
+priv fn is_on(name: str, file: str, flag: bool) -> bool needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let v = std.sys.Env.var(name) ?? ""
+    if name == "BLOODSH_QUICK" && v != "" { return v == "quick" || v == "1" || v == "true" }
+    if v == "0" || v == "1" { return v == "1" }
+    flag || ({ std.sys.Fs.exists("${folder(std.sys.Process.self_path()?)}\\$file")? } catch { _ => false })
+}
+
+/// `--report [--clear]`
+priv fn print_report(more: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.os.Libc, Info, Client } {
+    if more != "" && more != "--clear" { tell("bloodsh --report [--clear]\n"); return 2 }
+    let path = refused_path(own_vars(), "")
+    if more == "--clear" {
+        let done = path == "" || Info.log(std.bytes.of_str(path), []) != 0
+        tell(if done { "Cleared.\n" } else { "bloodsh: could not clear $path\n" })
+        return if done { 0 } else { 1 }
+    }
+    tell("bloodsh $VERSION\nsettings: ${settings_line(is_on("BLOODSH_QUICK", "quick", false), is_on("BLOODSH_COMPACT", "compact", false), is_on("BLOODSH_NOBASH", "nobash", false))}\n")
+    let _ = Client.life(3)
+    let text = ""
+    if path != "" { text = std.sys.decode_utf8_lossy(std.sys.Fs.read(path) catch { _ => [] }) }
+    tell("\n${show_refused(text)}")
     0
 }
 

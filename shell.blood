@@ -53,6 +53,9 @@ pub struct Shell {
     pub old: str = ""
     /// Never Bash: `--strict-nobash`.
     pub strict: bool = false
+    /// Where refusals over MCP go, empty for nowhere, and the settings that are named there: see `refused.blood`.
+    pub refused: str = ""
+    pub settings: str = ""
 }
 
 /// One command to run.
@@ -320,6 +323,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
         }
         let why = strict_why(job.cmd, because)
         code = code_for(why)
+        log_refused(sh.refused, "mcp", sh.settings, code, why, job.cmd)
         if text != "" && !text.ends_with("\n") { text.push("\n") }
         text.push(no_bash(why))
         return Done { raw, cut: !whole, text: tidy(text), code, ms: (std.sys.Clock.now() - begun) / MS, timed_out: false }

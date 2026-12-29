@@ -11,7 +11,7 @@ GIT = os.environ.get('BLOODSH_GIT') or os.path.join(os.environ.get('ProgramW6432
 BASH = os.path.join(GIT, 'bin', 'bash.exe')
 sys.stdout.reconfigure(encoding='utf-8')
 bad, checks, NAME = [], [0], f'bloodsh-test-{os.getpid()}'
-BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 'BLOODSH_PIPE': NAME, 'BLOODSH_IDLE_MS': '60000', 'BLOODSH_STATS': 'off'}
+BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 'BLOODSH_PIPE': NAME, 'BLOODSH_IDLE_MS': '60000', 'BLOODSH_STATS': 'off', 'BLOODSH_REFUSED_LOG': 'off'}
 def check(name, ok, seen=''):
     checks[0] += 1
     if not ok: bad.append(name); print('FAIL', name, repr(seen)[:900], flush=True)
@@ -219,6 +219,59 @@ def strict():
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" EXIT'])
     check('strict: the watcher does see one', bool(seen.seen))
+
+def refused():
+    """`refused.log`: every refusal, from the daemon and from the client alone, and never a word of the command."""
+    log = os.path.join(top, 'refused.log'); e = {'BLOODSH_REFUSED_LOG': log}; read = lambda p=log: open(p, 'rb').read().decode() if os.path.exists(p) else ''
+    version = run(EXE, ['--version'])[1].decode().split()[1]
+    report = lambda *a, **k: run(EXE, ['--report', *a], env={**e, **k})
+    r = report(); check('report: nothing yet', r[0] == 0 and b'No strict-mode refusals logged yet.' in r[1] and not os.path.exists(log), r)
+    def entry(args, code, source, why, shape=None, settings='nobash', env={}, exe=SH, data=None):
+        had = read(); r = run(exe, args, env={**e, **env}, data=data); new = read()[len(had):]
+        want = rf'--- BLOODSH ERROR {code} ---\ntime:     \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nversion:  {re.escape(version)}\nsource:   {source}\nsettings: {settings}\nexit:     {code}\nreason:   {re.escape(why)}\n' + (rf'shape:    {re.escape(shape)}\n' if shape else '') + r'\n'
+        check(f'refused.log: {args} {env}'[:200], r[0] == code and re.fullmatch(want, new), (r, new)); return r
+    F = '--strict-nobash'
+    entry([F, '-c', 'curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'], 199, 'shell', 'process substitution <(...)', 'curl <arg> <( echo <arg> )')
+    entry([F, '-c', 'TOKEN=abc123 declare -A m=([k]=secret)'], 199, 'shell', 'syntax near `(`', '<var>=<arg> declare -A <var>=( <arg> )')
+    entry([F, '-c', 'declare -A m=([secret]=abc123); echo ${m[secret]}'], 199, 'shell', 'associative arrays', 'declare -A <var>=( <arg> ) ; echo <arg>')
+    entry([F, '-c', 'if true; then'], 2, 'shell', 'syntax error: unexpected end', 'if true ; then')
+    entry([F, '--quick', '--compact', '-c', 'trap "echo secret" EXIT'], 199, 'shell', 'unsupported builtin: trap' if b'unsupported builtin' in run(SH, [F, '-c', 'trap "echo a" EXIT'])[2] else 'trap', 'trap <arg>', 'quick, compact, nobash')
+    entry([F, '-c', './secret.sh abc123; bash secret'], 199, 'shell', 'bash started by the command', '<cmd> <arg> ; bash <arg>')
+    entry(['-c', 'trap x EXIT'], 199, 'shell', 'trap' if b': trap' in run(SH, [F, '-c', 'trap x EXIT'])[2] else 'unsupported builtin: trap', 'trap <arg>', env={'BLOODSH_NOBASH': '1'}, exe=EXE)
+    entry([F, '-c', 'read x; cat'], 199, 'shell', 'more than 4 MB of piped stdin for read', 'read <arg> ; cat', data=b'x' * 5000000)
+    # Those the client refuses by itself.
+    for a, why in ((['-i', '-c', 'echo secret'], 'unsupported flag: -i'), (['-x', '-c', 'echo'], 'unsupported flag: -x'), (['--version'], 'unsupported flag: --version'), (['--secret', 'x'], 'unsupported flag: <flag>'), (['-Zsecret'], 'unsupported flag: <flag>'), ([], 'commands from stdin or a terminal'), (['-c'], '-c without a command'),
+                   (['secret/abc123.sh'], 'cannot run this as a script (it has to be there, text, up to 256 KB, for sh or bash)')): entry([F, *a], 199, 'sh-client', why)
+    entry([F, '--quick', '--compact', '-x', '-c', 'a'], 199, 'sh-client', 'unsupported flag: -x', settings='quick, compact, nobash')
+    entry([F, '-c', 'echo secret'], 199, 'sh-client', 'bloodsh.exe did not answer', env={'BLOODSH_PIPE': 'off'})
+    all = read(); check('refused.log: no secrets', all and not re.search('secret|abc123|12345|Bearer|TOKEN', all), all)
+    # What isn't refused by strict mode, and `off`.
+    for a, x in ((['-c', 'trap : EXIT'], {}), ([F, '-c', 'false'], {}), ([F, '-c', 'nosuch'], {}), ([F, '-c', 'trap x EXIT'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-i'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-c', 'trap : EXIT'], {'BLOODSH_NOBASH': '0'}), (['-i', '-c', 'exit 199'], {}), (['-c', 'if'], {})):
+        run(SH, a, env={**e, **x}); check(f'refused.log: not for {a} {x}', read() == all, read()[len(all):])
+    r = report(); t = r[1].decode()
+    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: none\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x associative arrays\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
+    check('report: settings', b'settings: quick, nobash\n' in report(BLOODSH_NOBASH='1', BLOODSH_QUICK='1')[1]); check('report: other words', report('--nope')[0] == 2)
+    # Many at once, from both: none is lost or torn, and the last 200 stay.
+    with ThreadPoolExecutor(8) as ex: list(ex.map(lambda i: run(SH, [F, *(['-i'] if i % 2 else ['-c', 'trap x EXIT'])], env=e), range(100)))
+    n = read().count('--- BLOODSH ERROR '); check('refused.log: 100 at once', n == all.count('--- BLOODSH ERROR ') + 100, n)
+    open(log, 'ab').write((all.split('\n\n')[0] + '\n\n').encode() * 199)
+    with ThreadPoolExecutor(8) as ex: list(ex.map(lambda i: run(SH, [F, *(['-i'] if i % 2 else ['-c', 'trap x EXIT'])], env=e), range(20)))
+    t = read(); check('refused.log: 200 at most', t.count('--- BLOODSH ERROR ') == 200 and t.startswith('--- BLOODSH ERROR ') and len(t.split('\n\n')) == 201 and not [f for f in os.listdir(top) if f.endswith('.tmp')], (t.count('--- BLOODSH ERROR '), t[:100]))
+    check('report: the last 20', report()[1].count(b'--- BLOODSH ERROR ') == 20)
+    r = report('--clear'); check('report: --clear', r[0] == 0 and os.path.getsize(log) == 0 and b'No strict-mode refusals' in report()[1], r); check('report: --clear without a log', report('--clear', BLOODSH_REFUSED_LOG=log + '-none')[0] == 0 and not os.path.exists(log + '-none'))
+    # Without the variable it is beside bloodsh.exe, also for `sh\bash.exe`. A path that isn't whole is one from the caller's folder.
+    own = os.path.join(top, 'refusing'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash)
+    base = {k: v for k, v in BASE.items() if k != 'BLOODSH_REFUSED_LOG'}; base['BLOODSH_PIPE'] = NAME + '-none'; stop_host(NAME + '-none')
+    run(asbash, [F, '-c', 'trap x EXIT'], base=base); run(asbash, [F, '-i'], base=base); t = read(os.path.join(own, 'refused.log')); check('refused.log: beside bloodsh.exe', t.count('source:   shell\n') == 1 and t.count('source:   sh-client\n') == 1, t); stop_host(NAME + '-none')
+    for a in (['-c', 'trap x EXIT'], ['-i']): run(SH, [F, *a], env={'BLOODSH_REFUSED_LOG': 'here.log'})
+    check('refused.log: a path from the folder', read(os.path.join(d, 'here.log')).count('--- BLOODSH') == 2, read(os.path.join(d, 'here.log'))); os.remove(os.path.join(d, 'here.log'))
+    # Every fixed reason in the source is one that the log knows.
+    known = open(os.path.join(ROOT, 'refused.blood'), encoding='utf-8').read(); missing = []
+    for f in os.listdir(ROOT):
+        if f.endswith('.blood') and f != '.blood' and not f.endswith('_tests.blood') and f != 'refused.blood':
+            for l in re.findall(r'\bwhy: "((?:[^"\\$]|\\.|\$\$)*)" \}', open(os.path.join(ROOT, f), encoding='utf-8').read()):
+                if ' ' in l and f'"{l}"' not in known: missing.append((f, l))
+    check('refused.log: knows every reason', not missing, missing)
 
 def command_lines():
     """Which words are for bloodsh and which are for Bash alone, and every kind of quotes."""
@@ -453,7 +506,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, inner, natively, scripts, claude, strict, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, natively, scripts, claude, strict, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:

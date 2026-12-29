@@ -124,6 +124,28 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 - You still need Git for Windows: some of its tools are used directly.
 - bloodsh itself never starts Bash. A program you run still can, like `git commit` with a hook.
 
+### Reporting what it refused
+
+Every refusal is written to `refused.log` beside `bloodsh.exe`, usually `~/.bloodsh/refused.log`. Something should have worked? Run this and paste it into an [issue](https://github.com/karpyycs/bloodsh/issues):
+
+```sh
+bloodsh --report            # the top reasons and the last 20 refusals
+bloodsh --report --clear    # empties the log
+```
+
+```
+--- BLOODSH ERROR 199 ---
+time:     2026-01-02T03:04:05Z
+version:  0.8.0
+source:   shell
+settings: quick, nobash
+exit:     199
+reason:   associative arrays
+shape:    declare -A <var>=( <arg> ) ; echo <arg>
+```
+
+It never holds your command, only its shape: common program names and Bash's own signs. Arguments, variables, paths, URLs and everything in quotes are left out, and a program that isn't a common one is `<cmd>`. It keeps the last 200, nothing leaves your PC by itself, and `BLOODSH_REFUSED_LOG=off` turns it off.
+
 ## Commands
 
 `bloodsh.exe`:
@@ -134,6 +156,7 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 | `--version` | the version |
 | `--help`, `-h` | a short version of this |
 | `--stats [24h\|7d\|all]` | what it did and how much output it saved |
+| `--report [--clear]` | what `--strict-nobash` refused, ready for an issue; `--clear` empties that log |
 | `--quick` | skips extra Bash compatibility checks for speed |
 | `--strict-nobash` | never starts Git Bash |
 | `-c "command"` | runs one command, like `bloodsh-sh.exe` but a little slower to start |
@@ -179,6 +202,7 @@ Variables:
 | `BLOODSH_IDLE_MS` | how long the background program waits for the next command, 30 minutes if not set |
 | `BLOODSH_PIPE` | another name for the pipe that shells use, or `off` to use none |
 | `BLOODSH_STATS` | a file for the numbers, or `off` |
+| `BLOODSH_REFUSED_LOG` | a file for what `--strict-nobash` refused, or `off` |
 | `BLOODSH_PLAIN` | `1` leaves MCP output as it is instead of making it shorter |
 | `BLOOD_THREADS` | how many threads it may use; the installer sets 16 |
 

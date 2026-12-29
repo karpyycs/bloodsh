@@ -163,3 +163,65 @@ test "what may change something is said before it runs" {
     for c in ["ls -la", "cat a | head -2", "echo hi"] { assert !could_change(c) }
     for c in ["mkdir a && ls", "echo hi > a", "rm a"] { assert could_change(c) }
 }
+
+/// Commands with secrets in every place, and what those are.
+priv fn with_secrets() -> Vec<str> {
+    ["curl -H \"Authorization: Bearer sk-secret-12345\" <(echo hi)", "TOKEN=abc123 declare -A m=([k]=secret)", "declare -A m=([secret]=abc123); echo $${m[secret]}", "secret=abc123; trap \"echo secret\" EXIT", "mysql -psecret -u abc123 <(cat secret)", "./secret/run.sh abc123 &",
+        "echo https://abc123:secret@host/x 3>&1", "cat <<EOF | secret\nabc123\nEOF\necho secret", "source ~/.secret/abc123", "# secret abc123\ntrap secret EXIT", "echo $$(secret abc123) `secret`", "(( secret = abc123 ))", "a=(secret 'abc123' \"sk-secret-12345\") cmd", "secret abc123",
+        "[[ $$x == secret && $$y =~ abc123 ]]", "echo 'secret\nabc123' 2>secret >>abc123", "export -n secret=abc123 secret", "declare -secret", "x$${secret:-abc123 secret}y", "\"secret abc123\" x", "secret\\ abc123", "echo \"secret abc123", "f() { secret; }; f abc123", "set -o secret", "case secret in abc123) secret;; esac", "for secret in abc123; do secret; done", "\u{e9}secret \u{1f600}abc123", "3>secret", "<<<secret", "<<-secret\nabc123", "$${secret", "a[secret]=abc123"]
+}
+priv fn leaks(s: str) -> bool { s.contains("secret") || s.contains("abc123") || s.contains("12345") }
+
+test "nothing of a command gets into the log of refusals" {
+    for c in with_secrets() {
+        for why in ["", strict_why(c, ""), "source $c", "the variable secret", "`$c`, as it is used here", "syntax error near `secret`", "$c could not be written", "secret in the function abc123", "associative arrays in $c", "the function secret: abc123", "a[@]/secret/abc123", "piped stdin for C:\\secret\\abc123.exe", c.clone()] {
+            let e = refused_entry("2026-01-02T03:04:05Z", "shell", "nobash", 199, why, c)
+            assert !leaks(e)
+        }
+    }
+    assert leaks(strict_why("secret", ""))
+    assert safe_reason(strict_why("secret abc123", "")) == "unclassified command"
+}
+
+test "a refused command keeps its shape" {
+    for t in [("curl -H \"Authorization: Bearer sk-secret-12345\" <(echo hi)", "curl <arg> <( echo <arg> )"), ("TOKEN=abc123 declare -A m=([k]=secret)", "<var>=<arg> declare -A <var>=( <arg> )"), ("ls -la | grep x 2>/dev/null &", "ls <arg> | grep <arg> 2> <arg> &"),
+        ("trap 'x' EXIT; ./run.sh a b", "trap <arg> ; <cmd> <arg>"), ("cat <<E | wc\nmine\nE", "cat << <arg> | wc <text>"), ("if [[ $$a =~ b ]]; then sleep 1 & fi", "if [[ <arg> =~ <arg> ]] ; then sleep <arg> & fi"), ("x=$$(date) y", "<var>=<arg> $$( date ) <arg>"), ("((i++)); echo $$((2*3))", "(( <arg> )) ; echo $$(( <arg> ))"), ("", "")] {
+        assert shape_of(t.0) == t.1
+    }
+    let long = ""
+    for _ in 0..90 { long.push("a|") }
+    assert shape_of(long).ends_with(" ...") && shape_of(long).len() < 300
+}
+
+test "a reason stays when it is one of ours" {
+    for w in ["associative arrays", "process substitution <(...)", "unsupported builtin: getopts", "bash started by the command", "syntax error: unexpected end", "fd redirect 3>", "set -x", "set -o xtrace", "trap", "the variable RANDOM", "BASH_ENV in the environment", "`sed`, as it is used here"] { assert safe_reason(w) == w }
+    for t in [("the variable MINE", "the variable <name>"), ("syntax error near `;;`", "syntax error near `;;`"), ("syntax error near `mine`", "syntax error near `<text>`"), ("more than 4 MB of piped stdin for C:\\Git\\usr\\bin\\sed.exe", "more than 4 MB of piped stdin for sed"), ("associative arrays in the function mine", "associative arrays, in a function"),
+        ("cd to /c/mine, which is no folder", "cd to <path>, which is no folder"), ("./mine.sh: there is no such program, or only Bash can start it", "<name>: there is no such program, or only Bash can start it")] { assert safe_reason(t.0) == t.1 }
+}
+
+test "an entry of the log, and the report" {
+    let e = refused_entry("2026-01-02T03:04:05Z", "mcp", settings_line(true, false, true), 199, "associative arrays", "declare -A m")
+    assert e == "--- BLOODSH ERROR 199 ---\ntime:     2026-01-02T03:04:05Z\nversion:  $VERSION\nsource:   mcp\nsettings: quick, nobash\nexit:     199\nreason:   associative arrays\nshape:    declare -A <arg>\n\n"
+    assert settings_line(false, false, false) == "none"
+    assert show_refused("") == "No strict-mode refusals logged yet.\n"
+    let two = "$e${e}secret line\n${refused_entry("2026-01-02T03:04:05Z", "shell", "nobash", 2, "syntax error: unexpected end", "if")}"
+    let s = show_refused(two)
+    assert s.contains("(3 logged)") && s.contains("   2x associative arrays\n   1x syntax error: unexpected end\n") && s.contains("Last 3:") && !s.contains("secret")
+    let many = ""
+    for _ in 0..30 { many.push(e) }
+    assert read_refused(many).len() == 30 && show_refused(many).split("--- BLOODSH ERROR").len() == 21
+}
+
+test "the log keeps its last 200 entries" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, Info } {
+        let dir = std.r#test.TempDir.with_prefix("bloodsh-log")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${std.r#test.TempDir.path(dir)}\\refused.log"
+        for i in 0..205 { assert Info.log(std.bytes.of_str(path), std.bytes.of_str(refused_entry("t$i", "shell", "nobash", 199, "trap", "trap"))) == 1 }
+        let all = read_refused(std.sys.decode_utf8_lossy(std.sys.Fs.read(path)?))
+        assert all.len() == 200 && all[0].contains("t5\n") && all[199].contains("t204\n")
+        assert std.sys.Fs.list(std.r#test.TempDir.path(dir))?.len() == 1
+        assert Info.log(std.bytes.of_str(path), []) == 1 && std.sys.Fs.stat(path)?.len == 0
+        assert Info.log(std.bytes.of_str("$path.none"), []) == 1 && !std.sys.Fs.exists("$path.none")?
+    }
+}

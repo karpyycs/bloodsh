@@ -20,10 +20,40 @@ static int put(HANDLE h, const void *b, DWORD n) {
 // --strict-nobash: Bash never starts. What it would be needed for is said instead.
 static int strict;
 static char why[400];
-#define BECAUSE(...) (snprintf(why, sizeof why, __VA_ARGS__), 0)
+// The same for refused.log, without what is the user's.
+static char safe[120];
+// A fixed text (the `""` lets nothing else through), or one with a word of the user's: then what to log comes first.
+#define BECAUSE(text) BECAUSE_OF("" text "", "%s", "" text "")
+#define BECAUSE_OF(log, ...) (snprintf(why, sizeof why, __VA_ARGS__), snprintf(safe, sizeof safe, "%s", log), 0)
+
+static int root_folder(wchar_t *dir, DWORD room);
+static int compacts(int flag);
+static int quick_on(int flag);
+// `--compact` and `--quick` were there.
+static int asked_compact, asked_quick;
+
+// Tells refused.log, as `log_refused` in refused.blood does.
+static void log_refusal(int code) {
+    wchar_t p[1000];
+    uint8_t path[3000];
+    char t[700];
+    SYSTEMTIME at;
+    DWORD n = GetEnvironmentVariableW(L"BLOODSH_REFUSED_LOG", p, 1000);
+    if (n >= 1000 || (n && !wcscmp(p, L"off"))) return;
+    if (!n) {
+        if (!root_folder(p, 600)) return;
+        wcscat(p, L"refused.log");
+    }
+    int len = WideCharToMultiByte(CP_UTF8, 0, p, -1, (char *)path, sizeof path, NULL, NULL);
+    GetSystemTime(&at);
+    int k = snprintf(t, sizeof t, LOG_HEAD "%d ---\ntime:     %04d-%02d-%02dT%02d:%02d:%02dZ\nversion:  " BLOODSH_VERSION "\nsource:   sh-client\nsettings: %s%snobash\nexit:     %d\nreason:   %s\n\n",
+                     code, at.wYear, at.wMonth, at.wDay, at.wHour, at.wMinute, at.wSecond, quick_on(asked_quick) ? "quick, " : "", compacts(asked_compact) ? "compact, " : "", code, *safe ? safe : "bloodsh.exe did not answer");
+    if (len > 1 && k > 0 && k < (int)sizeof t) bloodsh_log(path, (size_t)len - 1, (const uint8_t *)t, (size_t)k);
+}
 
 static int refuse(int code) {
     char say[600];
+    log_refusal(code);
     int n = snprintf(say, sizeof say, "bloodsh (--strict-nobash): %s (set BLOODSH_NOBASH=0 to allow Git Bash)\n", *why ? why : "bloodsh.exe did not answer");
     if (n > 0) put(GetStdHandle(STD_ERROR_HANDLE), say, (DWORD)n);
     return code;
@@ -523,6 +553,12 @@ static int has_file(const wchar_t *name) { wchar_t file[620]; return root_folder
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
+// Whether checks are skipped. BLOODSH_QUICK beats the flag and the file.
+static int quick_on(int flag) {
+    if (!GetEnvironmentVariableW(L"BLOODSH_QUICK", NULL, 0)) return flag || has_file(L"quick");
+    return is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true");
+}
+
 static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *size) {
     static wchar_t dir[2000];
     DWORD d = GetCurrentDirectoryW(2000, dir);
@@ -542,9 +578,7 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         if (strict) a->how |= ASK_NOBASH;
         if (same_file(out, err)) a->how |= ASK_MERGED;
         if (login) a->how |= ASK_LOGIN;
-        // BLOODSH_QUICK beats the flag and the file.
-        if (!GetEnvironmentVariableW(L"BLOODSH_QUICK", NULL, 0) && (quick || has_file(L"quick"))) a->how |= ASK_QUICK;
-        if (is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true")) a->how |= ASK_QUICK;
+        if (quick_on(quick)) a->how |= ASK_QUICK;
         if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
         if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
         if (compacts(flag)) a->how |= ASK_COMPACT;
@@ -685,17 +719,26 @@ static int more_of(const wchar_t *p, Task *t) {
             if (*f == 'c') is_cmd = 1;
             else if (*f == 'e' || *f == 'u') { if (strlen(sets) < 150) sprintf(sets + strlen(sets), "set -%c; ", (char)*f); }
             else if (*f == 'o' && !f[1] && !wcsncmp(p, L"pipefail", 8) && (!p[8] || blank(p[8]))) strcat(sets, "set -o pipefail; "), p = skip(p + 8);
-            else if (*f != 'l') return BECAUSE("unsupported flag: %ls", w[1] == '-' ? w : (w[1] = *f, w[2] = 0, w)), -1;
+            else if (*f != 'l') {
+                // Only a flag that Bash has is logged by its name.
+                static const wchar_t *longs[] = {L"--version", L"--help", L"--posix", L"--restricted", L"--verbose", L"--debugger", L"--rcfile", L"--init-file", L"--noediting", L"--dump-strings", L"--dump-po-strings", L"--pretty-print"};
+                char log[60] = "unsupported flag: <flag>";
+                if (w[1] != '-') w[1] = *f, w[2] = 0;
+                int bashs = w[1] != '-' && *f < 128 && strchr("abhikmnoprstvxBCDEHOPT", (char)*f);
+                for (int i = 0; i < 12; i++) bashs |= !wcscmp(w, longs[i]);
+                if (bashs) snprintf(log, sizeof log, "unsupported flag: %ls", w);
+                return BECAUSE_OF(log, "unsupported flag: %ls", w), -1;
+            }
         }
     }
-    if (!*p) return BECAUSE(is_cmd ? "-c without a command" : "commands from stdin or a terminal"), -1;
+    if (!*p) return is_cmd ? BECAUSE("-c without a command") : BECAUSE("commands from stdin or a terminal"), -1;
     uint32_t n = 0;
     if (!is_cmd) {
         const wchar_t *q = p;
         if (!script_of(p, t)) {
             char name[200] = "";
             if (word_of(&q, w, 1) > 0) utf8(w, (uint8_t *)name, sizeof name);
-            return BECAUSE("cannot run this as a script: %s (it has to be there, text, up to 256 KB, for sh or bash)", *name ? name : "a path that only Bash understands"), -1;
+            return BECAUSE_OF("cannot run this as a script (it has to be there, text, up to 256 KB, for sh or bash)", "cannot run this as a script: %s (it has to be there, text, up to 256 KB, for sh or bash)", *name ? name : "a path that only Bash understands"), -1;
         }
     } else {
         // What stands in a word without quotes is meant as it is.
@@ -734,7 +777,8 @@ int32_t bloodsh_sh(void) {
         if (!wcsncmp(tail, ours[i], n) && (!tail[n] || blank(tail[n]))) set[i] = 1, tail = skip(tail + n), i = 0;
         else i++;
     }
-    int flag = set[0];
+    int flag = asked_compact = set[0];
+    asked_quick = set[2];
     strict = no_bash(set[1]);
     wchar_t *cmd = command_of(tail, &login);
     Task task = {0};
@@ -781,13 +825,14 @@ static int find_daemon(HANDLE *pipe, ULONG *id) {
     return -1;
 }
 
-// `bloodsh --status` (0), `--start` (1) and `--stop` (2).
+// `bloodsh --status` (0), `--start` (1) and `--stop` (2). 3 is for `--report`: only whether it runs.
 int32_t bloodsh_life(int32_t what) {
     static const wchar_t *files[] = {L"quick", L"compact", L"nobash"};
     HANDLE pipe = NULL;
     ULONG id = 0;
     int found = find_daemon(&pipe, &id);
     if (found < 0) { line_of("bloodsh: something else listens there\n"); return 1; }
+    if (what == 3) { line_of(found ? "daemon: running\n" : "daemon: stopped\n"); if (found) CloseHandle(pipe); return 0; }
     if (what == 0) {
         if (found) line_of("daemon: running (PID %lu)\n", id), CloseHandle(pipe);
         else line_of("daemon: stopped\n");
