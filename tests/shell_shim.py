@@ -911,7 +911,96 @@ def git_in():
     for a in (['status', '--short'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--is-inside-work-tree']): both(a, cwd=d)
 
 
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives, git_in)
+def jq_in():
+    """`jq` in-process: the everyday subset byte-for-byte against the bundled bjq (the oracle, as in
+    bloody()), in strict mode with no Bash, and unsupported forms falling back to it exactly."""
+    BGen = os.path.join(ROOT, 'tools', 'jq.exe')
+    check('jq_in: bundled jq is there', os.path.exists(BGen), BGen)
+    if not os.path.exists(BGen): return
+    put('j1.json', b'{"b":1,"a":[1,2,3]}\n'); put('j2.json', b'"second"\n')
+    P32 = {'PATH': r'C:\Windows\System32'}
+    def q(x):
+        return x if re.fullmatch(r"[A-Za-z0-9_./=:-]+", x) else "'" + x.replace("'", "'\"'\"'") + "'"
+    def oracle(args, inp):
+        r = subprocess.run([BGen, *args], input=inp, capture_output=True, timeout=60, cwd=d)
+        return r.returncode, r.stdout, r.stderr
+    def cmp(args, inp=b'', strict=True, name=''):
+        cmd = 'jq ' + ' '.join(q(x) for x in args)
+        want = oracle(args, inp)
+        got = run(SH, ['--strict-nobash', '-c', cmd] if strict else ['-c', cmd], env=P32, data=inp)
+        check(name or cmd, got == want, (got, want))
+    CASES = [
+        (["-c", "."], b'{"a":7}'), (["-c", ".a"], b'{"a":7}'), (["."], b'[1,2]'),
+        (["-r", ".a"], b'{"a":"hi"}'), (["-S", "."], b'{"b":1,"a":2}'),
+        (["--tab", "."], b'{"a":[1]}'), (["--indent", "4", "."], b'{"a":[1]}'), (["--indent=0", "."], b'{"a":1}'),
+        (["-n", "-c", "1,2"], b'ignored'), (["-s", "-c", "."], b'1 2 3'), (["-s", "-c", "length"], b'1 2'),
+        (["-c", ".foo.bar"], b'{"foo":{"bar":9}}'), (["-c", ".foo"], b'{}'), (["-c", ".foo"], b'null'),
+        (["-c", ".[0]"], b'[10,20]'), (["-c", ".[-1]"], b'[10,20]'), (["-c", ".[10]"], b'[10]'),
+        (["-c", ".[]"], b'[1,2]'), (["-c", ".[]"], b'{"b":1,"a":2}'), (["-c", ".[1:3]"], b'[0,1,2,3,4]'),
+        (["-c", ".[1:]"], b'[0,1,2]'), (["-c", ".[:2]"], b'[0,1,2]'), (["-c", ".[-2:]"], b'[0,1,2]'),
+        (["-c", ".[1:3]"], b'"abcdef"'), (["-c", ".[1.5:2.5]"], b'[0,1,2,3]'),
+        (["-c", '[.[]|.]'], b'[1,2]'), (["-c", '{a:.x,b:{c:.y}}'], b'{"x":1,"y":2}'),
+        (["-c", '{a:(1,2)}'], b'null'), (["-c", '{a,b}'], b'{"a":1,"b":2}'),
+        (["-c", "keys"], b'{"b":1,"a":2}'), (["-c", "keys_unsorted"], b'{"b":1,"a":2}'), (["-c", "keys"], b'[5,6]'),
+        (["-c", "length"], b'"h\\u00e9llo"'), (["-c", "length"], b'{"a":1}'), (["-c", "length"], b'null'), (["-c", "length"], b'-1.5'),
+        (["-c", "type"], b'[1]'), (["-c", "values"], b'null'), (["-c", "values,1"], b'null'),
+        (["-c", "empty"], b'1'), (["-c", 'has("a")'], b'{"a":1}'), (["-c", "has(1)"], b'[9,9]'),
+        (["-c", "not"], b'false'), (["-c", "not"], b'0'), (["-c", "tostring"], b'{"a":1}'), (["-c", "tojson"], b'"x"'),
+        (["-c", "tonumber"], b'"1.50"'), (["-c", "first"], b'[3,4]'), (["-c", "last"], b'[3,4]'), (["-c", "first"], b'[]'),
+        (["-c", "first(.[])"], b'[3,4]'), (["-c", "last(.[])"], b'[3,4]'), (["-c", "reverse"], b'[1,2,3]'),
+        (["-c", "unique"], b'[3,1,3,2,1]'), (["-c", "sort"], b'[3,1,2]'), (["-c", "sort"], b'["b","a"]'),
+        (["-c", "add"], b'[1,2,3]'), (["-c", "add"], b'[0.1,0.2]'), (["-c", "add"], b'[]'), (["-c", "add"], b'[null,1]'),
+        (["-c", "add"], b'[{"a":1},{"b":2,"a":3}]'), (["-c", "min"], b'[3,1,2]'), (["-c", "max"], b'[3,1,2]'),
+        (["-c", "flatten"], b'[[1,[2]],3]'), (["-c", 'join(",")'], b'["a",1,null,true]'),
+        (["-c", 'split(",")'], b'"a,,b,"'), (["-c", 'split("")'], b'"h\\u00e9"'),
+        (["-c", 'startswith("he")'], b'"hello"'), (["-c", 'endswith("lo")'], b'"hello"'),
+        (["-c", 'contains("ell")'], b'"hello"'), (["-c", 'contains([2])'], b'[1,2,3]'),
+        (["-c", 'contains({"a":{"b":1}})'], b'{"a":{"b":1,"c":2}}'),
+        (["-c", "ascii_downcase"], b'"AbC\\u00c9"'), (["-c", "ascii_upcase"], b'"aBc"'),
+        (["-c", "to_entries"], b'{"b":1,"a":2}'), (["-c", "from_entries"], b'[{"key":"a","value":1},{"key":"b","value":2}]'),
+        (["-c", "map(.)"], b'[1,2]'), (["-c", "select(.>1)"], b'2'), (["-c", "select(.>1)"], b'1'),
+        (["-c", ".[]|select(.>1)"], b'[1,2,3]'),
+        (["-c", ".a==1"], b'{"a":1}'), (["-c", "1<2,2<=2,3>4"], b'null'),
+        (["-c", "true and false"], b'null'), (["-c", "false or null"], b'null'),
+        (["-c", ".a // 5"], b'{}'), (["-c", ".a // 5"], b'{"a":false}'), (["-c", ".a // 5"], b'{"a":3}'),
+        (["-c", "-."], b'5'), (["-c", "-."], b'-0'), (["-c", "-."], b'0.0'),
+        (["-c", ".a?"], b'5'), (["-c", ".[]?"], b'null'), (["-c", "(.a)?"], b'5'),
+        (["-c", "."], b'1 2 {"a":1}'), (["-c", "."], b''),
+        (["-e", "-c", ".a"], b'{"a":false}'), (["-e", "-c", ".a"], b'{"a":1}'), (["-e", "-c", "empty"], b'1'),
+        (["-c", "."], b'1.50'), (["-c", "."], b'1e2'), (["-c", "."], b'1.50e2'), (["-c", "."], b'150e-2'),
+        (["-c", "."], b'0e5'), (["-c", "."], b'0.0000001'), (["-c", "."], b'123456789012345678901234567890'),
+        (["-c", "."], b'{"a":1,"a":2}'), (["-c", "keys"], b'{"a":1,"a":2}'),
+        (["-c", ".", "j1.json"], b''), (["-c", ".a", "j1.json", "j2.json"], b''), (["-c", ".", "-"], b'42'),
+        (["-c", ".[1:3]"], b'"abcdef"'), (["-c", "[1,2]|map(.==2)"], b'null'),
+    ]
+    for args, inp in CASES: cmp(args, inp)
+    # The same fast path in ordinary shell mode (bundled jq resolved through the appended tools folder).
+    for args, inp in CASES[:12]: cmp(args, inp, strict=False)
+    # Outside the subset, the bundled jq answers exactly, errors and exit codes included.
+    for args, inp in [
+        (["-c", ".a"], b'5'), (["-c", ".[]"], b'null'), (["-c", "."], b'{bad'),
+        (["-c", "nosuchfn"], b'1'), (["-c", "reduce .[] as $x (0; .+$x)"], b'[1]'),
+        (["--arg", "x", "1", "-c", ".a"], b'{"a":1}'),
+        (["-c", "range(3)"], b'null'), (["-c", 'test("a")'], b'"a"'), (["-c", "sort_by(.)"], b'[2,1]'),
+        (["-c", "@csv"], b'[1,2]'), (["-c", "def f: .; f"], b'1'), (["-c", "."], b'[1e400,2]'),
+        (["-c", "add"], b'[1e308,1e308]'), (["-c", "{.a}"], b'{"a":1}'), (["-c", ".[0:1]"], b'"abc"'),
+    ]: cmp(args, inp)
+    # And no Bash starts for the in-process forms in strict mode.
+    STRICT = CASES[:10]
+    wants = {}
+    for args, inp in STRICT:
+        cmd = 'jq ' + ' '.join(q(x) for x in args); wants[cmd] = oracle(args, inp)
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for args, inp in STRICT:
+            cmd = 'jq ' + ' '.join(q(x) for x in args)
+            got = run(SH, ['--strict-nobash', '-c', cmd], env=P32, data=inp)
+            check(f'jq_in strict: {cmd}', got == wants[cmd], (got, wants[cmd]))
+        time.sleep(1.5)
+    check('jq_in strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+
+
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives, git_in, jq_in)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:

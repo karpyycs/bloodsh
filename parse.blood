@@ -498,7 +498,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
 const FROM_LIST: str = "process substitution <(...)"
 
 /// The commands that may get a `<(...)` as a word.
-pub fn takes_files(name: str) -> bool { has(["cat", "diff", "cmp", "comm", "grep", "sort", "uniq", "cut", "paste", "join", "wc", "head", "tail", "tac", "nl", "sed", "awk", "gawk", "md5sum", "sha1sum", "sha256sum", "od", "fold", "expand"], name) }
+pub fn takes_files(name: str) -> bool { has(["jq", "cat", "diff", "cmp", "comm", "grep", "sort", "uniq", "cut", "paste", "join", "wc", "head", "tail", "tac", "nl", "sed", "awk", "gawk", "md5sum", "sha1sum", "sha256sum", "od", "fold", "expand"], name) }
 
 /// The `<(...)` at this spot.
 priv fn file_word(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {

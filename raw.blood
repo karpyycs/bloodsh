@@ -142,6 +142,7 @@ pub fn may_read(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
         "echo" | "printf" | "pwd" | "true" | "false" | ":" | "[" | "test" | "cd" | "ls" | "basename" | "dirname" | "date" | "which" | "command" | "whoami" | "uname" | "sleep" | "stat" | "du" | "df" | "realpath" | "readlink" | "find" | "git" | "seq" | "set" | "unset" | "export" => return false,
         "grep" => if grep_args(args) is .Some(g) { return !g.recursive && g.files.len() == 0 },
         "sed" => if sed_files(args) is .Some(n) { return n == 0 },
+        "jq" => return jq_reads_stdin(args.clone()),
         "tr" | "xargs" | "tee" | "rg" => return true,
         _ => {},
     }

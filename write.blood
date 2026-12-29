@@ -510,7 +510,7 @@ priv fn bash_does(ctx: Ctx, script: str, cwd: str, mut st: State, tag: str, mut 
 const NESTED: str = "a program or a write inside $$(...)"
 
 /// Those we have ourselves that only read, are no part of Bash and never start anything: Git has them as programs.
-const REAL: [str; 43] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
+const REAL: [str; 44] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc", "jq"]
 
 /// Whether Git's own program can take over a step that ours can't do. Only for a shell: over MCP Bash has a way of its own.
 priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {

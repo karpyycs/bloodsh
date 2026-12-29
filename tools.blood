@@ -6,7 +6,7 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 50] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const PROGRAMS: [str; 51] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
 const OWN: [str; 34] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf"]
 
 pub fn known(name: str) -> bool {
@@ -42,6 +42,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
         "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
+        "jq" => .Some(jq_cmd(ctx, args, input, feed, quiet, tag)?),
         "find" => .Some(find(ctx, args, input, quiet, tag)?),
         "xargs" => .Some(xargs(ctx, args, input, quiet, tag)?),
         _ => more_tools(ctx, args, input)?,

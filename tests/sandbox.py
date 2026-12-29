@@ -110,6 +110,8 @@ try:
     got = run(a, 'git branch --show-current', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: branch --show-current', got == (0, br, ''), got)
     got = run(a, 'git log --oneline -1', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: log --oneline', got == (0, short.strip() + ' first\n', ''), got)
     got = run(a, 'echo more >> f.txt; git status --short', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: status modified', got[0] == 0 and ' M f.txt' in got[1] and all(x.startswith('??') or x == ' M f.txt' for x in got[1].splitlines()), got)
+    got = run(a, "echo '{\"a\":7}' | jq -c .a", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('jq in the sandbox: pipe', got == (0, '7\n', ''), got)
+    got = run(a, "echo '{\"a\":7}' > j.json; jq -c .a j.json; rm j.json", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('jq in the sandbox: file', got == (0, '7\n', ''), got)
     out = os.path.join(top, 'out.txt')
     for cmd in (f"echo bad > '{slashes(out)}'", f"cp f.txt '{slashes(out)}'"):
         got = run(a, cmd); check('nothing is written outside: ' + cmd[:8], got[0] != 0 and not os.path.exists(out), got)
