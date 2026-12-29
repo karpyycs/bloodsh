@@ -131,8 +131,10 @@ priv fn letter_by_number(ctx: Ctx, f: [u8], mut i: u64, mut out: std.bytes.Bytes
 }
 
 /// `printf` with `%s`, `%d`, `%%`, a width, and the usual escapes. Repeats until the words run out.
-pub fn print_format(ctx: Ctx, args: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
-    if args.len() < 2 || args[1].starts_with("-") { fail Skip {} }
+pub fn print_format(ctx: Ctx, given: Vec<str>, mut out: std.bytes.Bytes) fails { Skip } {
+    let args = given.clone()
+    // `--` ends its options: what follows is the format, also with a `-` in front.
+    if args.len() > 2 && args[1] == "--" { args = args[1..].to_vec() } else if args.len() < 2 || args[1].starts_with("-") { fail Skip {} }
     let f = std.bytes.of_str(args[1])
     let next: u64 = 2
     loop {

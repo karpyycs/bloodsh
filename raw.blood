@@ -118,12 +118,28 @@ pub fn leaves_some(cmd: str) -> bool {
     false
 }
 
+/// How many files a `sed` names, there or not. None with an option that isn't known here.
+priv fn sed_files(args: Vec<str>) -> Option<u64> {
+    let names: u64 = 0
+    let script = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i]
+        i += 1
+        if !a.starts_with("-") { names += 1; continue }
+        if a == "-e" { script = true; i += 1; continue }
+        if !has(["-n", "-E", "-r", "-s", "-z", "-i", "-nE", "-En", "-nr", "-rn"], a) { return .None }
+    }
+    if script { .Some(names) } else if names == 0 { .None } else { .Some(names - 1) }
+}
+
 /// Whether a command without a `<` or a `|` in front may read what the caller has for it. Yes, if in doubt.
 pub fn may_read(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
     for a in args { if a == "-" || a.contains("stdin") { return true } }
     match args[0] {
         "echo" | "printf" | "pwd" | "true" | "false" | ":" | "[" | "test" | "cd" | "ls" | "basename" | "dirname" | "date" | "which" | "command" | "whoami" | "uname" | "sleep" | "stat" | "du" | "df" | "realpath" | "readlink" | "find" | "git" | "seq" | "set" | "unset" | "export" => return false,
         "grep" => if grep_args(args) is .Some(g) { return !g.recursive && g.files.len() == 0 },
+        "sed" => if sed_files(args) is .Some(n) { return n == 0 },
         "tr" | "xargs" | "tee" | "rg" => return true,
         _ => {},
     }

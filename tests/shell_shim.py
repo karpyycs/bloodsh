@@ -258,6 +258,63 @@ def strict():
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" EXIT'])
     check('strict: the watcher does see one', bool(seen.seen))
 
+def own_rg():
+    """An rg you installed yourself is the one that runs, as in Git Bash, and `--strict-nobash` starts it too."""
+    dirs = {n: os.path.join(top, 'rg-' + n) for n in ('real', 'fake', 'script', 'none')}
+    for p in dirs.values(): os.makedirs(p)
+    tool = lambda n: os.path.join(ROOT, 'tools', n)
+    shutil.copy(tool('rg.exe'), os.path.join(dirs['real'], 'rg.exe'))
+    shutil.copy(tool('awk.exe'), os.path.join(dirs['fake'], 'rg.exe'))  # shows which one ran
+    with open(os.path.join(dirs['script'], 'rg'), 'wb') as h: h.write(b'#!/bin/sh\necho script "$@"\n')
+    rest = [p for p in os.environ['PATH'].split(';') if p and not os.path.exists(os.path.join(p, 'rg.exe')) and not os.path.exists(os.path.join(p, 'rg'))]
+    base = lambda *n: {**{k: v for k, v in BASE.items() if k.upper() != 'PATH'}, 'PATH': ';'.join([dirs[x] for x in n] + rest)}
+    C = ('rg --version | head -1', 'rg --sort path foo src', 'rg -n --sort path foo src | head -1', 'x=$(rg -c foo src/ --sort path); echo "[$x]"', 'rg nothinghere src; echo $?', 'rg nothinghere src', 'rg -q foo src && echo yes',
+         'cat a.txt | rg a', "printf 'one\\ntwo\\n' | rg -v one", 'for w in foo nothinghere; do rg -l --sort path $w src; done', 'rg -c foo src/m.py > rg-out.tmp; cat rg-out.tmp; rm rg-out.tmp', 'if rg -q foo src; then echo a; else echo b; fi')
+    for names in (('real',), ('fake', 'real'), ('real', 'fake')):
+        # `rg-out.tmp` is one file: one after another.
+        for c in C if names == ('real',) else C[:1]:
+            want = run(BASH, ['-c', c], base=base(*names))
+            for flags in ([], ['--strict-nobash']): r = run(SH, [*flags, '-c', c], base=base(*names)); check(f'own rg {names} {flags}: {c}', r == want, (want, r))
+    # Without one of your own ours is there, and says the same as the copy of it.
+    for c in C: want, r = run(BASH, ['-c', c], base=base('real')), run(SH, ['--strict-nobash', '-c', c], base=base('none')); check(f'our rg: {c}', r == want, (want, r))
+    # A script of that name is for Bash.
+    want, r = run(BASH, ['-c', 'rg a b'], base=base('script', 'real')), run(SH, ['-c', 'rg a b'], base=base('script', 'real')); check('own rg: a script', r == want == (0, b'script a b\n', b''), (want, r))
+    r = run(SH, ['--strict-nobash', '-c', 'rg a b'], base=base('script', 'real')); check('own rg: a script, without Bash', r[0] == 199 and r[1] == b'', r)
+    # An error. What it says about one is Bash's to show, with ours as with yours.
+    c = 'rg foo nofile 2>/dev/null; echo $?'; want, r = run(BASH, ['-c', c], base=base('real')), run(SH, ['--strict-nobash', '-c', c], base=base('real')); check(f'own rg: {c}', r == want == (0, b'2\n', b''), (want, r))
+    for c in ('rg foo nofile', 'rg "(" src', 'rg foo nofile 2>&1 | wc -l'):
+        want = run(BASH, ['-c', c], base=base('real')); r = run(SH, ['-c', c], base=base('real')); check(f'own rg: {c}', r == want, (want, r))
+        a, b = (run(SH, ['--strict-nobash', '-c', c], base=base(n)) for n in ('real', 'none')); check(f'own rg, strict: {c}', a == b and a[0] == 199, (a, b))
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'], base=base('real'))
+    with Watch(os.getpid(), host()) as seen:
+        for c in C: run(SH, ['--strict-nobash', '-c', c], base=base('real'))
+    check('own rg: no Bash was started', not seen.seen, seen.seen)
+
+def allowed():
+    """What `--strict-nobash` refused once for no good reason: with and without it, with and without input, it is as in Bash."""
+    put('env.py', b'import os, sys\nprint(os.environ.get("X"), sys.argv[1:])\nsys.exit(4 if len(sys.argv) > 1 else 0)\n')
+    p = os.path.join(top, 'scripts'); os.makedirs(p); open(os.path.join(p, 'my-script'), 'wb').write(b'#!/bin/sh\necho a\n'); shutil.copy(sys.executable, os.path.join(p, 'my-tool.exe'))
+    base = {**BASE, 'PATH': p + '\\;' + os.environ['PATH']}
+    C = ['printf -- "- %s\\n" a b', "printf -- '-x\\n'", "printf -- 'a%5s|%-5d|\\n' q 3", 'printf -- --', "printf '%s\\n' -- a", 'x=$(printf -- "-%s" a); echo "[$x]"',
+         'which git ls sort', 'which my-tool my-script git', 'which git nosuch', 'which nosuch git', 'which nosuch1 nosuch2', 'which nosuch', 'which git git', 'which git nosuch 2>&1 | cat', 'which git nosuch 2>/dev/null; echo $?', 'x=$(which nosuch git); echo "$? $x"', 'which echo cd', 'which src git', 'if which nosuch git > /dev/null 2>&1; then echo a; else echo b; fi',
+         'X=1 timeout 5 python env.py', 'X=1 timeout 5 python env.py q; echo $?', 'P=python; timeout 5 $P env.py q; echo $?', 'P=python; X=1 timeout 5 $P env.py', 'P=python; T=5; X=2 timeout $T "$P" env.py | cat', 'C="python env.py z"; timeout 5 $C; echo $?', 'P=nosuch; timeout 5 $P; echo $?', "P=python; timeout 0.3 $P -c 'import time; time.sleep(3)'; echo $?",
+         'P=ls; timeout 5 $P a.txt', 'P=python; for i in 1 2; do X=$i timeout 5 $P env.py $i; done', 'P=python; x=$(timeout 5 $P env.py); echo "[$x]"',
+         'python env.py; sed -n 1,2p nofile 2>/dev/null | cut -c1-5', 'python env.py; sed -n 1,2p nofile', 'python env.py; sed -n 1p a.txt', 'python env.py; sed -n 1p; echo end', "python env.py; sed -e 's/n/N/'", "python env.py && sed 's/n/N/' | sort -r | head -1", 'python env.py; sed -n 1p | cat; cat', "python env.py; awk '{print $1 \"!\"}'",
+         "python -c 'import sys; print(sys.stdin.readline())'; sed 's/^/>/'", '{ python env.py; sed -n 1p; }; echo end', 'for i in 1; do python env.py; sed -n 1p; done', 'echo a; sed -n 1p; sed -n 2p']
+    J = [(c, i) for c in C for i in (None, b'in 1\nin 2\n')]
+    # Our own tools are the last folder in PATH, and `which` says where it looked.
+    ours = re.compile(rb':[^:)\n]*/tools\)'); shown = lambda r: (r[0], ours.sub(b')', r[1]), ours.sub(b')', r[2])) if b'which: no' in r[1] + r[2] else r
+    theirs = {**base, 'PATH': base['PATH'] + ';' + os.path.join(ROOT, 'tools')}
+    with ThreadPoolExecutor(4) as ex:
+        want = list(ex.map(lambda j: run(BASH, ['-c', j[0]], data=j[1], base=theirs if 'which' in j[0] else base), J)); stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'], base=base)
+        with Watch(os.getpid(), host()) as seen:
+            for (c, i), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[0]], data=j[1], base=base), J)): check(f'allowed: {c} {i}', shown(a) == shown(b), (a, b))
+        check('allowed: no Bash was started', not seen.seen, seen.seen)
+        for (c, i), a, b in zip(J, want, ex.map(lambda j: run(SH, ['-c', j[0]], data=j[1], base=base), J)): check(f'allowed, with Bash: {c} {i}', shown(a) == shown(b), (a, b))
+    # What stays Bash's.
+    for c in ('printf --', 'which -a git', 'timeout 5 bash -c "echo a"', 'P=bash; timeout 5 $P -c "echo a"', 'P=sh; X=1 timeout 5 $P s.sh', "python env.py; sed '1e echo x'"):
+        r = run(SH, ['--strict-nobash', '-c', c], data=b'in\n', base=base); check(f'still refused: {c}', r[0] == 199 and b'in\n' not in r[1], r)
+
 def refused():
     """`refused.log`: every refusal, from the daemon and from the client alone, and never a word of the command."""
     log = os.path.join(top, 'refused.log'); e = {'BLOODSH_REFUSED_LOG': log}; read = lambda p=log: open(p, 'rb').read().decode() if os.path.exists(p) else ''
@@ -545,7 +602,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, inner, natively, quotes, order, scripts, claude, strict, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:

@@ -479,7 +479,9 @@ priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     let ask = args[0] == "command"
     if args.len() < 2 { return .None }
     let s = ""
+    let err = ""
     let hit = false
+    let gone: u64 = 0
     let from: u64 = if ask { 2 } else { 1 }
     for name in args[from..] {
         if name.len() == 0 || name.starts_with("-") { return .None }
@@ -489,11 +491,28 @@ priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
         if mine { s.push("$name\n"); hit = true; continue }
         if ask { for w in ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "time", "coproc", "mapfile", "readarray", "shopt", "suspend", "times", "trap", "typeset", "ulimit", "umask", "unalias", "unset", "."] { if name == w { return .None } } }
         let .Some(p) = path_of(ctx, name) else { return .None }
-        if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask { return .None }
+        if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask {
+            gone += 1
+            err.push("which: no $name in (${unix_path(ctx, of_vars(ctx.sh.direct, "PATH") ?? return .None, true) ?? return .None})\n")
+        }
     }
     let out = std.bytes.Bytes.new()
     out.push_str(s)
-    .Some(Out { data: move out, code: if hit { 0 } else { 1 } })
+    if ask { return .Some(Out { data: move out, code: if hit { 0 } else { 1 } }) }
+    // It counts those it did not find, and says so before it prints the others.
+    .Some(Out { data: move out, code: std.num.min(gone, 255), err, mix: "$err$s" })
+}
+
+/// A file that says which program runs it, as `npm` does.
+priv fn is_script(path: str) -> bool needs { std.sys.Fs } {
+    let head = std.bytes.Bytes.new()
+    try {
+        if !(std.sys.Fs.stat(path)?.kind is .File) { return false }
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close(move fd) catch { _ => {} }
+        let _ = std.sys.Fs.read_at(fd, 0, 2, mut head)?
+    } catch { _ => return false }
+    std.bytes.eq(head.view_of(), std.bytes.of_str("#!"))
 }
 
 /// Empty when it is nowhere; `None` when Bash should say.
@@ -503,19 +522,17 @@ priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
         if !e.starts_with("PATH=") { continue }
         for dir in e[5..].clone().split(";") {
             if dir.len() == 0 { continue }
-            let there = "$dir\\$name"
-            // A script, or a name with its ending.
-            if std.sys.Fs.exists(there) catch { _ => true } { return .None }
-            if !(std.sys.Fs.exists("$there.exe") catch { _ => return .None }) { continue }
             let p = dir.replace("\\", "/")
+            if p.ends_with("/") { p = p[..p.len() - 1].clone() }
+            let there = "$p/$name"
+            // A name with its ending, a folder, or a text that is no program.
+            if std.sys.Fs.exists(there) catch { _ => true } { if !is_script(there) { return .None } } else if !(std.sys.Fs.exists("$there.exe") catch { _ => return .None }) { continue }
             let b = std.bytes.of_str(p)
             if dir.contains("WindowsApps") || p.ends_with("/") || p.contains("//") || b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' { return .None }
             let low = std.text.ascii_lower_str(p)
             let g = std.text.ascii_lower_str(git).replace("\\", "/")
-            let t = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
-            if low == t || low.starts_with("$t/") || low == g { return .None }
-            if low.starts_with("$g/") { return .Some("${p[g.len()..]}/$name") }
-            return .Some("/${std.text.ascii_lower_str(p[..1].clone())}${p[2..]}/$name")
+            if low == g { return .None }
+            return .Some("${unix_path(ctx, p, false) ?? return .None}/$name")
         }
     }
     .Some("")
