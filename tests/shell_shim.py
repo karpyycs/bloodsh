@@ -665,7 +665,8 @@ def bloody():
     finally:
         os.remove(flag)
     # `jq` needs no flag: it is at the end of PATH for everyone.
-    r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"]); check('bloody: jq without it', r == (0, b'7\n', b''), r)
+    # PATH is this folder alone, so a jq from elsewhere on the machine's PATH (Chocolatey's, which prints CRLF) cannot win over the bundled tools/jq.exe this is testing.
+    r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"], env={'PATH': r'C:\Windows\System32'}); check('bloody: jq without it', r == (0, b'7\n', b''), r)
     # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
