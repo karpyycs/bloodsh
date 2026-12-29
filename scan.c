@@ -328,6 +328,23 @@ static void found(Scan *s, Dir *d, const wchar_t *name, const char *text, size_t
     ReleaseSRWLockExclusive(&s->out_lock);
 }
 
+// A binary file that holds the text while lines are also collected: its hit starts with a \1 byte, so
+// the caller can tell it from a text line in the same buffer (a text hit starts with the folder as
+// shown, never with \1). Sorting still sees the name that follows the mark.
+static void found_binary(Scan *s, Dir *d, const wchar_t *name) {
+    char t[1024];
+    int len = WideCharToMultiByte(CP_UTF8, 0, name, -1, t, sizeof t, NULL, NULL) - 1;
+    Hit *h = calloc(1, sizeof *h);
+    if (!h || len <= 0 || !put(h, "\1", 1) || !put(h, d->shown, d->len) || !put(h, t, (size_t)len)) { fail(s); if (h) free(h->text); free(h); return; }
+    h->name = h->len;
+    if (!put(h, "\n", 1)) { free(h->text), free(h); return; }
+    AcquireSRWLockExclusive(&s->out_lock);
+    h->next = s->hits, s->hits = h, s->count++;
+    s->used += h->len;
+    if (s->used > s->room) s->strange = s->stop = 1;
+    ReleaseSRWLockExclusive(&s->out_lock);
+}
+
 static void maybe(Scan *s, Dir *d, const wchar_t *name) {
     size_t n = (wcslen(name) + 1) * sizeof *name;
     Maybe *m = malloc(sizeof *m + n);
@@ -373,7 +390,10 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
             for (int i = 0; !hit && i < s->wants; i++) hit = may_hold(k->text, k->bits, s->want[i]);
             if (!hit) return;
             for (int i = 0; i < 4; i++) if (k->lacks[i] == s->id) return;
-            if (!s->binary) { if (s->lines) maybe(s, d, name); return; }
+            if (!s->binary) {
+                // Collecting binaries in this same walk: not ruled out, so read it below like a binary search.
+                if (!(s->collect && s->lines && !s->bare)) { if (s->lines) maybe(s, d, name); return; }
+            }
             // Not ruled out: read it, with nothing new to learn.
             if (k->text) asked = 0, passed = k;
         }
@@ -386,7 +406,7 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
     char *text = NULL;
     int bits = 0, zero = 0;
     int binary = ok && memchr(buf, 0, n) != NULL;
-    if (ok && binary && s->binary) {
+    if (ok && binary && (s->binary || (s->collect && s->lines && !s->bare))) {
         size_t have = n, most = 0, total = n;
         if (asked && st.size >= 4 && st.size <= SIEVE) {
             for (bits = 10; ((int64_t)1 << bits) < 2 * st.size; bits++) {}
@@ -404,7 +424,10 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
         Stat now;
         if (passed && ok && !hit && !s->stop && (int64_t)total == st.size && file_stat(path, &now) && known(&now) == passed) passed->lacks[InterlockedIncrement(&passed->turn) & 3] = s->id;
         if (!ok || hit || s->stop || !text || (int64_t)total != st.size) asked = 0;
-        if (ok && hit) { found(s, d, name, NULL, 0); if (!s->collect) s->stop = 1; }
+        if (ok && hit) {
+            if (s->collect && s->lines && !s->binary) found_binary(s, d, name);
+            else { found(s, d, name, NULL, 0); if (!s->collect) s->stop = 1; }
+        }
     } else if (ok && binary) {
         if (s->lines) maybe(s, d, name);
     } else if (ok && !s->binary) {
@@ -587,7 +610,8 @@ static int split(const uint8_t *t, size_t n, Text *to) {
 // as grep does, and then 8 numbers them, 16 leaves out names, 32 writes only names, 64 wants the text at the
 // start of the line and 128 doesn't care about binary files. Without that it is -1 when only a binary file
 // matches, or any with 32 or 256. 512 collects every binary file that holds the text instead, writing
-// their names. From bit 32 on: the most lines from each file.
+// their names; with 4 (and not 16) the same walk also writes their lines, and binary hits are marked
+// with a leading \1 byte (found_binary). From bit 32 on: the most lines from each file.
 int64_t bloodsh_scan(const uint8_t *dir, size_t dir_len, const uint8_t *shown, size_t shown_len, const uint8_t *rules, size_t rules_len,
                      const uint8_t *want, size_t want_len, uint64_t how, uint8_t *out, size_t out_len) {
     Scan s = {.fold = how & 1, .binary = (how & 2) != 0, .lines = (how & 4) != 0, .number = (how & 8) != 0, .bare = (how & 16) != 0, .list = (how & 32) != 0,

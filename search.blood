@@ -302,6 +302,10 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         // making the whole search fall back to Git's grep.
         let collect = exact(ctx) && !g.no_binary && !(kind is .Start) && !(g.list && g.names == 2)
         if g.no_binary || (ctx.sh.mode == "quick" && !exact(ctx) && !g.list && !g.hush) || collect { how += 128 }
+        // One walk can collect the binary hits too (marked \1 in its answer); without names it cannot
+        // mark them, so then the second walk below still answers.
+        let one_pass = collect && g.names != 2
+        if one_pass { how += 512 }
         let strict = exact(ctx) && !g.no_binary && !g.hush && (kind is .Start)
         if strict { how += 256 }
         if g.most > 0 && g.most < 1_000_000 { how += g.most * 4_294_967_296 } else if g.most > 0 { return .None }
@@ -319,7 +323,21 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
             let seg = std.bytes.Bytes.new()
             seg.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
             if collect {
-                let .Some(bins) = binary_names(dir, shown, filters, texts, fold) else { return .None }
+                let bins: Vec<str> = []
+                if one_pass {
+                    let text = (seg.to_str() catch { _ => return .None })
+                    let kept: Vec<str> = []
+                    for l in text.split("\n") {
+                        if l.len() == 0 { continue }
+                        if l.byte(0) == 1 { bins.push(l[1..].clone()) } else { kept.push(l.clone()) }
+                    }
+                    bins.sort_by { a, b => folder_cmp(a, b) }
+                    seg = std.bytes.Bytes.new()
+                    for l in kept { seg.push_str(l); seg.push_byte('\n') }
+                } else {
+                    let .Some(found_bins) = binary_names(dir, shown, filters, texts, fold) else { return .None }
+                    bins = found_bins
+                }
                 if bins.len() > 0 {
                     bin_hit = true
                     if g.hush { } else if g.list {

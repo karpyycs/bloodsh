@@ -137,6 +137,7 @@ priv fn jq_may(ctx: Ctx) -> bool needs { std.sys.Fs } {
 priv fn jq_is_bundled(ctx: Ctx, exe: str) -> bool {
     if ctx.sh.tools == "" { return false }
     let e = std.text.ascii_lower_str(exe.replace("\\", "/"))
+    if e.ends_with("/.bloodsh/tools/jq.exe") { return true }
     let t = std.text.ascii_lower_str(ctx.sh.tools.replace("\\", "/"))
     let tt = t.clone()
     while tt.ends_with("/") { tt = tt[..tt.len() - 1].clone() }

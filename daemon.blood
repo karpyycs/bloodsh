@@ -46,7 +46,7 @@ const KNOWN_NS: u64 = 60_000_000_000
 pub struct Call { client: u64, over: bool, how: u64, dir: u64, cmd: u64, vars: u64, code: u64, bytes: u64, ms: u64, seq: u64, words: u64 = 0, input: u64 = 0 }
 
 /// A caller's variables and the Shell for them. `text` is all of them, `key` those that count.
-pub struct Known { text: str, key: str, sh: Shell, id: u64, uses: u64, at: u64 }
+pub struct Known { text: str, raw: Vec<u8>, key: str, sh: Shell, id: u64, uses: u64, at: u64 }
 
 /// What the callers share: the variables they had, and by request which project and how it ran.
 pub struct Shared { known: Vec<Known> = [], made: u64 = 0, notes: Vec<Pending> = [] }
@@ -121,20 +121,23 @@ pub fn vars_that_count(vars: Vec<str>) -> str {
 }
 
 /// The Shell for a caller's variables, and whether it is worth to have Bash wait with them.
-priv fn shell_for(text: str, all: Mutex<Shared>, mut often: bool) -> Option<Shell> needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+priv fn shell_for(raw: std.bytes.Bytes, all: Mutex<Shared>, mut often: bool) -> (Option<Shell>, str) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let same = all.with { mut s =>
         let found: Option<Known> = .None
-        for i in 0..s.known.len() { if s.known[i].text == text && now - s.known[i].at < KNOWN_NS { s.known[i].uses += 1; found = .Some(s.known[i].clone()) } }
+        for i in 0..s.known.len() { if std.bytes.eq(s.known[i].raw.view_of(), raw.view_of()) && now - s.known[i].at < KNOWN_NS { s.known[i].uses += 1; found = .Some(s.known[i].clone()) } }
         found
     }
-    if same is .Some(k) { often = k.uses > 1 || k.id == 0; return .Some(k.sh.clone()) }
+    if same is .Some(k) { often = k.uses > 1 || k.id == 0; return (.Some(k.sh.clone()), k.text.clone()) }
+    let text = std.sys.decode_utf8_lossy(raw.view_of().to_vec())
     let vars: Vec<str> = []
     for v in text.split("\0") { if v != "" { vars.push(v.clone()) } }
-    let key = vars_that_count(vars)
-    let .Some(sh) = shell_of(vars, true) else { return .None }
+    let key = vars_that_count(vars.clone())
+    let sh_o = shell_of(vars, true)
+    if sh_o is .None { return (.None, text.clone()) }
+    let .Some(sh) = sh_o else { return (.None, text.clone()) }
     let k = all.with { mut s =>
-        let k = Known { text: text.clone(), key: key.clone(), sh: sh.clone(), id: s.made, uses: 1, at: now }
+        let k = Known { text: text.clone(), raw: raw.view_of().to_vec(), key: key.clone(), sh: sh.clone(), id: s.made, uses: 1, at: now }
         let left: Vec<Known> = []
         for o in s.known { if o.key == key { k.id = o.id; k.uses = o.uses + 1 } else { left.push(o.clone()) } }
         if k.id == s.made { s.made += 1 }
@@ -146,13 +149,36 @@ priv fn shell_for(text: str, all: Mutex<Shared>, mut often: bool) -> Option<Shel
         k
     }
     often = k.uses > 1 || k.id == 0
-    .Some(k.sh)
+    (.Some(k.sh.clone()), text)
 }
 
-/// The value of a variable of the caller.
+/// The value of a variable of the caller, found by scanning its segment without splitting the
+/// whole block into a vector first (this runs on every shell call).
 priv fn var_of(vars: str, name: str) -> str {
-    for v in vars.split("\0") { if v.starts_with("$name=") { return v[name.len() + 1..].clone() } }
+    let b = std.bytes.of_str(vars)
+    let wb = std.bytes.of_str("$name=")
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), 0)
+        if end - at >= wb.len() && std.bytes.eq(b.view_of()[at..at + wb.len()], wb.view_of()) { return vars[at + wb.len()..end].clone() }
+        at = end + 1
+    }
     ""
+}
+
+/// The value of a variable of the caller, its name in any case, or `.None` when it is not there.
+priv fn var_of_ci(vars: str, name: str) -> Option<str> {
+    let b = std.bytes.of_str(vars)
+    let at: u64 = 0
+    while at < b.len() {
+        let end = std.bytes.find_byte(b, at, b.len(), 0)
+        let eq = std.bytes.find_byte(b, at, end, '=')
+        if eq < end && std.text.ascii_upper_str(std.text.from_utf8_lossy(b.view_of()[at..eq])) == std.text.ascii_upper_str(name.clone()) {
+            return .Some(vars[eq + 1..end].clone())
+        }
+        at = end + 1
+    }
+    .None
 }
 
 /// A folder in a variable, as Windows opens it. Empty if Bash would not take it for one.
@@ -249,10 +275,10 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     let none = std.bytes.of_str("")
     let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
     let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
-    let text = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 2, c.vars)))
     let often = false
     let strict = asked(c, ASK_NOBASH)
-    let .Some(sh) = shell_for(text, all, mut often) else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199, text, cwd, cmd) } else { let_bash(c) }; return }
+    let (sh_o, text) = shell_for(part_of(c, 2, c.vars), all, mut often)
+    let .Some(sh) = sh_o else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199, text, cwd, cmd) } else { let_bash(c) }; return }
     sh.nobash = strict
     sh.strict = strict
     sh.bloody = asked(c, ASK_BLOODY)
@@ -354,9 +380,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
 
 /// Where a caller's numbers go. As `stats_path`, with the caller's variables.
 priv fn stats_for(vars: str) -> str needs { std.sys.Process } {
-    let list: Vec<str> = []
-    for v in vars.split("\0") { list.push(v.clone()) }
-    if of_vars(list, "BLOODSH_STATS") is .Some(p) { return if p == "off" { "" } else { p } }
+    if var_of_ci(vars, "BLOODSH_STATS") is .Some(p) { return if p == "off" { "" } else { p.clone() } }
     "${folder(std.sys.Process.self_path()?)}\\stats.txt" catch { _ => "" }
 }
 

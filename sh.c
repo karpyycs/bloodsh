@@ -27,6 +27,7 @@ static char safe[120];
 #define BECAUSE_OF(log, ...) (snprintf(why, sizeof why, __VA_ARGS__), snprintf(safe, sizeof safe, "%s", log), 0)
 
 static int root_folder(wchar_t *dir, DWORD room);
+static int has_file(const wchar_t *name);
 static int compacts(int flag);
 static int bloody_on(int flag);
 static int quick_on(int flag);
@@ -427,11 +428,15 @@ static int our_folder(wchar_t *dir, DWORD room) {
 // The folder with bloodsh.exe, its tools and settings: ours, or the one above when this is `sh\bash.exe`.
 static int root_folder(wchar_t *dir, DWORD room) {
     wchar_t up[640];
+    static wchar_t cache[640];
+    static int ready;
+    if (ready) { if (room <= wcslen(cache)) return 0; wcscpy(dir, cache); return 1; }
     if (room > 600 || !our_folder(dir, room)) return 0;
     if (there(wcscat(wcscpy(up, dir), L"bloodsh.exe"))) return 1;
     size_t n = wcslen(dir) - 1;
     while (n && dir[n - 1] != '\\') n--;
     if (n && there(wcscat(wcsncat(wcscpy(up, L""), dir, n), L"bloodsh.exe"))) dir[n] = 0;
+    if (wcslen(dir) < 640) wcscpy(cache, dir), ready = 1;
     return 1;
 }
 
@@ -440,7 +445,8 @@ static int no_bash(int flag) {
     wchar_t v[8], file[620];
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_NOBASH", v, 8);
     if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
-    return flag || (root_folder(file, 600) && there(wcscat(file, L"nobash")));
+    (void)file;
+    return flag || has_file(L"nobash");
 }
 
 // Whether lists are to be shorter. BLOODSH_COMPACT says so, or `--compact`, or a file `compact` beside bloodsh.exe:
@@ -451,14 +457,16 @@ static int bloody_on(int flag) {
     wchar_t v[8], file[620];
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_BLOODY", v, 8);
     if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
-    return flag || (root_folder(file, 600) && there(wcscat(file, L"bloody")));
+    (void)file;
+    return flag || has_file(L"bloody");
 }
 
 static int compacts(int flag) {
     wchar_t v[8], file[620];
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_COMPACT", v, 8);
     if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
-    return flag || (root_folder(file, 600) && there(wcscat(file, L"compact")));
+    (void)file;
+    return flag || has_file(L"compact");
 }
 
 // Whether a path is this program under one of its names, in any spelling. `v` is in small letters.
@@ -630,8 +638,22 @@ static int same_file(HANDLE a, HANDLE b) {
            x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
 }
 
-// Whether a file of this name beside bloodsh.exe turns something on: see `bloodsh-setup.exe`.
-static int has_file(const wchar_t *name) { wchar_t file[620]; return root_folder(file, 600) && there(wcscat(file, name)); }
+// Whether a file of this name beside bloodsh.exe turns something on: see `bloodsh-setup.exe`. The four
+// settings are asked about by name in every invocation, so each is statted once per process.
+static int has_file(const wchar_t *name) {
+    static const wchar_t *settings[] = {L"quick", L"compact", L"bloody", L"nobash"};
+    static int seen[4];
+    for (int i = 0; i < 4; i++) {
+        if (wcscmp(name, settings[i])) continue;
+        if (!seen[i]) {
+            wchar_t file[620];
+            seen[i] = root_folder(file, 600) && there(wcscat(file, name)) ? 1 : -1;
+        }
+        return seen[i] > 0;
+    }
+    wchar_t file[620];
+    return root_folder(file, 600) && there(wcscat(file, name));
+}
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
