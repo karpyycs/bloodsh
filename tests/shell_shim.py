@@ -631,8 +631,47 @@ def with_mcp():
     finally:
         m.close()
 
+
+def bloody():
+    """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
+    # Every bundled tool is there and answers `--version` itself.
+    put('b.txt', b'foo bar\nfoo\n')
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'bsort')]
+    for name, sub in named:
+        x = os.path.join(ROOT, 'tools', sub)
+        check(f'bloody: {name} is bundled', os.path.isfile(x), x)
+        if os.path.isfile(x):
+            r = subprocess.run([x, '--version'], capture_output=True, timeout=30)
+            check(f'bloody: {name} --version', r.returncode == 0 and r.stdout, (r.returncode, r.stdout[:80], r.stderr[:80]))
+    # The flag, the variable and the file, and 0 beating them: `wc --version` says whose wc answered.
+    def wc_version(args, env):
+        return run(SH, [*args, '--strict-nobash', '-c', 'wc --version'], env=env)
+    r = wc_version([], {}); check('bloody: without it, wc is Git', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    r = wc_version(['--bloody'], {}); check('bloody: the flag', r[0] == 0 and r[1].startswith(b'bwc '), r)
+    r = wc_version([], {'BLOODSH_BLOODY': '1'}); check('bloody: the variable', r[0] == 0 and r[1].startswith(b'bwc '), r)
+    r = wc_version(['--bloody'], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the flag', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    flag = os.path.join(ROOT, 'bloody')
+    open(flag, 'w').close()
+    try:
+        r = wc_version([], {}); check('bloody: the file', r[0] == 0 and r[1].startswith(b'bwc '), r)
+        r = wc_version([], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the file', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    finally:
+        os.remove(flag)
+    # `jq` needs no flag: it is at the end of PATH for everyone.
+    r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"]); check('bloody: jq without it', r == (0, b'7\n', b''), r)
+    # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', "printf 'b\na\n' | bsort", 'sort --version | head -1'):
+            r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
+            check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
+    check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # Without it, the tools only Git has are not there: parity is the default.
+    r = run(SH, ['--strict-nobash', '-c', 'fd --version']); check('bloody: no fd without it', r[0] == 127, r)
+    r = run(SH, ['--strict-nobash', '-c', 'bat --version']); check('bloody: no bat without it', r[0] == 127, r)
+
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp)
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:

@@ -28,6 +28,9 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
   -c "command"           runs one command like bash.exe -c (bloodsh-sh.exe starts faster);
                          --compact, --quick and --strict-nobash go in front of it
   --compact              with -c: shorter lists of files and matches
+  --bloody               prefer the bundled Blood tools (jq, sed, diff, sort, wc, du, fd,
+                         bat, bhash, ...) over Git's MSYS2 ones; bloodsh's own built-ins
+                         still come first, and --strict-nobash may be combined with it
   --start                starts the background daemon that answers shells, until --stop.
                          Without it they start one themselves, which ends after 30 idle minutes
   --stop                 ends it and all that it started, right after the commands that run
@@ -40,6 +43,7 @@ Variables:
   BLOODSH_QUICK=1        as --quick; 0 beats the flag and the file `quick`,
                          and `off` has Git Bash do everything
   BLOODSH_COMPACT=1      as --compact; 0 beats the flag and the file `compact`
+  BLOODSH_BLOODY=1       as --bloody; 0 beats the flag and the file `bloody`
   BLOODSH_GIT            the folder of Git for Windows, if it isn't found
   BLOODSH_STATS          a file for the numbers, or `off`
   BLOODSH_REFUSED_LOG    a file for what --strict-nobash refused, or `off`
@@ -56,6 +60,7 @@ pub shareable extern service Client {
 pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     let quick_flag = false
     let nobash_flag = false
+    let bloody_flag = false
     if std.sys.Env.arg(0) is .Some(a) {
         if a == "--version" {
             tell("bloodsh $VERSION\n")
@@ -66,8 +71,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         if a == "--report" { provide { Info, Client } { return print_report(std.sys.Env.arg(1) ?? "") } }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
         let k: u64 = 0
-        while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick"], f) {
+        while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick", "--bloody"], f) {
             if f == "--strict-nobash" { nobash_flag = true }
+            if f == "--bloody" { bloody_flag = true }
             if f == "--quick" { quick_flag = true }
             k += 1
         }
@@ -91,6 +97,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     if sh.mode == "" && (quick_flag || (root != "" && (std.sys.Fs.exists("$root\\quick") catch { _ => false }))) { sh.mode = "quick" }
     if sh.mode == "0" { sh.mode = "" }
     if sh.mode == "1" || sh.mode == "true" { sh.mode = "quick" }
+    // BLOODSH_BLOODY=0 beats the flag and the file `bloody`.
+    let bset = std.sys.Env.var("BLOODSH_BLOODY") ?? ""
+    let bloody_on = bset == "1" || (bset != "0" && (bloody_flag || (root != "" && (std.sys.Fs.exists("$root\\bloody") catch { _ => false }))))
     // BLOODSH_NOBASH=0 beats the flag and the file.
     let set = std.sys.Env.var("BLOODSH_NOBASH") ?? ""
     if set == "1" || (set != "0" && (nobash_flag || (root != "" && (std.sys.Fs.exists("$root\\nobash") catch { _ => false })))) {
@@ -99,8 +108,9 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         sh.own = own_shell()
         sh.mode = "quick"
         sh.refused = refused_path(own_vars(), "")
-        sh.settings = settings_line(is_on("BLOODSH_QUICK", "quick", quick_flag), false, true)
+        sh.settings = settings_line(is_on("BLOODSH_QUICK", "quick", quick_flag), false, bloody_on, true)
     }
+    if bloody_on { sh.bloody = true; sh = bloody_first(sh) }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
@@ -122,7 +132,7 @@ priv fn print_report(more: str) -> u8 needs { std.sys.Env, std.sys.Process, std.
         tell(if done { "Cleared.\n" } else { "bloodsh: could not clear $path\n" })
         return if done { 0 } else { 1 }
     }
-    tell("bloodsh $VERSION\nsettings: ${settings_line(is_on("BLOODSH_QUICK", "quick", false), is_on("BLOODSH_COMPACT", "compact", false), is_on("BLOODSH_NOBASH", "nobash", false))}\n")
+    tell("bloodsh $VERSION\nsettings: ${settings_line(is_on("BLOODSH_QUICK", "quick", false), is_on("BLOODSH_COMPACT", "compact", false), is_on("BLOODSH_BLOODY", "bloody", false), is_on("BLOODSH_NOBASH", "nobash", false))}\n")
     let _ = Client.life(3)
     let text = ""
     if path != "" { text = std.sys.decode_utf8_lossy(std.sys.Fs.read(path) catch { _ => [] }) }

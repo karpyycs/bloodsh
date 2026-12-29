@@ -462,13 +462,39 @@ priv fn sed_has_F(s: str) -> bool {
     false
 }
 
+/// In `--bloody` mode, the bundled Blood tool for a Git tool of the same job, or `path` itself. `grep` and
+/// `sort` are not among them: bgrep as grep does not keep grep's output, and bsort will not start where the
+/// write path starts its programs, so ours and Git's still answer for those.
+priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
+    if !ctx.sh.bloody || ctx.sh.tools == "" { return path.clone() }
+    let flat = path.replace("\\", "/")
+    let parts = flat.split("/")
+    let base = std.text.ascii_lower_str(parts[parts.len() - 1].clone())
+    let want = ""
+    match base {
+        "sed.exe" => want = "bloody\\sed.exe",
+        "diff.exe" => want = "bloody\\diff.exe",
+        "wc.exe" => want = "bloody\\wc.exe",
+        "du.exe" => want = "bloody\\du.exe",
+        "fd.exe" => want = "bloody\\fd.exe",
+        "gawk.exe" => want = "awk.exe",
+        "awk.exe" => want = "awk.exe",
+        "rg.exe" => want = "rg.exe",
+        _ => {},
+    }
+    if want == "" { return path.clone() }
+    let b = "${ctx.sh.tools}\\${want}"
+    if std.sys.Fs.exists(b) catch { _ => false } { b } else { path.clone() }
+}
+
 /// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
 pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let args = real_args(ctx, given)?
-    let c = std.sys.command(path)
+    let exe = bloody_exe(ctx, path)
+    let c = std.sys.command(exe)
     let size: u64 = 0
-    for a in args[1..] { size += a.len() + 3; if !path.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
-    if path.starts_with(ctx.sh.unix) {
+    for a in args[1..] { size += a.len() + 3; if !exe.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
+    if exe.starts_with(ctx.sh.unix) {
         let line = unix_args(args[1..])
         size = line.len()
         c.raw_win_args = .Some(line)

@@ -162,6 +162,12 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 - You still need Git for Windows: some of its tools are used directly.
 - bloodsh itself never starts Bash. A program you run still can, like `git commit` with a hook.
 
+## Bloody mode: Blood tools first
+
+With `--bloody` bloodsh still answers with its own built-ins first, but wherever a command falls back to an external program it prefers the bundled native Blood tools over Git's MSYS2 ones, and their folder goes first in PATH. `jq` needs no flag: `tools/jq.exe` is always at the end of PATH, so your own `jq` still wins. Turn it on with the flag, with `BLOODSH_BLOODY=1`, or with Bloody mode in the Settings tab; `BLOODSH_BLOODY=0` beats all of them. It combines with `--strict-nobash`: no Git Bash, and no Git tools where a Blood one does the job.
+
+Bundled, as `tools/bloody/<name>.exe` (plus `rg` and `awk` where they already were): `jq`, `sed`, `diff`, `wc`, `du`, `fd`, `bat`, `bcsv`, `btoml`, `sqlite3`, `sd`, `loc`, `fzf`, `bmd`, `bbench`, `bproto`, `bpm`, `bhash` and `bsort`, all built from [Blood](https://github.com/anomalyco/blood)'s apps. Two honest exceptions: `grep` stays bloodsh's own search (bgrep as `grep` does not keep grep's output bytes), and `sort` stays bloodsh's own sort with Git's as fallback (`bsort` will not start where the write path starts its programs, so it ships under its own name). `bhash` hashes BLAKE3 by default and SHA-256 with `--sha256`; there is no md5 or sha1 in it.
+
 ### Reporting what it refused
 
 Every refusal is written to `refused.log` beside `bloodsh.exe`, usually `~/.bloodsh/refused.log`. Something should have worked? Run this and paste it into an [issue](https://github.com/karpyycs/bloodsh/issues):
@@ -199,6 +205,7 @@ It never holds your command, only its shape: common program names and Bash's own
 | `--strict-nobash` | never starts Git Bash |
 | `-c "command"` | runs one command, like `bloodsh-sh.exe` but a little slower to start |
 | `--compact` | in front of `-c`: shorter lists of files and matches |
+| `--bloody` | prefer the bundled Blood tools over Git's MSYS2 tools |
 | `--start` | starts the background program, which then runs until `--stop` |
 | `--stop` | ends it and all that it started |
 | `--status` | whether it runs, and which settings are on |
@@ -236,6 +243,7 @@ Variables:
 | `BLOODSH_QUICK` | `1` is `--quick`, `off` has Git Bash do everything |
 | `BLOODSH_NOBASH` | `1` is `--strict-nobash`, `0` turns it off whatever else says |
 | `BLOODSH_COMPACT` | `1` is `--compact`, `0` turns it off whatever else says |
+| `BLOODSH_BLOODY` | `1` is `--bloody`, `0` turns it off whatever else says |
 | `BLOODSH_GIT` | the folder of Git for Windows, if it isn't found |
 | `BLOODSH_IDLE_MS` | how long the background program waits for the next command, 30 minutes if not set |
 | `BLOODSH_PIPE` | another name for the pipe that shells use, or `off` to use none |

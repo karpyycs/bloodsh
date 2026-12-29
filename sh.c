@@ -28,9 +28,10 @@ static char safe[120];
 
 static int root_folder(wchar_t *dir, DWORD room);
 static int compacts(int flag);
+static int bloody_on(int flag);
 static int quick_on(int flag);
-// `--compact` and `--quick` were there.
-static int asked_compact, asked_quick;
+// `--compact`, `--quick` and `--bloody` were there.
+static int asked_compact, asked_quick, asked_bloody;
 
 // Tells refused.log, as `log_refused` in refused.blood does.
 static void log_refusal(int code) {
@@ -46,8 +47,8 @@ static void log_refusal(int code) {
     }
     int len = WideCharToMultiByte(CP_UTF8, 0, p, -1, (char *)path, sizeof path, NULL, NULL);
     GetSystemTime(&at);
-    int k = snprintf(t, sizeof t, LOG_HEAD "%d ---\ntime:     %04d-%02d-%02dT%02d:%02d:%02dZ\nversion:  " BLOODSH_VERSION "\nsource:   sh-client\nsettings: %s%snobash\nexit:     %d\nreason:   %s\n\n",
-                     code, at.wYear, at.wMonth, at.wDay, at.wHour, at.wMinute, at.wSecond, quick_on(asked_quick) ? "quick, " : "", compacts(asked_compact) ? "compact, " : "", code, *safe ? safe : "bloodsh.exe did not answer");
+    int k = snprintf(t, sizeof t, LOG_HEAD "%d ---\ntime:     %04d-%02d-%02dT%02d:%02d:%02dZ\nversion:  " BLOODSH_VERSION "\nsource:   sh-client\nsettings: %s%s%snobash\nexit:     %d\nreason:   %s\n\n",
+                     code, at.wYear, at.wMonth, at.wDay, at.wHour, at.wMinute, at.wSecond, quick_on(asked_quick) ? "quick, " : "", compacts(asked_compact) ? "compact, " : "", bloody_on(asked_bloody) ? "bloody, " : "", code, *safe ? safe : "bloodsh.exe did not answer");
     if (len > 1 && k > 0 && k < (int)sizeof t) bloodsh_log(path, (size_t)len - 1, (const uint8_t *)t, (size_t)k);
 }
 
@@ -403,6 +404,15 @@ static int no_bash(int flag) {
 
 // Whether lists are to be shorter. BLOODSH_COMPACT says so, or `--compact`, or a file `compact` beside bloodsh.exe:
 // some apps take a path as their shell and nothing else. BLOODSH_COMPACT=0 beats them all.
+// Whether the bundled Blood tools win over Git's. BLOODSH_BLOODY says so, or `--bloody`, or a file
+// `bloody` beside bloodsh.exe: BLOODSH_BLOODY=0 beats them all.
+static int bloody_on(int flag) {
+    wchar_t v[8], file[620];
+    DWORD n = GetEnvironmentVariableW(L"BLOODSH_BLOODY", v, 8);
+    if (n && n < 8 && (!wcscmp(v, L"0") || !wcscmp(v, L"1"))) return v[0] == '1';
+    return flag || (root_folder(file, 600) && there(wcscat(file, L"bloody")));
+}
+
 static int compacts(int flag) {
     wchar_t v[8], file[620];
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_COMPACT", v, 8);
@@ -582,6 +592,7 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
         if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
         if (compacts(flag)) a->how |= ASK_COMPACT;
+        if (bloody_on(asked_bloody)) a->how |= ASK_BLOODY;
         if (is_set(L"BLOODSH_STATS", L"off")) a->how |= ASK_NO_STATS;
         uint8_t *p = b + sizeof *a;
         a->dir = utf8(dir, p, 6000), p += a->dir;
@@ -770,15 +781,16 @@ int32_t bloodsh_sh(void) {
     const wchar_t *tail = tail_of(GetCommandLineW());
     int login;
     // Ours alone: Bash never sees it.
-    static const wchar_t *ours[] = {L"--compact", L"--strict-nobash", L"--quick"};
-    int set[3] = {0};
-    for (int i = 0; i < 3;) {
+    static const wchar_t *ours[] = {L"--compact", L"--strict-nobash", L"--quick", L"--bloody"};
+    int set[4] = {0};
+    for (int i = 0; i < 4;) {
         size_t n = wcslen(ours[i]);
         if (!wcsncmp(tail, ours[i], n) && (!tail[n] || blank(tail[n]))) set[i] = 1, tail = skip(tail + n), i = 0;
         else i++;
     }
     int flag = asked_compact = set[0];
     asked_quick = set[2];
+    asked_bloody = set[3];
     strict = no_bash(set[1]);
     wchar_t *cmd = command_of(tail, &login);
     Task task = {0};
@@ -827,7 +839,7 @@ static int find_daemon(HANDLE *pipe, ULONG *id) {
 
 // `bloodsh --status` (0), `--start` (1) and `--stop` (2). 3 is for `--report`: only whether it runs.
 int32_t bloodsh_life(int32_t what) {
-    static const wchar_t *files[] = {L"quick", L"compact", L"nobash"};
+    static const wchar_t *files[] = {L"quick", L"compact", L"bloody", L"nobash"};
     HANDLE pipe = NULL;
     ULONG id = 0;
     int found = find_daemon(&pipe, &id);
@@ -838,7 +850,7 @@ int32_t bloodsh_life(int32_t what) {
         else line_of("daemon: stopped\n");
         line_of("settings:");
         int n = 0;
-        for (int i = 0; i < 3; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
+        for (int i = 0; i < 4; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
         line_of(n ? "\n" : " none\n");
         return 0;
     }

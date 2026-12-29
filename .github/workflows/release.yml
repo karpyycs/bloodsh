@@ -63,9 +63,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            tools/rg.exe
-            tools/awk.exe
-          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh') }}
+            tools/*.exe
+          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh', 'package.sh') }}
       - name: Install Blood and LLVM
         run: |
           mkdir -p /c/dl /c/llvm && cd /c/dl
