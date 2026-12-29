@@ -175,7 +175,7 @@ check('life: not twice', life('--start') == (0, f'already running (PID {pid})\n'
 for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
 check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: quick, compact, bloody, nobash\n'), life('--status'))
 for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
-for _ in range(4): subprocess.run([SH, '-c', 'trap "echo bye" EXIT; echo hi'], env=env, capture_output=True, stdin=subprocess.DEVNULL)  # now a Bash waits
+for _ in range(4): subprocess.run([SH, '-c', 'trap "echo bye" INT; echo hi'], env=env, capture_output=True, stdin=subprocess.DEVNULL)  # now a Bash waits
 end = time.time() + 5
 while time.time() < end and not any(n == 'bash.exe' for p, n in ours()): time.sleep(.05)
 busy = [subprocess.Popen([SH, '-c', 'for i in 1 2 3; do echo $i; done; echo end'], env=env, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) for _ in range(8)]
@@ -198,7 +198,7 @@ open(at(r'.bloodsh\quick'), 'w').close(); put(at('n.py'), 'import sys\nprint(sys
 seen = lambda **k: subprocess.run([SH, '-c', 'cat nope.txt; printf "a\\0b" > z.bin; grep -c a z.bin'], cwd=h, env={**env, **k}, capture_output=True, stdin=subprocess.DEVNULL).returncode
 check('quick: runs with it', seen() == seen(BLOODSH_QUICK='0') == 0)
 os.remove(at(r'.bloodsh\quick')); life('--stop')
-SAY = lambda **k: subprocess.run([SH, '-c', 'declare -A m=([a]=2); echo ${m[a]}'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
+SAY = lambda **k: subprocess.run([SH, '-c', 'getopts ab: o; echo 2'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: no Bash on', code == 0 and os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: and then there is none', r.returncode == 199 and r.stderr.startswith(b'bloodsh (--strict-nobash): '), r)
 r = SAY(BLOODSH_NOBASH='0'); check('shell: BLOODSH_NOBASH=0 beats the file', (r.returncode, r.stdout) == (0, b'2\n'), r)

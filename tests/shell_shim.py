@@ -138,7 +138,7 @@ def inner():
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 # Where Bash still takes over in `native.txt`.
-NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|<<E \\\n|trap|xe9|declare -A|BASH_SOURCE|export a;|a=\(false\)|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
+NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|type trap|<<E \\\n|xe9|BASH_SOURCE|export a;|a=\(false\)|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
 # These `<(...)` may run only once, or say something: Bash has them unless it may never start.
 STRICT_ONLY = re.compile(r'<\((nosuch|python|cat <\(|echo a >&2)')
 NEAR = {'inc.sh': 'echo x\nnosuch\n', 'crlf.txt': 'a\r\nb\r\n', 'crlf.py': 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n', 'count.py': 'open("runs.txt", "a").write("x")\nprint("k")\n'}
@@ -236,12 +236,13 @@ def strict():
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
+    OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
-    NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'trap "echo bye" EXIT': 'trap', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', './s.sh': './s.sh: ',
+    NO = {'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>', 
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
           '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
-          'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
+          'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
     # Made before `ls -la` is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
@@ -256,6 +257,7 @@ def strict():
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
     with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
+    big_e = run(BASH, ['-c', "sed '1e echo x'"], data=big)
     repo_unix = '/' + os.path.join(top, 'git-sh')[0].lower() + os.path.join(top, 'git-sh')[2:].replace('\\', '/')
     mine = []
     for c in ('command -v prog.exe plainfile scripty dsh; echo rc=$?', 'which prog plainfile; echo rc=$?', 'which dsh; echo rc=$?'):
@@ -278,9 +280,9 @@ def strict():
         # More than 4 MB: Git's programs get it as it comes.
         with ThreadPoolExecutor(4) as ex:
             for c, want, got in zip(BIG, big_as, ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c], data=big), BIG)): check(f'strict: 5 MB for {c}', want == got, (want[0], want[1][:200], got[0], got[1][:200], got[2][:300]))
-        for c in ("awk 'NR==1{system(\"echo x\")}'", "sed '1e echo x'"): r = run(SH, ['--strict-nobash', '-c', c], data=big); check(f'strict: 5 MB and a program that starts others: {c}', r[0] == 199 and r[1] == b'', (r[0], r[1][:200], r[2][:300]))
-        r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; declare -A m=([a]=1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
-        r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
+        r = run(SH, ['--strict-nobash', '-c', "awk 'NR==1{system(\"echo x\")}'"], data=big); check('strict: 5 MB and a program that starts others: awk', r[0] == 199 and r[1] == b'', (r[0], r[1][:200], r[2][:300]))
+        r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; getopts ab: o; echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
+        r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
         r = run(SH, ['--strict-nobash', '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
         for c, e, cwd, want in mine:
             got = run(SH, [FLAG, '-c', c], env=e, cwd=cwd)
@@ -288,7 +290,7 @@ def strict():
             check(f'strict: {c}', clean(got) == clean(want), (want, got))
         r = run(SH, ['--strict-nobash', '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
         # Every way to ask for it.
-        A = ['-c', 'declare -A m=([a]=2); echo ${m[a]}']; no = lambda r: r[0] == 199 and b'associative arrays' in r[2]
+        A = ['-c', 'getopts ab: o; echo 2']; no = lambda r: r[0] == 199 and b'unsupported builtin: getopts' in r[2]
         for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)
         e = {'BLOODSH_PIPE': NAME + '-none'}; run(asbash, ['-c', 'echo'], env=e); seen.below.add(host(NAME + '-none'))
         for x in (asbash, os.path.join(own, 'bloodsh-sh.exe'), os.path.join(own, 'bloodsh.exe')): r = run(x, A, env=e); check(f'strict by the file: {x[len(top):]}', no(r), r)
@@ -297,12 +299,13 @@ def strict():
         check('strict: chained git writes', r[0] == 0 and norm(r) == norm(wanted) and subprocess.run(['git', 'log', '-1', '--pretty=%s'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout.strip() == 'first' and subprocess.run(['git', 'status', '--porcelain'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout == '', (r, wanted))
         for c, want in (('BASH.EXE -c "echo hi"', (0, b'hi\n', b'')), ("sed 's/world/earth/' <(echo world)", (0, b'earth\n', b'')), ("sed 's/Foo/Bar/' <(echo Foo)", (0, b'Bar\n', b''))):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', r == want, r)
-        r = run(SH, ['--strict-nobash', '-c', 'BASH.EXE -c "declare -A m=([a]=1)"']); check('strict: BASH.EXE declare', r[0] == 199 and r[1] == b'' and b'associative arrays' in r[2], r)
+        r = run(SH, ['--strict-nobash', '-c', 'BASH.EXE -c "getopts ab: o"']); check('strict: BASH.EXE getopts', r[0] == 199 and r[1] == b'' and b'unsupported builtin: getopts' in r[2], r)
         for c in ("sed 'F' <(echo hi)", "sed -e '1F' <(echo hi)"):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict refuses: {c}', r[0] == 199 and r[1] == b'', r)
     check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    r = run(SH, ['--strict-nobash', '-c', "sed '1e echo x'"], data=big); check('strict: 5 MB for sed 1e, which Git sed runs itself', r == big_e, (r[0], r[1][:200], r[2][:300]))
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
-    with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" EXIT'])
+    with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" INT'])
     check('strict: the watcher does see one', bool(seen.seen))
 
 def own_rg():
@@ -375,9 +378,9 @@ def refused():
     F = '--strict-nobash'
     entry([F, '-c', 'curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'], 199, 'shell', 'process substitution <(...)', 'curl <arg> <( echo <arg> )')
     entry([F, '-c', 'TOKEN=abc123 declare -A m=([k]=secret)'], 199, 'shell', 'syntax near `(`', '<var>=<arg> declare -A <var>=( <arg> )')
-    entry([F, '-c', 'declare -A m=([secret]=abc123); echo ${m[secret]}'], 199, 'shell', 'associative arrays', 'declare -A <var>=( <arg> ) ; echo <arg>')
+    entry([F, '-c', 'cat secret >(cat)'], 199, 'shell', 'process substitution >(...)', 'cat <arg> >( cat )')
     entry([F, '-c', 'if true; then'], 2, 'shell', 'syntax error: unexpected end', 'if true ; then')
-    entry([F, '--quick', '--compact', '-c', 'trap "echo secret" EXIT'], 199, 'shell', 'unsupported builtin: trap' if b'unsupported builtin' in run(SH, [F, '-c', 'trap "echo a" EXIT'])[2] else 'trap', 'trap <arg>', 'quick, compact, nobash')
+    entry([F, '--quick', '--compact', '-c', 'trap "echo secret" INT'], 199, 'shell', 'trap INT', 'trap <arg>', 'quick, compact, nobash')
     entry([F, '-c', './secret.sh abc123; getopts secret x'], 199, 'shell', 'unsupported builtin: getopts', '<cmd> <arg> ; getopts <arg>')
     entry(['-c', 'trap x EXIT'], 199, 'shell', 'trap' if b': trap' in run(SH, [F, '-c', 'trap x EXIT'])[2] else 'unsupported builtin: trap', 'trap <arg>', env={'BLOODSH_NOBASH': '1'}, exe=EXE)
     entry([F, '-c', 'read x; cat'], 199, 'shell', 'more than 4 MB of piped stdin for read', 'read <arg> ; cat', data=b'x' * 5000000)
@@ -391,7 +394,7 @@ def refused():
     for a, x in ((['-c', 'trap : EXIT'], {}), ([F, '-c', 'false'], {}), ([F, '-c', 'nosuch'], {}), ([F, '-c', 'trap x EXIT'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-i'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-c', 'trap : EXIT'], {'BLOODSH_NOBASH': '0'}), (['-i', '-c', 'exit 199'], {}), (['-c', 'if'], {})):
         run(SH, a, env={**e, **x}); check(f'refused.log: not for {a} {x}', read() == all, read()[len(all):])
     r = report(); t = r[1].decode()
-    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: none\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x associative arrays\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
+    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: none\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x process substitution >(...)\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
     check('report: settings', b'settings: quick, nobash\n' in report(BLOODSH_NOBASH='1', BLOODSH_QUICK='1')[1]); check('report: other words', report('--nope')[0] == 2)
     # Many at once, from both: none is lost or torn, and the last 200 stay.
     with ThreadPoolExecutor(8) as ex: list(ex.map(lambda i: run(SH, [F, *(['-i'] if i % 2 else ['-c', 'trap x EXIT'])], env=e), range(100)))
@@ -640,7 +643,7 @@ def with_mcp():
         m.call('run', cmd='grep -rn foo .', cwd=d)
         with Watch(m.p.pid) as w:
             for c in ('grep -rn foo .', 'a=(1 2); echo "${a[1]}"', 'python say.py; echo $?', 'echo "$BASH_VERSION ${BASH_VERSINFO[0]}"'): r = run(SH, ['--strict-nobash', '-c', c], env=e); b = run(BASH, ['-c', c], env=e); check(f'a strict server and a strict shell: {c}', r == b, (r, b))
-            r = run(SH, ['--strict-nobash', '-c', 'trap : EXIT; echo no'], env=e); check('and what only Bash can do', r[0] == 199 and b'trap' in r[2], r)
+            r = run(SH, ['--strict-nobash', '-c', 'trap : INT; echo no'], env=e); check('and what only Bash can do', r[0] == 199 and b'trap' in r[2], r)
             # Another caller may have Bash: it starts that itself, not the server.
             for _ in range(3): r = run(SH, ['-c', 'trap : EXIT; echo yes'], env=no); check('a strict server and a shell with Bash', r == (0, b'yes\n', b''), r)
             r = run(SH, ['-c', 'ls | head -2; python say.py'], env=no); check('which is as quick', r == run(BASH, ['-c', 'ls | head -2; python say.py']), r); time.sleep(.5)
@@ -706,7 +709,7 @@ def win_argv():
     for label, args, env in (
         ('native', ['-c', 'echo C:' + bs*2 + 'bloodsh'], E0),
         ('strict', ['--strict-nobash', '-c', 'echo C:' + bs*2 + 'bloodsh'], E0),
-        ('to Git Bash', ['-c', 'trap : EXIT; echo C:' + bs*2 + 'bloodsh'], E0),
+        ('to Git Bash', ['-c', 'trap : INT; echo C:' + bs*2 + 'bloodsh'], E0),
         ('no pipe', ['-c', 'echo C:' + bs*2 + 'bloodsh'], {**E0, 'BLOODSH_PIPE': 'off'}),
     ):
         r = run(SH, args, env=env); check(f'win argv ({label})', r == (0, want, b''), r)

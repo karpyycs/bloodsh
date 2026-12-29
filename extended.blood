@@ -252,6 +252,10 @@ priv fn share_out(mut r: Rules, k: u64, b: [u8], at: u64, end: u64, mut got: Vec
 }
 
 /// What `text` has for the whole of the pattern and for each group, or nothing. `live` says which bytes of it were not quoted.
+///
+/// ASCII only, on purpose: text or pattern beyond ASCII is `Skip` (in strict mode, a refusal), never a
+/// guess. `pkg/regex` was tried here and dropped: its captures keep ordered-alternative (Perl) semantics
+/// where Bash `=~` wants POSIX leftmost-longest, and it bloats the build for a refused corner.
 pub fn regular(pattern: [u8], live: Vec<bool>, text: str) -> Option<Vec<str>> fails { Skip } {
     let b = std.bytes.of_str(text)
     if !std.bytes.is_ascii(b) || !std.bytes.is_ascii(pattern) { fail Skip { why: "=~ and letters beyond ASCII" } }

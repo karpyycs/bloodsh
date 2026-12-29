@@ -411,6 +411,16 @@ a=(1 2 3 4); echo "${a[@]:1:2}" "${a[-1]}"
 %%
 declare -A m=([a]=1 [b]=2); echo "${m[a]}"
 %%
+declare -A m; m[a]=1; m[b]=2; echo ${m[a]}${m[b]} ${#m[@]}; [[ -v m[a] ]] && echo yes; [[ -v m[zz] ]] || echo no
+%%
+declare -A m=([a]=1 [b]=2); unset m[a]; echo ${#m[@]} ${m[b]}; m[c]+=x; echo ${m[c]}
+%%
+trap 'echo bye' EXIT; echo hi
+%%
+x=$(trap 'echo sub' EXIT; echo in); echo "[$x]"
+%%
+f() { local -A q; q[k]=v; trap 'echo bye' EXIT; echo ${q[k]}; }; f
+%%
 a=(1 2); a[5]=x; echo "${#a[@]} ${!a[@]}"
 %%
 a=([2]=x y); echo "${#a[@]}"

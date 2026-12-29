@@ -7,7 +7,7 @@ pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
 const PROGRAMS: [str; 51] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
-const OWN: [str; 34] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf"]
+const OWN: [str; 35] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "trap"]
 
 pub fn known(name: str) -> bool {
     for p in PROGRAMS { if p == name { return true } }
@@ -22,6 +22,17 @@ pub fn can_repeat(name: str) -> bool {
 }
 
 pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    // `./x.sh words`: a readable shell script runs under our own shell, as `bash x.sh` does.
+    if args.len() > 0 && (args[0].contains("/") || args[0].contains("\\")) && script_ok(ctx, args[0].clone()) {
+        let own = if ctx.sh.own != "" { ctx.sh.own.clone() } else { own_shell() }
+        if own != "" {
+            let run_args: Vec<str> = ["bash"]
+            // The child is a fresh shell: it must hear of strict mode, or it would start Bash for what only Bash can do.
+            if ctx.sh.strict || ctx.sh.nobash { run_args.push("--strict-nobash") }
+            for a in args.clone() { run_args.push(a.clone()) }
+            return spawn_keep(ctx, own, run_args, input, feed, tag)?
+        }
+    }
     // What a tool here can't do, the real program may.
     let mine: Option<Out> = match args[0] {
         "echo" => .Some(echo(args)?),
@@ -37,7 +48,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "uniq" => uniq(ctx, args, input)?,
         "cut" => cut(ctx, args, input)?,
         "tr" => tr(args, input),
-        "sed" => if args.len() > 2 && plain_args(args).len() == 2 && sed_reads(args) && !args[args.len() - 1].starts_with("-") && no_read(ctx, args[args.len() - 1])? == NO_FILE { .Some(trouble("sed: can't read ${args[args.len() - 1]}: $NO_FILE", 2)) } else if sed_range(ctx, args, input)? is .Some(o) { .Some(o) } else { sed_change(ctx, args, input)? },
+        "sed" => .Some(sed_cmd(ctx, args, input, feed, quiet, tag)?),
         "awk" | "gawk" => own_awk(ctx, args, input, feed, quiet, sorted, tag)?,
         "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
@@ -581,6 +592,100 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
     } catch { _ => fail Skip {} }
     if err.len() > 0 && !quiet { fail Skip {} }
     Out { data: move out, code, noise: err.len() > 0, bloody: exe != path }
+}
+
+/// Bytes as text, lossily (stderr of a spawned program).
+priv fn lossy_bytes(b: std.bytes.Bytes) -> str {
+    std.sys.decode_utf8_lossy(b.view_of().to_vec())
+}
+
+/// Runs `exe` with `args` keeping its stderr and exit code, as `program` would but without sending a
+/// speaking program away. Used where the program's own words are the answer (jq, sed, a script):
+/// in strict mode there is no Bash to send it to.
+pub fn spawn_keep(ctx: Ctx, exe: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let given = real_args(ctx, args.clone())?
+    let bundled = of_bloody(ctx.sh, exe.clone())
+    let c = std.sys.command(exe.clone())
+    let size: u64 = 0
+    for a in given[1..] {
+        size += a.len() + 3
+        if !exe.starts_with(ctx.sh.unix) { c.args.push(if bundled { bloody_arg(ctx, a.clone()) } else { a.clone() }) }
+    }
+    if exe.starts_with(ctx.sh.unix) {
+        let line = unix_args(given[1..].to_vec())
+        size = line.len()
+        c.raw_win_args = .Some(line)
+    }
+    if size > 30_000 { fail Skip {} }
+    c.cwd = ctx.cwd.clone()
+    c.env = .Some(ctx.sh.direct.clone())
+    let now = std.sys.Clock.now()
+    if now >= ctx.until { fail Skip { late: true } }
+    c.timeout_ns = ctx.until - now
+    if feed is .None {
+        let had = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; .None } }
+        if had is .Some(r) {
+            if r.truncated { fail Skip {} }
+            let errt = lossy_bytes(std.bytes.Bytes.from_vec(r.stderr.clone()))
+            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), err: errt.clone(), mix: errt, bloody: bundled }
+        }
+    }
+    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
+    defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
+    let code: u64 = 0
+    if feed is .None { code = boxed(ctx, c, log, input, false)? } else {
+        code = fed(c, log, input) catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; boxed(ctx, c, log, input, true)? } }
+    }
+    let outb = std.bytes.Bytes.new()
+    let errb = std.bytes.Bytes.new()
+    try {
+        std.sys.Fs.read_into("$log.out", mut outb)?
+        std.sys.Fs.read_into("$log.err", mut errb)?
+    } catch { _ => fail Skip {} }
+    let errt = lossy_bytes(errb)
+    Out { data: move outb, code, err: errt.clone(), mix: errt, bloody: bundled }
+}
+
+/// `sed` as a step: the mini built-in where it reaches, else the real sed (Git's, or `bsed` in
+/// `--bloody`) keeping its own words and exit code, with no Bash in between in any mode.
+priv fn sed_cmd(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if args.len() > 2 && plain_args(args).len() == 2 && sed_reads(args) && !args[args.len() - 1].starts_with("-") && no_read(ctx, args[args.len() - 1])? == NO_FILE { return trouble("sed: can't read ${args[args.len() - 1]}: $NO_FILE", 2) }
+    if sed_range(ctx, args.clone(), input.clone())? is .Some(o) { return o }
+    if sed_change(ctx, args.clone(), input.clone())? is .Some(o) { return o }
+    let exe0 = "${ctx.sh.unix}\\sed.exe"
+    let exe = bloody_exe(ctx, exe0.clone())
+    let o: Option<Out> = try { .Some(program(ctx, exe.clone(), args.clone(), input.clone(), feed, quiet, tag)?) } catch { _ => .None }
+    if o is .Some(v) { return v }
+    spawn_keep(ctx, exe, args, input, feed, tag)?
+}
+
+/// Whether `name` (a path with a `/` in it) is a shell script our own shell may run: there, text,
+/// at most 256 KB, and no shebang or a sh/bash one - as `sh.c`'s `is_script` decides for `bash x.sh`.
+pub fn script_ok(ctx: Ctx, name: str) -> bool needs { std.sys.Fs } {
+    if name.starts_with("-") || is_shell(name) { return false }
+    // A Windows program, not a shell script, though its text may read like one.
+    let low = std.text.ascii_lower_str(name.clone())
+    if low.ends_with(".cmd") || low.ends_with(".bat") || low.ends_with(".exe") || low.ends_with(".com") { return false }
+    let path = winpath(ctx, name.clone()) catch { _ => return false }
+    let st = std.sys.Fs.stat(path.clone()) catch { _ => return false }
+    if !(st.kind is .File) || st.len == 0 || st.len > 262144 { return false }
+    let b = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path, mut b) catch { _ => return false }
+    if b.len() == 0 || b.len() > 262144 { return false }
+    if std.bytes.find_byte(b.view_of(), 0, b.len(), 0) < b.len() { return false }
+    if b.len() >= 3 && b.view_of()[0] == 0xEF && b.view_of()[1] == 0xBB && b.view_of()[2] == 0xBF { return false }
+    let text: Option<str> = try { .Some(std.bytes.Bytes.into_str(b.clone())?) } catch { _ => .None }
+    let .Some(t) = text else { return false }
+    if t.starts_with("#!") {
+        let line = t.clone()
+        let nl = std.bytes.find_byte(std.bytes.of_str(t.clone()), 0, t.len(), '\n')
+        if nl < t.len() { line = t[..nl].clone() }
+        while line.ends_with(" ") || line.ends_with("\r") || line.ends_with("\t") { line = line[..line.len() - 1].clone() }
+        let shebang: str = line[2..].clone()
+        while shebang.starts_with(" ") { shebang = shebang[1..].clone() }
+        return has(["/bin/sh", "/bin/bash", "/usr/bin/sh", "/usr/bin/bash", "/usr/bin/env sh", "/usr/bin/env bash"], shebang.clone())
+    }
+    true
 }
 
 /// The same in a sandbox. Nobody there can open the pipes that Blood makes, so nothing has run yet; ours have no name.

@@ -69,7 +69,7 @@ priv fn jq_cmd(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qui
     if o is .Some(v) { return v }
     // The program path sends a line that speaks on stderr to Bash; for jq its stderr and exit code are
     // the answer (in strict mode there is no Bash to send it to), so run it here keeping both.
-    jq_spawn(ctx, exe, args, input, feed, tag)?
+    spawn_keep(ctx, exe, args, input, feed, tag)?
 }
 
 /// The file operands of a jq line: everything after the filter. Flags before it are skipped, with
@@ -142,57 +142,6 @@ priv fn jq_is_bundled(ctx: Ctx, exe: str) -> bool {
     let tt = t.clone()
     while tt.ends_with("/") { tt = tt[..tt.len() - 1].clone() }
     e.starts_with("$tt/")
-}
-
-/// Bytes as text, lossily (stderr of a spawned jq).
-priv fn jq_lossy(b: std.bytes.Bytes) -> str {
-    std.sys.decode_utf8_lossy(b.view_of().to_vec())
-}
-
-/// Runs the resolved jq program keeping its stderr and exit code, as `program` would but without
-/// sending a speaking program away. Used only when `program` declined (which is when jq complained).
-priv fn jq_spawn(ctx: Ctx, exe: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    let given = real_args(ctx, args.clone())?
-    let bundled = jq_is_bundled(ctx, exe.clone())
-    let c = std.sys.command(exe.clone())
-    let size: u64 = 0
-    for a in given[1..] {
-        size += a.len() + 3
-        if !exe.starts_with(ctx.sh.unix) { c.args.push(if bundled { bloody_arg(ctx, a.clone()) } else { a.clone() }) }
-    }
-    if exe.starts_with(ctx.sh.unix) {
-        let line = unix_args(given[1..].to_vec())
-        size = line.len()
-        c.raw_win_args = .Some(line)
-    }
-    if size > 30_000 { fail Skip {} }
-    c.cwd = ctx.cwd.clone()
-    c.env = .Some(ctx.sh.direct.clone())
-    let now = std.sys.Clock.now()
-    if now >= ctx.until { fail Skip { late: true } }
-    c.timeout_ns = ctx.until - now
-    if feed is .None {
-        let had = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; .None } }
-        if had is .Some(r) {
-            if r.truncated { fail Skip {} }
-            let errt = jq_lossy(std.bytes.Bytes.from_vec(r.stderr.clone()))
-            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), err: errt.clone(), mix: errt, bloody: bundled }
-        }
-    }
-    let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
-    defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
-    let code: u64 = 0
-    if feed is .None { code = boxed(ctx, c, log, input, false)? } else {
-        code = fed(c, log, input) catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; boxed(ctx, c, log, input, true)? } }
-    }
-    let outb = std.bytes.Bytes.new()
-    let errb = std.bytes.Bytes.new()
-    try {
-        std.sys.Fs.read_into("$log.out", mut outb)?
-        std.sys.Fs.read_into("$log.err", mut errb)?
-    } catch { _ => fail Skip {} }
-    let errt = jq_lossy(errb)
-    Out { data: move outb, code, err: errt.clone(), mix: errt, bloody: bundled }
 }
 
 /// The fast path itself: flags, inputs, filter, outputs. `.None` lets the real jq run.

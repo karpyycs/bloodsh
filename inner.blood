@@ -54,7 +54,7 @@ priv fn source_path(ctx: Ctx, name: str) -> str needs { std.sys.Fs } fails { Ski
 pub fn run_inner(ctx: Ctx, args: Vec<str>, s: Step, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let .Some(i) = inner_of(ctx, args, st)? else { if !st.deaf { fail Skip { why: "source of a file that is not there: ${args[args.len() - 1]}" } }; st.code = 1; return }
     if i.list.len() == 0 { st.code = 0; return }
-    if !all_known(i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
+    if !all_known_ctx(ctx, i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
     let outer = enter(i, s, mut st)
     run_list(ctx, i.list, mut st, mut input, "$tag-s", mut out)?
     leave(i, outer, mut st)

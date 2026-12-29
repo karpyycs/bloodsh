@@ -196,8 +196,8 @@ test "a refused command keeps its shape" {
 }
 
 test "a reason stays when it is one of ours" {
-    for w in ["associative arrays", "process substitution <(...)", "unsupported builtin: getopts", "bash started by the command", "syntax error: unexpected end", "fd redirect 3>", "set -x", "set -o xtrace", "trap", "the variable RANDOM", "BASH_ENV in the environment", "`sed`, as it is used here"] { assert safe_reason(w) == w }
-    for t in [("the variable MINE", "the variable <name>"), ("syntax error near `;;`", "syntax error near `;;`"), ("syntax error near `mine`", "syntax error near `<text>`"), ("more than 4 MB of piped stdin for C:\\Git\\usr\\bin\\sed.exe", "more than 4 MB of piped stdin for sed"), ("associative arrays in the function mine", "associative arrays, in a function"),
+    for w in ["associative arrays", "process substitution <(...)", "unsupported builtin: getopts", "bash started by the command", "syntax error: unexpected end", "fd redirect 3>", "set -x", "set -o xtrace", "trap", "trap INT", "the variable RANDOM", "BASH_ENV in the environment", "`sed`, as it is used here"] { assert safe_reason(w) == w }
+    for t in [("the variable MINE", "the variable <name>"), ("syntax error near `;;`", "syntax error near `;;`"), ("syntax error near `mine`", "syntax error near `<text>`"), ("more than 4 MB of piped stdin for C:\\Git\\usr\\bin\\sed.exe", "more than 4 MB of piped stdin for sed"), ("associative arrays in the function mine", "associative arrays, in a function"), ("trap secret", "trap"),
         ("cd to /c/mine, which is no folder", "cd to <path>, which is no folder"), ("./mine.sh: there is no such program, or only Bash can start it", "<name>: there is no such program, or only Bash can start it")] { assert safe_reason(t.0) == t.1 }
 }
 
