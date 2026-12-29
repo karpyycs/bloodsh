@@ -29,10 +29,11 @@ pub fn refused_path(vars: Vec<str>, cwd: str) -> str needs { std.sys.Process } {
 }
 
 /// `quick, nobash`, or `none`.
-pub fn settings_line(quick: bool, compact: bool, nobash: bool) -> str {
+pub fn settings_line(quick: bool, compact: bool, bloody: bool, nobash: bool) -> str {
     let on: Vec<str> = []
     if quick { on.push("quick") }
     if compact { on.push("compact") }
+    if bloody { on.push("bloody") }
     if nobash { on.push("nobash") }
     if on.len() == 0 { "none" } else { std.text.join(on, ", ") }
 }

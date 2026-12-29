@@ -58,6 +58,10 @@ pub struct Shell {
     /// Where refusals over MCP go, empty for nowhere, and the settings that are named there: see `refused.blood`.
     pub refused: str = ""
     pub settings: str = ""
+    /// `--bloody`: prefer the bundled Blood tools over Git's MSYS2 ones.
+    pub bloody: bool = false
+    /// The folder with them, beside bloodsh.exe. Empty when there are none.
+    pub tools: str = ""
 }
 
 /// One command to run.
@@ -219,7 +223,20 @@ pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, 
     let base = of_vars(vars, "TEMP") ?? "C:\\Windows\\Temp"
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, raw })
+    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, raw, tools })
+}
+
+/// `sh` with the bundled Blood tools first in PATH, for `--bloody`: `jq` and friends are found there
+/// before Git's own tools, while in plain mode the folder is last in PATH so the user's own tools win.
+pub fn bloody_first(sh: Shell) -> Shell {
+    let more = sh.clone()
+    if more.tools == "" { return more }
+    for list in 0..2 {
+        let vars = if list == 0 { more.env.clone() } else { more.direct.clone() }
+        for i in 0..vars.len() { if vars[i].starts_with("PATH=") { vars[i] = "PATH=${more.tools}\\bloody;${vars[i][5..].clone()}" } }
+        if list == 0 { more.env = vars } else { more.direct = vars }
+    }
+    more
 }
 
 /// `bloodsh.exe` or `bloodsh-sh.exe`, however it is written.
@@ -405,7 +422,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     }
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
-    done.text = if problem.len() > 0 { problem } else {
+    done.text = if problem.len() > 0 { problem.clone() } else {
         read_log(log, job.cmd, budget, 0, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
     }
     done.text = tidy(done.text)

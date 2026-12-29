@@ -869,11 +869,11 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
             return ""
         }
         input.pos = pos
-        if before.sure {
+        if before.sure || holds_query(p) {
             let ended = before.clone()
             ended.errs = g.errs.clone()
             let said = std.bytes.Bytes.new()
-            if ends_unset(ctx, p, why, mut ended, mut said)? {
+            if ends_unset(ctx, p, why, mut ended, mut said)? || ends_query(ctx, p, why, mut ended, mut said)? {
                 out.truncate(g.mark)
                 out.push_bytes(said.view_of())
                 st = ended

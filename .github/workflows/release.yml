@@ -10,10 +10,10 @@ permissions:
 concurrency: release
 
 env:
-  BLOOD: 0.0.21
-  BLOOD_SHA256: 14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664
-  # The source tools/awk.patch is made for, and the LLVM tools/awk.profdata is from.
-  BLOOD_COMMIT: 52e79c6de39fa6ab954ca3c5b2a026854b825a0e
+  BLOOD: 0.0.26
+  BLOOD_SHA256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+  # The source tools/awk.patch is made for.
+  BLOOD_COMMIT: 347a5d8c46006fc84a95affff73a202f941c3ba5
   LLVM: 23.1.7
   LLVM_SHA256: 525654af41500b4ead89a02f1657d23fc1351ffb3950a936155fd19bf77c5322
 
@@ -63,9 +63,8 @@ jobs:
         uses: actions/cache@v6
         with:
           path: |
-            tools/rg.exe
-            tools/awk.exe
-          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'tools/awk.profdata', 'crt.sh') }}
+            tools/*.exe
+          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh', 'package.sh') }}
       - name: Install Blood and LLVM
         run: |
           mkdir -p /c/dl /c/llvm && cd /c/dl

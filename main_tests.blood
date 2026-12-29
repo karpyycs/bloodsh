@@ -202,9 +202,10 @@ test "a reason stays when it is one of ours" {
 }
 
 test "an entry of the log, and the report" {
-    let e = refused_entry("2026-01-02T03:04:05Z", "mcp", settings_line(true, false, true), 199, "associative arrays", "declare -A m")
+    let e = refused_entry("2026-01-02T03:04:05Z", "mcp", settings_line(true, false, false, true), 199, "associative arrays", "declare -A m")
     assert e == "--- BLOODSH ERROR 199 ---\ntime:     2026-01-02T03:04:05Z\nversion:  $VERSION\nsource:   mcp\nsettings: quick, nobash\nexit:     199\nreason:   associative arrays\nshape:    declare -A <arg>\n\n"
-    assert settings_line(false, false, false) == "none"
+    assert settings_line(false, false, false, false) == "none"
+    assert settings_line(false, true, true, false) == "compact, bloody"
     assert show_refused("") == "No strict-mode refusals logged yet.\n"
     let two = "$e${e}secret line\n${refused_entry("2026-01-02T03:04:05Z", "shell", "nobash", 2, "syntax error: unexpected end", "if")}"
     let s = show_refused(two)

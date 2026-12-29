@@ -113,7 +113,7 @@ typedef struct Hit { struct Hit *next; size_t name, len, room; char *text; } Hit
 typedef struct Maybe { struct Maybe *next; Dir *dir; wchar_t name[]; } Maybe;
 typedef struct {
     Text want[16], rule[16];
-    int wants, rules, fold, binary, odd, lines, number, bare, list, start, plain;
+    int wants, rules, fold, binary, odd, lines, number, bare, list, start, plain, collect;
     uint64_t most;
     LONG64 id; // of what is searched for
     volatile LONG stop, failed, strange, left, files;
@@ -360,7 +360,8 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
         if (!st.size) return;
         Known *k = known(&st);
         if (k && k->kind == 't') {
-            if (s->binary) return;
+            // A zero past the head makes grep call it binary only if the text is in it.
+            if (s->binary) { if (s->collect && k->zero && wanted(s, k->text, (size_t)st.size)) fail(s); return; }
             size_t n = (size_t)st.size;
             int hit = !k->bits || s->odd;
             for (int i = 0; !hit && i < s->wants; i++) hit = may_hold(k->text + n, k->bits, s->want[i]);
@@ -403,7 +404,7 @@ static void look(Scan *s, Dir *d, const wchar_t *path, char *buf, size_t room) {
         Stat now;
         if (passed && ok && !hit && !s->stop && (int64_t)total == st.size && file_stat(path, &now) && known(&now) == passed) passed->lacks[InterlockedIncrement(&passed->turn) & 3] = s->id;
         if (!ok || hit || s->stop || !text || (int64_t)total != st.size) asked = 0;
-        if (ok && hit) found(s, d, name, NULL, 0), s->stop = 1;
+        if (ok && hit) { found(s, d, name, NULL, 0); if (!s->collect) s->stop = 1; }
     } else if (ok && binary) {
         if (s->lines) maybe(s, d, name);
     } else if (ok && !s->binary) {
@@ -585,11 +586,12 @@ static int split(const uint8_t *t, size_t n, Text *to) {
 // `how`: 1 ignores case, 2 looks at binary files only and stops at the first. 4 writes the lines that match
 // as grep does, and then 8 numbers them, 16 leaves out names, 32 writes only names, 64 wants the text at the
 // start of the line and 128 doesn't care about binary files. Without that it is -1 when only a binary file
-// matches, or any with 32 or 256. From bit 32 on: the most lines from each file.
+// matches, or any with 32 or 256. 512 collects every binary file that holds the text instead, writing
+// their names. From bit 32 on: the most lines from each file.
 int64_t bloodsh_scan(const uint8_t *dir, size_t dir_len, const uint8_t *shown, size_t shown_len, const uint8_t *rules, size_t rules_len,
                      const uint8_t *want, size_t want_len, uint64_t how, uint8_t *out, size_t out_len) {
     Scan s = {.fold = how & 1, .binary = (how & 2) != 0, .lines = (how & 4) != 0, .number = (how & 8) != 0, .bare = (how & 16) != 0, .list = (how & 32) != 0,
-              .start = (how & 64) != 0, .most = how >> 32, .until = GetTickCount64() + 3000, .room = out_len, .out_lock = SRWLOCK_INIT};
+              .start = (how & 64) != 0, .collect = (how & 512) != 0, .most = how >> 32, .until = GetTickCount64() + 3000, .room = out_len, .out_lock = SRWLOCK_INIT};
     s.plain = !s.fold && !s.start;
     s.id = (LONG64)14695981039346656037ull;
     for (size_t i = 0; i < want_len; i++) s.id = (s.id ^ want[i]) * 1099511628211;

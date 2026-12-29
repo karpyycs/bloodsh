@@ -500,7 +500,7 @@ priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
         if ask { for b in BUILTINS { if b == name { mine = true } } }
         if mine { s.push("$name\n"); hit = true; continue }
         if ask { for w in ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "time", "coproc", "mapfile", "readarray", "shopt", "suspend", "times", "trap", "typeset", "ulimit", "umask", "unalias", "unset", "."] { if name == w { return .None } } }
-        let .Some(p) = path_of(ctx, name) else { return .None }
+        let .Some(p) = path_of(ctx, name, ask) else { return .None }
         if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask {
             gone += 1
             err.push("which: no $name in (${unix_path(ctx, of_vars(ctx.sh.direct, "PATH") ?? return .None, true) ?? return .None})\n")
@@ -525,9 +525,30 @@ priv fn is_script(path: str) -> bool needs { std.sys.Fs } {
     std.bytes.eq(head.view_of(), std.bytes.of_str("#!"))
 }
 
+/// Whether `path` is a plain file.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        if !(std.sys.Fs.stat(path)?.kind is .File) { return false }
+        return true
+    } catch { _ => return false }
+    false
+}
+
+/// The ending of a name after its last `.`, in small letters, or nothing.
+priv fn name_ending(name: str) -> str {
+    let end = ""
+    let i: u64 = 0
+    while i < name.len() {
+        if name.byte(i) == '.' { end = name[i + 1..].clone() }
+        i += 1
+    }
+    std.text.ascii_lower_str(end)
+}
+
 /// Empty when it is nowhere; `None` when Bash should say.
-priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
+priv fn path_of(ctx: Ctx, name: str, ask: bool) -> Option<str> needs { std.sys.Fs } {
     let git = folder(folder(ctx.sh.unix))
+    let ending = name_ending(name)
     for e in ctx.sh.direct {
         if !e.starts_with("PATH=") { continue }
         for dir in e[5..].clone().split(";") {
@@ -535,10 +556,15 @@ priv fn path_of(ctx: Ctx, name: str) -> Option<str> needs { std.sys.Fs } {
             let p = dir.replace("\\", "/")
             if p.ends_with("/") { p = p[..p.len() - 1].clone() }
             let there = "$p/$name"
-            // A name with its ending, a folder, or a text that is no program.
-            if std.sys.Fs.exists(there) catch { _ => true } { if !is_script(there) { return .None } } else if !(std.sys.Fs.exists("$there.exe") catch { _ => return .None }) { continue }
+            // Git's `which` finds a program by its name with `.exe`, or a `#!` script as it stands: a
+            // `.cmd`, a `.bat` and a plain file are not programs to it. `command -v` takes a plain file.
+            let hit = false
+            if std.sys.Fs.exists(there) catch { _ => false } {
+                if is_script(there) { hit = true } else if is_file(there) && (ending == "exe" || (ask && ending != "cmd" && ending != "bat")) { hit = true }
+            } else if std.sys.Fs.exists("$there.exe") catch { _ => false } { hit = true }
+            if !hit { continue }
             let b = std.bytes.of_str(p)
-            if dir.contains("WindowsApps") || p.ends_with("/") || p.contains("//") || b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' { return .None }
+            if p.ends_with("/") || p.contains("//") || b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' { return .None }
             let low = std.text.ascii_lower_str(p)
             let g = std.text.ascii_lower_str(git).replace("\\", "/")
             if low == g { return .None }

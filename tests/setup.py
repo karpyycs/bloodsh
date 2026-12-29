@@ -147,11 +147,12 @@ code, out = run(env, '--shell-list'); check('shell: both are ready', (code, out)
 code, out = run(env, '--shell-compact', 'on'); check('shell: nothing to make compact yet', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: nor to keep Bash out of', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-quick', 'on'); check('shell: nor to make quick', code == 1 and not os.path.exists(at('.bloodsh')), out)
+code, out = run(env, '--shell-bloody', 'on'); check('shell: nor to make bloody', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
 check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
 check('shell: Pi has it, and the rest is as it was', load(PI) == {**pi, 'shellPath': SH}, get(PI))
-check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
+check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe', r'tools\jq.exe', r'tools\bloody\sed.exe', r'tools\bloody\bsort.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
 check('shell: no app got an MCP server', run(env, '--list')[1] == 'opencode: ready\nPi: ready\n' and not os.path.exists(at(r'.config\opencode\AGENTS.md')))
 U = lambda p: p.replace('\\', '/')
 kept = {U(OC): {'key': 'shell', 'was': oc['shell']}, U(PI): {'key': 'shellPath', 'absent': True}}
@@ -171,9 +172,9 @@ check('life: stopped', life('--status') == (0, 'daemon: stopped\nsettings: none\
 code, out = life('--start'); pid = int(re.search(r'PID (\d+)', out)[1]) if 'PID' in out else 0
 check('life: started', code == 0 and out.startswith('started (PID ') and [p for p, n in ours()] == [pid], (out, ours()))
 check('life: not twice', life('--start') == (0, f'already running (PID {pid})\n') and len(ours()) == 1, ours())
-for s in ('quick', 'compact', 'nobash'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
-check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: quick, compact, nobash\n'), life('--status'))
-for s in ('quick', 'compact', 'nobash'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
+for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
+check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: quick, compact, bloody, nobash\n'), life('--status'))
+for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
 for _ in range(4): subprocess.run([SH, '-c', 'trap "echo bye" EXIT; echo hi'], env=env, capture_output=True, stdin=subprocess.DEVNULL)  # now a Bash waits
 end = time.time() + 5
 while time.time() < end and not any(n == 'bash.exe' for p, n in ours()): time.sleep(.05)

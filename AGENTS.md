@@ -21,6 +21,7 @@ Settings (written as empty flag files in `~/.bloodsh/`, shared by MCP and shell)
 bloodsh-setup.exe --shell-quick on|off      # skip extra Bash edge-case checks for speed
 bloodsh-setup.exe --shell-nobash on|off     # strict mode: never spawn Git Bash (unsupported syntax -> exit 199)
 bloodsh-setup.exe --shell-compact on|off    # compact ls/find/grep output in shell mode (turn OFF for Code Mode JS scripts)
+bloodsh-setup.exe --shell-bloody on|off     # prefer bundled Blood tools (jq, sed, diff, ...) over Git MSYS2 tools; BLOODSH_BLOODY=0 beats flag/file
 ```
 
 After installing:
@@ -35,7 +36,7 @@ Nothing auto-starts with Windows. Commands use `~/.bloodsh/bloodsh.exe` (on `PAT
 
 ```sh
 bloodsh --start                 # start background daemon (stays alive until --stop)
-bloodsh --status                # show daemon PID and active settings (quick, compact, nobash)
+bloodsh --status                # show daemon PID and active settings (quick, compact, bloody, nobash)
 bloodsh --stop                  # drain in-flight commands (up to 10s) and stop daemon + child processes
 bloodsh --version               # print installed version
 bloodsh --stats [24h|7d|all]    # show command counts, timing, and token savings
@@ -68,6 +69,7 @@ bloodsh --report --clear        # empty ~/.bloodsh/refused.log
 
 Set these in the process environment before launching `bash`/`bloodsh` (not as inline assignments inside a strict-mode command string):
 
+- `BLOODSH_BLOODY=0|1` — disable (`0`) or enable (`1`) bloody mode (bundled Blood tools first)
 - `BLOODSH_NOBASH=0|1` — force-allow Git Bash (`0`) or force strict mode (`1`)
 - `BLOODSH_QUICK=0|1|off` — disable quick (`0`), enable quick (`1`), or bypass bloodsh and send everything to Git Bash (`off`)
 - `BLOODSH_COMPACT=0|1` — disable (`0`) or enable (`1`) compact shell output

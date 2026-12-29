@@ -1,5 +1,5 @@
 diff --git a/apps/bawk2/array.blood b/apps/bawk2/array.blood
-index 73e8a1a..55c1311 100644
+index e6186081..1c2a7cf9 100644
 --- a/apps/bawk2/array.blood
 +++ b/apps/bawk2/array.blood
 @@ -74,6 +74,8 @@ pub struct AwkArray {
@@ -11,7 +11,7 @@ index 73e8a1a..55c1311 100644
  }
  
  pub fn AwkArray.new() -> AwkArray {
-@@ -724,6 +726,7 @@ priv fn AwkArray.tombstone_at(mut arr: AwkArray, idx: u64, pos: u64) -> Val {
+@@ -721,6 +723,7 @@ priv fn AwkArray.tombstone_at(mut arr: AwkArray, idx: u64, pos: u64) -> Val {
      let p: u64 = idx >> ARR_PAGE_SHIFT
      let s: u64 = idx & ARR_PAGE_MASK
      let slot: Val = arr.read_entry_val(p, s)
@@ -19,7 +19,7 @@ index 73e8a1a..55c1311 100644
      arr.tag_pages[p][s] = ARR_TAG_DEAD
      arr.payload_pages[p][s] = 0u64
      arr.clear_str_id_at(p, s)
-@@ -988,6 +991,83 @@ pub fn AwkArray.iter_next_idx(arr: AwkArray, mut cursor: u64, limit: u64, clear_
+@@ -983,6 +986,83 @@ pub fn AwkArray.iter_next_idx(arr: AwkArray, mut cursor: u64, limit: u64, clear_
      .None
  }
  
@@ -104,10 +104,10 @@ index 73e8a1a..55c1311 100644
  /// Leaves `out` empty if `entry_idx` is out of range, dead, or the empty key.
  pub fn AwkArray.copy_key_into(arr: AwkArray, entry_idx: u64, mut out: std.bytes.Bytes) {
 diff --git a/apps/bawk2/fmt.blood b/apps/bawk2/fmt.blood
-index 1ad377a..1df8aad 100644
+index 7ca77294..1af62259 100644
 --- a/apps/bawk2/fmt.blood
 +++ b/apps/bawk2/fmt.blood
-@@ -504,7 +504,8 @@ priv fn emit_dec_f64(
+@@ -498,7 +498,8 @@ priv fn emit_dec_f64(
      prec: u64,
      enc: Encoding,
  ) fails { RuntimeError } {
@@ -118,7 +118,7 @@ index 1ad377a..1df8aad 100644
          let neg: bool = tf < 0.0
          scratch.clear()
 diff --git a/apps/bawk2/main.blood b/apps/bawk2/main.blood
-index 87669ca..9a92c1d 100644
+index 87669ca9..9a92c1d4 100644
 --- a/apps/bawk2/main.blood
 +++ b/apps/bawk2/main.blood
 @@ -189,7 +189,7 @@ priv fn cli_parse_args(raw_args: Vec<std.bytes.Bytes>, env_posix: bool) -> CliPa
@@ -131,10 +131,10 @@ index 87669ca..9a92c1d 100644
                      tb.push_byte('\t')
                      pre_ops.push(CliPreOp.SetFs { val: move tb })
 diff --git a/apps/bawk2/num.blood b/apps/bawk2/num.blood
-index 7c29b84..06aa700 100644
+index 7cf788bd..9fd4ce65 100644
 --- a/apps/bawk2/num.blood
 +++ b/apps/bawk2/num.blood
-@@ -930,7 +930,8 @@ priv fn num_format_float_body(mut out: std.bytes.Bytes, abs_val: f64, mode: u8,
+@@ -920,7 +920,8 @@ priv fn num_format_float_body(mut out: std.bytes.Bytes, abs_val: f64, mode: u8,
  }
  
  priv fn num_emit_nonfinite(mut out: std.bytes.Bytes, x: f64, upper: bool, left: bool, plus: bool, space: bool, width: u64) {
@@ -144,7 +144,7 @@ index 7c29b84..06aa700 100644
      let label: str = if x.is_nan() { if upper { "NAN" } else { "nan" } }
          else if upper { "INF" } else { "inf" }
      if width == 0u64 {
-@@ -1192,8 +1193,9 @@ pub fn format_awk_num_into(mut out: std.bytes.Bytes, x: f64, fmt: [u8], enc: Enc
+@@ -1182,8 +1183,9 @@ pub fn format_awk_num_into(mut out: std.bytes.Bytes, x: f64, fmt: [u8], enc: Enc
      if x.trunc() == x {
          if x >= NUM_NEG_TWO_POW_63 && x < NUM_TWO_POW_63 { out.push_i64(x.to_i64()); return }
          if x >= 0.0 && x < NUM_TWO_POW_64 { out.push_u64(x.to_u64()); return }
@@ -157,10 +157,10 @@ index 7c29b84..06aa700 100644
      }
      if std.bytes.eq(fmt, "%.6g") {
 diff --git a/apps/bawk2/vm.blood b/apps/bawk2/vm.blood
-index 7955b59..e6ac376 100644
+index 4c896ae1..0b658012 100644
 --- a/apps/bawk2/vm.blood
 +++ b/apps/bawk2/vm.blood
-@@ -151,6 +151,8 @@ pub struct Vm {
+@@ -153,6 +153,8 @@ pub struct Vm {
      pub frames: Vec<CallFrame>,
      pub local_slots: Vec<LocalSlot>,
      pub iters: Vec<ForInIter>,
@@ -170,10 +170,10 @@ index 7955b59..e6ac376 100644
      pub rec: RecordState,
      pub reader: InputReader,
 diff --git a/apps/bawk2/vm/arrays.blood b/apps/bawk2/vm/arrays.blood
-index 4889633..242be9c 100644
+index c33db368..fa9d4707 100644
 --- a/apps/bawk2/vm/arrays.blood
 +++ b/apps/bawk2/vm/arrays.blood
-@@ -366,6 +366,7 @@ priv fn vm_unwind_iters_to(mut vm: Vm, target_len: u64) {
+@@ -317,6 +317,7 @@ priv fn vm_unwind_iters_to(mut vm: Vm, target_len: u64) {
          let last: u64 = vm.iters.len() - 1
          let it: ForInIter = vm.iters[last]
          vm.iters.truncate(last)
@@ -182,10 +182,10 @@ index 4889633..242be9c 100644
      }
  }
 diff --git a/apps/bawk2/vm/eval.blood b/apps/bawk2/vm/eval.blood
-index 50d3208..9f53a0c 100644
+index 17a6d02f..38ee2042 100644
 --- a/apps/bawk2/vm/eval.blood
 +++ b/apps/bawk2/vm/eval.blood
-@@ -437,13 +437,13 @@ priv fn vm_op_concat_slow(
+@@ -437,13 +437,14 @@ priv fn vm_op_concat_slow(
      } catch { e => vm_set_err(mut vm, move e) }
  }
  
@@ -196,13 +196,13 @@ index 50d3208..9f53a0c 100644
      if v.is_rec_span() && v.rec_gen() == vm.rec.gen && v.id > 0u32 {
          vm.rec.ensure_field(v.id, vm.reader.buf.view_of(), mut vm.re_cache, vm.enc)
          if vm_recspan_absent(v, vm.rec) {
--            vm.v_regs[abs] = Val.uninit()
+             vm_drop_vreg(mut vm, abs)
 +            vm.v_regs[abs] = Val.str_val(STR_EMPTY)
-             if vm.live_rec_spans > 0 { vm.live_rec_spans -= 1 }
-             if abs < 64 { vm.rec_span_mask = vm.rec_span_mask & (0xffff_ffff_ffff_ffffu64 ^ (1u64 << abs)) }
              return
+         }
+     }
 diff --git a/apps/bawk2/vm/exec.blood b/apps/bawk2/vm/exec.blood
-index 8067e1f..8b16981 100644
+index b33a23e2..8cb410fe 100644
 --- a/apps/bawk2/vm/exec.blood
 +++ b/apps/bawk2/vm/exec.blood
 @@ -324,7 +324,7 @@ priv fn vm_exec_loop(mut vm: Vm, code: [Instr], root_entry: u32, root_end: u32,
@@ -214,7 +214,7 @@ index 8067e1f..8b16981 100644
                      } else {
                          vm_exec_cmp_field_num(mut vm, rel, k, fb)
                      }
-@@ -500,7 +500,8 @@ priv fn vm_exec_loop(mut vm: Vm, code: [Instr], root_entry: u32, root_end: u32,
+@@ -509,7 +509,8 @@ priv fn vm_exec_loop(mut vm: Vm, code: [Instr], root_entry: u32, root_end: u32,
                          let want_k: u32 = if vm.rec.fields.len() == 0 && eager_k > k { eager_k } else { k }
                          vm.rec.ensure_field(want_k, vm.reader.buf.view_of(), mut vm.re_cache, vm.enc)
                      }
@@ -225,7 +225,7 @@ index 8067e1f..8b16981 100644
                  }
              },
 diff --git a/apps/bawk2/vm/format.blood b/apps/bawk2/vm/format.blood
-index 50df93a..785b36f 100644
+index 41829604..a6ab3ef0 100644
 --- a/apps/bawk2/vm/format.blood
 +++ b/apps/bawk2/vm/format.blood
 @@ -178,7 +178,7 @@ priv fn vm_exec_cmp_field_num(mut vm: Vm, rel: RelOp, k: u32, fb: f64) -> bool {
@@ -238,10 +238,10 @@ index 50df93a..785b36f 100644
      let fr: FieldRef = vm.rec.fields[fidx]
      if fr.is_modified() {
 diff --git a/apps/bawk2/vm/mem.blood b/apps/bawk2/vm/mem.blood
-index 75d6673..7e3bf5f 100644
+index 9cd82334..cfab41b3 100644
 --- a/apps/bawk2/vm/mem.blood
 +++ b/apps/bawk2/vm/mem.blood
-@@ -383,6 +383,11 @@ priv fn vm_op_forin_beg(mut vm: Vm, ak: u8, a: u32, slot_base: u64) -> bool need
+@@ -347,6 +347,11 @@ priv fn vm_op_forin_beg(mut vm: Vm, ak: u8, a: u32, slot_base: u64) -> bool need
              else if tag == 1u8 { vm.array_pool.arrays[id].iter_begin() }
              else if tag == 2u8 { vm.argv_arr.iter_begin() }
              else { vm.environ_arr.iter_begin() }
@@ -253,7 +253,7 @@ index 75d6673..7e3bf5f 100644
          vm.iters.push(ForInIter { arr: root, cursor: 0, limit, clear_epoch })
          true
      } catch { e => vm_set_err(mut vm, move e) }
-@@ -394,7 +399,12 @@ priv fn vm_op_forin_next(mut vm: Vm, d_abs: u64, a_abs: u64) -> bool {
+@@ -358,7 +363,12 @@ priv fn vm_op_forin_next(mut vm: Vm, d_abs: u64, a_abs: u64) -> bool {
          let it: ForInIter = vm.iters[top]
          let (tag, id) = vm_root_to_storage(vm, it.arr)?
          let cur: u64 = it.cursor
@@ -268,10 +268,10 @@ index 75d6673..7e3bf5f 100644
              else if tag == 2u8 { vm.argv_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }
              else { vm.environ_arr.iter_next_idx(mut cur, it.limit, it.clear_epoch) }
 diff --git a/apps/bawk2/vm/stream.blood b/apps/bawk2/vm/stream.blood
-index 81fa172..325a2b0 100644
+index cbdc348a..402e1178 100644
 --- a/apps/bawk2/vm/stream.blood
 +++ b/apps/bawk2/vm/stream.blood
-@@ -410,7 +410,7 @@ priv fn fs_parse_u64_15(buf: [u8], lo: u64, hi: u64) -> i64 {
+@@ -469,7 +469,7 @@ priv fn fs_parse_u64_15(buf: [u8], lo: u64, hi: u64) -> i64 {
  priv fn fs_cmp_cold(mut vm: Vm, rbuf: [u8], flo: u64, fhi: u64, p: FieldStreamPlan) -> bool {
      let rel: RelOp = vm_rel_from_tag(p.rel_tag)
      if flo >= fhi {

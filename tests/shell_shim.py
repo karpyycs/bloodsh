@@ -213,7 +213,7 @@ def claude():
 
 def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
-    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode())
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
@@ -239,6 +239,13 @@ def strict():
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
     with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
+    repo_unix = '/' + os.path.join(top, 'git-sh')[0].lower() + os.path.join(top, 'git-sh')[2:].replace('\\', '/')
+    mine = []
+    for c in ('command -v prog.exe plainfile scripty dsh; echo rc=$?', 'which prog plainfile; echo rc=$?', 'which dsh; echo rc=$?'):
+        e = {'PATH': d + ';' + os.environ.get('PATH', '')}
+        mine.append((c, e, None, run(BASH, ['-c', c], env=e)))
+    for c in (f'git -C {repo_unix} status --short; echo rc=$?', 'git -C . status --short; echo rc=$?'):
+        mine.append((c, {}, os.path.join(top, 'git-sh'), run(BASH, ['-c', c], cwd=os.path.join(top, 'git-sh'))))
     # The daemon does not descend from this test, so the watcher is told of it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
@@ -258,6 +265,10 @@ def strict():
         r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; declare -A m=([a]=1); echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: a .cmd in place of a script for Bash', r == (0, b'tool a b c\r\n3\n', b''), r)
         r = run(SH, ['--strict-nobash', '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
+        for c, e, cwd, want in mine:
+            got = run(SH, [FLAG, '-c', c], env=e, cwd=cwd)
+            clean = lambda r: (r[0], r[1].replace(TOOLS, b''), r[2].replace(TOOLS, b''))
+            check(f'strict: {c}', clean(got) == clean(want), (want, got))
         r = run(SH, ['--strict-nobash', '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
         # Every way to ask for it.
         A = ['-c', 'declare -A m=([a]=2); echo ${m[a]}']; no = lambda r: r[0] == 199 and b'associative arrays' in r[2]
@@ -620,8 +631,47 @@ def with_mcp():
     finally:
         m.close()
 
+
+def bloody():
+    """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
+    # Every bundled tool is there and answers `--version` itself.
+    put('b.txt', b'foo bar\nfoo\n')
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'bsort')]
+    for name, sub in named:
+        x = os.path.join(ROOT, 'tools', sub)
+        check(f'bloody: {name} is bundled', os.path.isfile(x), x)
+        if os.path.isfile(x):
+            r = subprocess.run([x, '--version'], capture_output=True, timeout=30)
+            check(f'bloody: {name} --version', r.returncode == 0 and r.stdout, (r.returncode, r.stdout[:80], r.stderr[:80]))
+    # The flag, the variable and the file, and 0 beating them: `wc --version` says whose wc answered.
+    def wc_version(args, env):
+        return run(SH, [*args, '--strict-nobash', '-c', 'wc --version'], env=env)
+    r = wc_version([], {}); check('bloody: without it, wc is Git', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    r = wc_version(['--bloody'], {}); check('bloody: the flag', r[0] == 0 and r[1].startswith(b'bwc '), r)
+    r = wc_version([], {'BLOODSH_BLOODY': '1'}); check('bloody: the variable', r[0] == 0 and r[1].startswith(b'bwc '), r)
+    r = wc_version(['--bloody'], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the flag', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    flag = os.path.join(ROOT, 'bloody')
+    open(flag, 'w').close()
+    try:
+        r = wc_version([], {}); check('bloody: the file', r[0] == 0 and r[1].startswith(b'bwc '), r)
+        r = wc_version([], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the file', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+    finally:
+        os.remove(flag)
+    # `jq` needs no flag: it is at the end of PATH for everyone.
+    r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"]); check('bloody: jq without it', r == (0, b'7\n', b''), r)
+    # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', "printf 'b\na\n' | bsort", 'sort --version | head -1'):
+            r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
+            check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
+    check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # Without it, the tools only Git has are not there: parity is the default.
+    r = run(SH, ['--strict-nobash', '-c', 'fd --version']); check('bloody: no fd without it', r[0] == 127, r)
+    r = run(SH, ['--strict-nobash', '-c', 'bat --version']); check('bloody: no bat without it', r[0] == 127, r)
+
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp)
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:

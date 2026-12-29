@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds bloodsh.exe and bloodsh-sh.exe. Needs Blood 0.0.21, LLVM and the Visual Studio C++ Build Tools.
+# Builds bloodsh.exe and bloodsh-sh.exe. Needs Blood 0.0.26, LLVM and the Visual Studio C++ Build Tools.
 set -e
 . ./crt.sh
 blood check

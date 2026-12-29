@@ -27,6 +27,7 @@ const ASK_NOBASH: u64 = 256
 const ASK_SCRIPT: u64 = 512
 const ASK_FED: u64 = 1024
 const ASK_BIG: u64 = 4096
+const ASK_BLOODY: u64 = 8192
 const SAY_FEED: u64 = 8
 const SAY_OUT: u64 = 1
 const SAY_ERR: u64 = 2
@@ -238,7 +239,7 @@ priv fn let_bash(c: Call) needs { Door } {
 priv fn refuse(c: Call, why: str, code: u64, vars: str, cwd: str, cmd: str) needs { std.sys.Process, std.sys.Clock, Info, Door } {
     let list: Vec<str> = []
     for v in vars.split("\0") { list.push(v.clone()) }
-    log_refused(refused_path(list, cwd), "shell", settings_line(asked(c, ASK_QUICK), asked(c, ASK_COMPACT), true), code, why, cmd)
+    log_refused(refused_path(list, cwd), "shell", settings_line(asked(c, ASK_QUICK), asked(c, ASK_COMPACT), asked(c, ASK_BLOODY), true), code, why, cmd)
     let none = std.bytes.of_str("")
     Door.say(c.client, SAY_ERR, std.bytes.of_str("${no_bash(why)}\n"))
     Door.answer(c.client, SAY_CODE, code, none, none, none, [], none, none, none)
@@ -254,6 +255,8 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     let .Some(sh) = shell_for(text, all, mut often) else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199, text, cwd, cmd) } else { let_bash(c) }; return }
     sh.nobash = strict
     sh.strict = strict
+    sh.bloody = asked(c, ASK_BLOODY)
+    if sh.bloody { sh = bloody_first(sh) }
     if strict { sh.own = own_shell() }
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
