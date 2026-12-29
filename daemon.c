@@ -38,6 +38,7 @@ typedef struct Client {
 
 static wchar_t name[256];
 static SECURITY_ATTRIBUTES only_me = {sizeof only_me, NULL, FALSE};
+static int low;                       // it runs in a sandbox, with fewer rights than the user has
 static HANDLE stop, news;
 static SRWLOCK lock = SRWLOCK_INIT;
 static Client *first, *last;
@@ -183,13 +184,26 @@ static int await(Client *c) {
     return 0;
 }
 
+// Whether the caller is in our group of programs. Every sandbox has one, and may write to other folders than the next:
+// none may have its commands run by the daemon of another.
+static int is_in_group(HANDLE pipe) {
+    ULONG id;
+    DWORD size = sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 4096 * sizeof(ULONG_PTR);
+    JOBOBJECT_BASIC_PROCESS_ID_LIST *all = malloc(size);
+    int ok = 0;
+    if (all && GetNamedPipeClientProcessId(pipe, &id) && QueryInformationJobObject(NULL, JobObjectBasicProcessIdList, all, size, NULL))
+        for (DWORD i = 0; i < all->NumberOfProcessIdsInList; i++) ok |= all->ProcessIdList[i] == id;
+    free(all);
+    return ok;
+}
+
 static void CALLBACK meet(PTP_CALLBACK_INSTANCE i, void *a) {
     Client *c = a;
     CallbackMayRunLong(i);
     c->begun = GetTickCount64();
     c->wrote = CreateEventW(NULL, TRUE, FALSE, NULL);
     Ask *k = &c->ask;
-    int ok = c->wrote && hear_all(c, k, sizeof *k) && k->magic == ASK_MAGIC && k->dir < ASK_MOST && k->cmd < ASK_MOST && k->vars < ASK_MOST && k->words < ASK_MOST && k->input < ASK_MOST && !(k->vars & 1);
+    int ok = c->wrote && (!low || is_in_group(c->pipe)) && hear_all(c, k, sizeof *k) && k->magic == ASK_MAGIC && k->dir < ASK_MOST && k->cmd < ASK_MOST && k->vars < ASK_MOST && k->words < ASK_MOST && k->input < ASK_MOST && !(k->vars & 1);
     size_t all = ok ? (size_t)k->dir + k->cmd + k->vars + k->words + k->input : 0;
     if (ok && k->how & ASK_STOP) {
         // Only this user gets as far as here: see `only_me`.
@@ -264,14 +278,33 @@ static DWORD WINAPI listen_on(void *a) {
     return 0;
 }
 
+// The right for this sign-in too: a sandbox takes away what is only the user's.
+static int logon_entry(wchar_t *to, size_t room) {
+    union { TOKEN_GROUPS g; BYTE b[256]; } t;
+    HANDLE token;
+    DWORD n;
+    wchar_t *text = NULL;
+    int ok = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
+    if (GetTokenInformation(token, TokenLogonSid, &t, sizeof t, &n) && t.g.GroupCount && ConvertSidToStringSidW(t.g.Groups[0].Sid, &text)) {
+        ok = swprintf(to, room, L"(A;;GA;;;%ls)", text) > 0;
+        LocalFree(text);
+    }
+    CloseHandle(token);
+    return ok;
+}
+
 // Opens the pipe and listens. 0 when another bloodsh does already, or it can't be done safely. `ms` is how long
 // `bloodsh_next` waits without a caller before it gives up; 0 is for ever.
 int32_t bloodsh_host(uint64_t ms, int32_t is_server) {
-    wchar_t sid[200], who[600];
+    wchar_t sid[200], who[600], also[240] = L"";
     int high = 0;
     if (!pipe_name(name, 256) || !user_sid(GetCurrentProcess(), sid, 200, &high)) return 0;
+    // In a sandbox only for who gave us a name of its own, and see `is_in_group`.
+    low = high < 0;
+    if (low && (!GetEnvironmentVariableW(L"BLOODSH_PIPE", NULL, 0) || !logon_entry(also, 240))) return 0;
     // This user and nobody else, and nothing that runs with fewer rights than we do.
-    swprintf(who, 600, L"D:P(A;;GA;;;%ls)S:(ML;;NWNR;;;%ls)", sid, high ? L"HI" : L"ME");
+    swprintf(who, 600, L"D:P(A;;GA;;;%ls)%lsS:(ML;;NWNR;;;%ls)", sid, also, high > 0 ? L"HI" : low ? L"LW" : L"ME");
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(who, SDDL_REVISION_1, &only_me.lpSecurityDescriptor, NULL)) return 0;
     HANDLE ear = new_ear(1);
     if (ear == INVALID_HANDLE_VALUE) return 0;

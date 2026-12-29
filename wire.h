@@ -42,7 +42,7 @@ enum { RUN_QUIET = 1, RUN_MERGED = 2, RUN_SILENT = 4, RUN_EACH = 8 }; // 2>/dev/
 
 // The name of the pipe: `BLOODSH_PIPE` (`off` is none), or one for this user. A program that runs as administrator has its own.
 int pipe_name(wchar_t *name, size_t room);
-// The user's id as text, and whether this program runs as administrator.
+// The user's id as text, and whether this program runs as administrator (1) or in a sandbox (-1).
 int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high);
 
 // The same as VERSION in main.blood, for what bloodsh-sh.exe writes into refused.log. tests/shell_shim.py compares them.

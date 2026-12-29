@@ -9,7 +9,7 @@ Download `bloodsh-setup.exe` from the latest GitHub Release (`karpyycs/bloodsh`)
 ```sh
 bloodsh-setup.exe --list                    # see detected MCP apps
 bloodsh-setup.exe --install                 # install MCP in all detected apps (or pass app name)
-bloodsh-setup.exe --shell-list              # see detected shell-shim apps (opencode, Claude Code, Pi)
+bloodsh-setup.exe --shell-list              # see detected shell-shim apps (opencode, Claude Code, DSH, Pi)
 bloodsh-setup.exe --shell-install           # point their built-in shell to ~/.bloodsh/sh/bash.exe
 bloodsh-setup.exe --shell-path              # print ~/.bloodsh/sh/bash.exe for unlisted apps & protect it from cleanup
 bloodsh-setup.exe --shell-clear-manual      # remove the manual-path marker once unlisted apps stop using it
@@ -26,6 +26,7 @@ bloodsh-setup.exe --shell-compact on|off    # compact ls/find/grep output in she
 After installing:
 - **opencode:** run `opencode service restart`, and run `bloodsh --start` before coding so the daemon lives outside opencode's per-command Windows Job. For parallel `tools.shell(...)` calls in Code Mode, enable `"experimental": { "full_codemode": true }` in `~/.config/opencode/opencode.json` (and keep `compact` off).
 - **Claude Code:** restart Claude Code. Works with both standard Bash and `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`.
+- **DSH (DeepSeek Harness):** `--shell-install dsh` adds a plugin (`~/.bloodsh/dsh`) through `$DSH_HOME/cordis.patch.yml` (default `~/.dsh`); restart DSH. The `pwsh` tool becomes `bash`. In DSH's sandbox, commands always run in strict mode (Git Bash can't start there): on exit `199`, rewrite the command or retry it with `sandbox_permissions`. MCP (`--install dsh`) is separate and works alone or together with it.
 - **Antigravity:** built-in `run_command` is hardcoded to PowerShell 5.1 on Windows; install MCP (`--install antigravity`) and use `bloodsh` MCP tools (`run`, `run_batch`) instead of `run_command`.
 
 ## Daemon & CLI Controls

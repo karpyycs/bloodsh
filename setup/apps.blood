@@ -67,7 +67,7 @@ pub fn apps() -> Vec<App> {
         App { name: "OpenClaw", env: "OPENCLAW_STATE_DIR", dir: "~\\.openclaw", file: "openclaw.json", rule_file: "workspace\\AGENTS.md", servers: "mcp.servers" }
         App { name: "Hermes", env: "HERMES_HOME", dir: "%LOCALAPPDATA%\\hermes", file: "config.yaml", rule_file: "SOUL.md", kind: .Yaml }
         App { name: "AtomCode", env: "ATOMCODE_HOME", dir: "~\\.atomcode", file: "mcp.json", rule_file: "ATOMCODE.md" }
-        App { name: "DSH", env: "", dir: "~\\.dsh", file: "profiles\\web\\cordis.patch.yml|profiles\\tui\\cordis.patch.yml|profiles\\headless\\cordis.patch.yml|profiles\\desktop\\cordis.patch.yml", rule_file: "AGENTS.md", kind: .Cordis }
+        App { name: "DSH", env: "DSH_HOME", dir: "~\\.dsh", file: "profiles\\web\\cordis.patch.yml|profiles\\tui\\cordis.patch.yml|profiles\\headless\\cordis.patch.yml|profiles\\desktop\\cordis.patch.yml", rule_file: "AGENTS.md", kind: .Cordis }
         App { name: "Strata", env: "STRATA_HOME", dir: "~\\.strata", file: "data\\agent\\home\\profiles\\web\\cordis.patch.yml", rule_file: "data\\agent\\home\\AGENTS.md", kind: .Cordis }
     ]
 }

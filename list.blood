@@ -49,7 +49,9 @@ priv fn the_owner(ctx: Ctx) -> Option<str> needs { std.sys.Fs, Info } {
     let buf = std.buf.filled<u8>(256, 0)
     let n = Info.owner(std.bytes.of_str(""), mut std.buf.slice_mut<u8>(mut buf, 0, 256))
     if n == 0 {
-        let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(owner_file(ctx)) catch { _ => return .None })
+        // A sandbox has a temporary folder of its own, new for each command, and no `ls` of Git's runs there. The usual one can be read.
+        let usual = "${of_vars(ctx.sh.direct, "LOCALAPPDATA") ?? ""}\\Temp\\bloodsh\\owner.txt"
+        let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(owner_file(ctx)) catch { _ => std.sys.Fs.read(usual) catch { _ => return .None } })
         let _ = Info.owner(std.bytes.of_str(text), mut std.buf.slice_mut<u8>(mut buf, 0, 256))
         return .Some(text)
     }
