@@ -132,7 +132,7 @@ priv fn known_reason(why: str) -> str {
     for e in [", which is not set", " set again after unset"] { if why.ends_with(e) { return "<name>$e" } }
     if why.ends_with(" could not be written") { return "<path> could not be written" }
     // A program first.
-    for e in [" started by the command", " that may read the file it writes", " in a pipeline", " >&2 in this place", " >&2", " before something that may stop early", " with exported variables", " of a function", " from another folder in PATH", " inside each other this deep", " of what writes or starts programs, in this place",
+    for e in [" started by the command", " that may read the file it writes", " that may show the name of a <(...)", " in a pipeline", " >&2 in this place", " >&2", " before something that may stop early", " with exported variables", " of a function", " from another folder in PATH", " inside each other this deep", " of what writes or starts programs, in this place",
         ": there is no such program, or only Bash can start it", ": it did not start", " with a path in it for a program", " without a daemon", " in a sum"] {
         if what_before(why, e) is .Some(w) { return "${name_in(w)}$e" }
     }
@@ -271,6 +271,8 @@ priv fn is_fixed(why: str) -> bool {
         | "options of printenv"
         | "piped stdin for read"
         | "pipefail with a reader that may stop early"
+        | "<(...) with an odd end"
+        | "no room for what a <(...) printed"
         | "process substitution <(...)"
         | "process substitution >(...)"
         | "pwd of an odd folder"

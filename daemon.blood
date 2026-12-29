@@ -254,6 +254,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     let .Some(sh) = shell_for(text, all, mut often) else { if strict { refuse(c, "Git for Windows was not found, and its tools are needed", 199, text, cwd, cmd) } else { let_bash(c) }; return }
     sh.nobash = strict
     sh.strict = strict
+    if strict { sh.own = own_shell() }
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.big = asked(c, ASK_BIG)

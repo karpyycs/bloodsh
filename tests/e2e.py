@@ -239,8 +239,9 @@ def no_bash():
         with Watch() as seen:
             a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
             check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
-            for c, why in ((ARRAY, 'associative arrays'), ("trap 'echo a' EXIT", 'trap'), ('diff <(ls) <(ls)', 'process substitution <(...)'), ('bash -c "echo a"', 'bash started')):
+            for c, why in ((ARRAY, 'associative arrays'), ("trap 'echo a' EXIT", 'trap'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
+            r = call('diff <(echo a) <(echo b); bash -c "echo $((1+2)); exit 3"; echo $?'); check('strict: <(...) and bash -c', r == '1c1\n< a\n---\n> b\n3\n3\n', r)
             r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)
             r = call('echo a; ' + ARRAY); check('strict: one line of two', 'associative arrays' in r and '[exit 199' in r, r)
             r = call('python -c "print(5)"', keep=True); check('strict: keep', r.startswith('5'), r)

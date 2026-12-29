@@ -19,6 +19,8 @@ pub struct Ctx {
     /// When to stop, on the monotonic clock.
     until: u64
     id: str
+    /// The names of the `<(...)` of a pipeline, `/dev/fd/63` and so on, and the files that stand for them.
+    fds: Vec<(str, str)> = []
 }
 
 /// What a step printed and its exit code.
@@ -272,7 +274,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
 }
 
 priv fn known_bits(bits: Vec<Bit>) -> bool {
-    for b in bits { if b is .Run { list, .. } { if !all_known(list) { return false } } }
+    for b in bits { if b is .Run { list, file, .. } { if file || !all_known(list) { return false } } }
     true
 }
 
@@ -1780,8 +1782,16 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs, In
 
 // Files.
 
+/// The file that stands for a `<(...)`, if `p` is the name of one.
+pub fn fd_file(ctx: Ctx, p: str) -> Option<str> {
+    // Those of a loop are further in front than those of what is in it.
+    for i in 0..ctx.fds.len() { let f = ctx.fds[ctx.fds.len() - 1 - i]; if f.0 == p { return .Some(f.1.clone()) } }
+    .None
+}
+
 /// `p` as a path Windows understands. `/tmp` is where Git keeps it: in your temporary files.
 pub fn winpath(ctx: Ctx, p: str) -> str fails { Skip } {
+    if fd_file(ctx, p) is .Some(f) { return f }
     if p == "/tmp" || p.starts_with("/tmp/") { return "${folder(ctx.sh.tmp)}${at("", "x${p[4..]}")?[2..]}" }
     at(ctx.cwd, p)?
 }

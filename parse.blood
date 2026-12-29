@@ -7,7 +7,8 @@ pub enum Bit {
     Var { name: str, live: bool },
     Size { name: str },
     /// `at..to` is where it stands in the text, with its `$(` and `)`.
-    Run { list: Vec<Chain>, live: bool, at: u64, to: u64 },
+    /// With `file` it is `<(...)`: the name of a file with what it prints.
+    Run { list: Vec<Chain>, live: bool, at: u64, to: u64, file: bool },
     /// `${name%text}` and its relatives; `to` is the new text of `${name/text/to}`. For `${name:from:count}` the two are
     /// sums, and `to` is empty without a count.
     Cut { name: str, op: str, text: str, to: str, live: bool },
@@ -464,6 +465,12 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
                 continue
             }
         }
+        if c == '<' {
+            // `x<(...)` is one word, and only these do the same with a file as with a pipe.
+            if s.words.len() == 0 || !takes_files(fixed(s.words[0]) ?? "") || (b[p.i - 1] != ' ' && b[p.i - 1] != '\t' && b[p.i - 1] != '\n') { fail Skip { why: FROM_LIST } }
+            s.words.push(file_word(b, mut p, depth)?)
+            continue
+        }
         let from = p.i
         words_of(b, mut p, mut s.words, depth)?
         // `5>file` names a file number, not a word.
@@ -486,6 +493,23 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     }
     if s.words.len() > 0 && !s.outright { if fixed(s.words[0]) is .Some(name) { s.call = has(p.fns, name) } }
     s
+}
+
+const FROM_LIST: str = "process substitution <(...)"
+
+/// The commands that may get a `<(...)` as a word.
+pub fn takes_files(name: str) -> bool { has(["cat", "diff", "cmp", "comm", "grep", "sort", "uniq", "cut", "paste", "join", "wc", "head", "tail", "tac", "nl", "sed", "awk", "gawk", "md5sum", "sha1sum", "sha256sum", "od", "fold", "expand"], name) }
+
+/// The `<(...)` at this spot.
+priv fn file_word(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
+    let from = p.i
+    p.i += 2
+    let list = list_of(b, mut p, depth + 1)?
+    if byte(b, p.i) != ')' { fail Skip { why: if p.i >= b.len() { "syntax error: no `)`" } else { "<(...) with an odd end" } } }
+    p.i += 1
+    // An empty one reads what the caller has.
+    if list.len() == 0 || !ends_word(b, p.i) { fail Skip { why: FROM_LIST } }
+    Word { bits: [.Run { list, live: false, at: from, to: p.i, file: true }] }
 }
 
 /// Where the `))` is that ends the sum which begins at `from`. None when the brackets close another way: then `((` are two.
@@ -747,6 +771,7 @@ priv fn has_set(w: Word) -> bool { for x in w.bits { if x is .Text { s: t, live 
 priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { Skip } {
     let i = p.i
     let c = byte(b, i)
+    if c == '<' && byte(b, i + 1) == '(' { return false }
     if c == '<' {
         if s.input.len() > 0 { fail Skip {} }
         if byte(b, i + 1) == '<' && byte(b, i + 2) != '<' { p.i += 2; here(b, mut p, mut s, depth)?; return true }
@@ -755,6 +780,11 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         if byte(b, p.i) == '(' { fail Skip { why: "process substitution <(...)" } }
         if byte(b, p.i) == '&' || byte(b, p.i) == '>' { fail Skip { why: "fd redirect <${here_is(b, p.i)}" } }
         blanks(b, mut p)
+        if byte(b, p.i) == '<' && byte(b, p.i + 1) == '(' {
+            if text { fail Skip { why: FROM_LIST } }
+            s.input.push(file_word(b, mut p, depth)?)
+            return true
+        }
         if ends_word(b, p.i) { fail Skip {} }
         p.saw = false
         let w = word_of(b, mut p, depth)?
@@ -1207,7 +1237,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.pattern = pattern
         if list.len() == 0 || byte(b, p.i) != ')' { fail Skip { why: "$$(...) with an odd end" } }
         p.i += 1
-        w.bits.push(.Run { list, live, at: from, to: p.i })
+        w.bits.push(.Run { list, live, at: from, to: p.i, file: false })
     } else if c == '\'' && live {
         let t = std.bytes.Bytes.new()
         p.i += 2

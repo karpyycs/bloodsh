@@ -4,7 +4,7 @@
 namespace bloodsh
 
 /// Bash has these itself, or they are Bash.
-const BUILTIN: [str; 66] = ["alias", "bg", "bind", "builtin", "caller", "case", "command", "compgen", "complete", "compopt", "coproc", "declare", "dirs", "disown", "do", "done", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "pushd", "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "then", "time", "times", "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait", "bash", "sh", "bash.exe"]
+const BUILTIN: [str; 63] = ["alias", "bg", "bind", "builtin", "caller", "case", "command", "compgen", "complete", "compopt", "coproc", "declare", "dirs", "disown", "do", "done", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "pushd", "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "then", "time", "times", "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait"]
 
 pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false }
 
@@ -26,7 +26,7 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
     let p = pipes[pipes.len() - 1]
     let .Some(args) = plain_words(p) else { return .None }
     if sh.split && p.steps[0].to_err { return .None }
-    if !can_start(args[0]) { return .None }
+    if !can_start(args[0]) || is_shell(args[0]) { return .None }
     let given: Vec<str> = []
     for a in args[1..] {
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
@@ -60,8 +60,11 @@ pub fn can_start(name: str) -> bool {
     if name.len() == 0 || name.starts_with("-") || (known(name) && name != "git") { return false }
     for w in BUILTIN { if name == w { return false } }
     for c in std.bytes.of_str(name) { if c < ' ' || c == '=' || c == '"' || c == '\\' { return false } }
-    !name.ends_with("/bash") && !name.ends_with("/sh") && !name.ends_with("/bash.exe") && !name.ends_with("/sh.exe")
+    true
 }
+
+/// Bash under any of its names. Only `Shell.own` may stand for it.
+pub fn is_shell(name: str) -> bool { for w in ["bash", "sh", "bash.exe", "sh.exe"] { if name == w || name.ends_with("/$w") { return true } }; false }
 
 /// The words of a command without variables, patterns, input or `>/dev/null`.
 priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
@@ -132,12 +135,14 @@ pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.F
     let last = std.text.ascii_lower_str(name).replace("\\", "/").split("/")
     let w = last[last.len() - 1].clone()
     if w.ends_with(".exe") { w = w[..w.len() - 4].clone() }
+    if sh.own != "" && (w == "bash" || w == "sh") { return .Some(sh.own.clone()) }
     if has(["bash", "sh", "dash", "git-bash", "git-cmd", "mintty", "zsh", "ksh"], w) { return .None }
     look_for(sh, name, cwd)
 }
 
 /// Whether this is one of Git's own programs, which take words, paths and variables as Bash has them.
-pub fn of_git(sh: Shell, exe: str) -> bool { exe.starts_with("${sh.unix}\\") }
+/// Our own shell takes them the same way.
+pub fn of_git(sh: Shell, exe: str) -> bool { exe.starts_with("${sh.unix}\\") || (sh.own != "" && exe == sh.own) }
 
 /// Those of them that may start here. Shells are no programs like others, `ps` and `tty` show who started them, and
 /// some start what is only for Bash.
@@ -148,8 +153,19 @@ priv fn may_be_git(sh: Shell, name: str) -> bool {
     sh.strict || !has(["ps", "tty", "stty", "kill", "pldd", "strace", "mount", "umount", "locale", "getconf"], w)
 }
 
+/// The words for `Shell.own`, which knows its flags only without quotes.
+pub fn own_args(given: Vec<str>) -> str {
+    let all: Vec<str> = []
+    for a in given {
+        let bare = a.len() > 1 && a.starts_with("-")
+        for c in std.bytes.of_str(a) { if !letter(c) && c != '-' { bare = false } }
+        all.push(if bare { a.clone() } else { unix_args([a.clone()]) })
+    }
+    std.text.join(all, " ")
+}
+
 /// The command line for a program.
-pub fn line_for(sh: Shell, name: str, exe: str, given: Vec<str>) -> str { if of_git(sh, exe) { "${unix_args([name.clone()])} ${unix_args(given)}" } else { std.sys.win_build_command_line(exe, given) } }
+pub fn line_for(sh: Shell, name: str, exe: str, given: Vec<str>) -> str { if exe == sh.own { "bash ${own_args(given)}" } else if of_git(sh, exe) { "${unix_args([name.clone()])} ${unix_args(given)}" } else { std.sys.win_build_command_line(exe, given) } }
 
 pub fn shell_of_windows(sh: Shell) -> str { "${of_vars(sh.direct, "SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe" }
 
