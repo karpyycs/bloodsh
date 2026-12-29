@@ -1,0 +1,74 @@
+# AGENTS.md — bloodsh
+
+`bloodsh` is a fast Windows shell and MCP server for AI coding agents. It handles common shell commands, pipes, loops, arrays, regex, and searches natively without spawning slow Git Bash processes on Windows.
+
+## Installing bloodsh for Yourself (Windows 64-bit + Git for Windows)
+
+Download `bloodsh-setup.exe` from the latest GitHub Release (`karpyycs/bloodsh`) and run it silently from the CLI—no GUI clicks needed:
+
+```sh
+bloodsh-setup.exe --list                    # see detected MCP apps
+bloodsh-setup.exe --install                 # install MCP in all detected apps (or pass app name)
+bloodsh-setup.exe --shell-list              # see detected shell-shim apps (opencode, Claude Code, Pi)
+bloodsh-setup.exe --shell-install           # point their built-in shell to ~/.bloodsh/sh/bash.exe
+bloodsh-setup.exe --shell-path              # print ~/.bloodsh/sh/bash.exe for unlisted apps & protect it from cleanup
+bloodsh-setup.exe --shell-clear-manual      # remove the manual-path marker once unlisted apps stop using it
+```
+
+Settings (written as empty flag files in `~/.bloodsh/`, shared by MCP and shell):
+
+```sh
+bloodsh-setup.exe --shell-quick on|off      # skip extra Bash edge-case checks for speed
+bloodsh-setup.exe --shell-nobash on|off     # strict mode: never spawn Git Bash (unsupported syntax -> exit 199)
+bloodsh-setup.exe --shell-compact on|off    # compact ls/find/grep output in shell mode (turn OFF for Code Mode JS scripts)
+```
+
+After installing:
+- **opencode:** run `opencode service restart`, and run `bloodsh --start` before coding so the daemon lives outside opencode's per-command Windows Job. For parallel `tools.shell(...)` calls in Code Mode, enable `"experimental": { "full_codemode": true }` in `~/.config/opencode/opencode.json` (and keep `compact` off).
+- **Claude Code:** restart Claude Code. Works with both standard Bash and `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`.
+- **Antigravity:** built-in `run_command` is hardcoded to PowerShell 5.1 on Windows; install MCP (`--install antigravity`) and use `bloodsh` MCP tools (`run`, `run_batch`) instead of `run_command`.
+
+## Daemon & CLI Controls
+
+Nothing auto-starts with Windows. Commands use `~/.bloodsh/bloodsh.exe` (on `PATH`):
+
+```sh
+bloodsh --start                 # start background daemon (stays alive until --stop)
+bloodsh --status                # show daemon PID and active settings (quick, compact, nobash)
+bloodsh --stop                  # drain in-flight commands (up to 10s) and stop daemon + child processes
+bloodsh --version               # print installed version
+bloodsh --stats [24h|7d|all]    # show command counts, timing, and token savings
+bloodsh --report                # print top strict-mode refusal reasons + last 20 redacted entries for GitHub issues
+bloodsh --report --clear        # empty ~/.bloodsh/refused.log
+```
+
+## Using bloodsh Effectively
+
+- **MCP mode (`run` / `run_batch`):** batch 2+ independent reads, searches, or checks into one `run_batch` call; join dependent steps with `&&` in one command. Always pass `cwd` (absolute path).
+- **Long builds/tests (>2 min):** raise `timeout_ms` (default `120000`).
+- **Dev servers or interactive web logins (`gh auth login --web`):** call `run` with `keep: true` and a short `timeout_ms` (e.g. `5000`); read continued output from the log path printed in `[still running ...]`.
+- **Cut MCP output:** the reply names the saved file path in `%TEMP%\bloodsh`; inspect ranges with `sed -n '300,400p' file`.
+- **Shell mode (`sh\bash.exe`):** avoid spawning a program once per file inside a loop; pass all files at once (e.g. `node check.js src/*.ts`).
+
+## Error Codes & Troubleshooting
+
+- **Exit `199` (`bloodsh (--strict-nobash): <reason> (set BLOODSH_NOBASH=0 to allow Git Bash)`):**
+  Strict No-Bash mode is active and the command used a Bash-only feature. Every strict refusal is also automatically logged (redacted, zero command text or secrets) to `~/.bloodsh/refused.log` and summarized by `bloodsh --report`.
+  - **Supported natively (no Bash):** pipes, loops, functions, `$(...)`, `(( ... ))`, `for ((i=0; i<n; i++))`, indexed arrays (`a=()`, `a+=()`, `${a[@]:s:l}`, `${a[-1]}`, sparse `a[5]=x`, `${!a[@]}`, `a[i]+=x`, `${#a[i]}`), `${x:a:b}`, `[[ =~ ]]` + `BASH_REMATCH`, `[[:class:]]` and `[a-z]*` globs, `PIPESTATUS`, `$BASH_VERSION`, `$SHELL`, `sleep`, `timeout` (incl. `0.5s`), Git `usr/bin` tools (`tar`, `gzip`, `perl`, `diff`, `ssh`), and >4 MB piped stdin to programs (`sed`, `awk`, `grep`, `sort`, `python`).
+  - **Refused in strict mode:** `declare -A` (associative arrays), `trap`, `<(...)` process substitution, background `&` jobs, `getopts`, starting `bash`/`sh`, non-ASCII regex/`[...]`, >4 MB piped stdin into `read`/`$(...)`, and unsupported bash flags (`-i`, `-x`, `--version`).
+  - **How to recover:** rewrite the command using supported syntax (e.g., use temp files instead of `<(...)`, indexed arrays or `python`/`awk` instead of `declare -A`), or—only if the user allows Git Bash—prefix with `BLOODSH_NOBASH=0`.
+- **Exit `2` (`syntax error ...`):** malformed shell syntax (unclosed quote, `if` without `fi`, etc.). Fix the command syntax.
+- **Exit `255` (`lost the connection`):** the background daemon exited mid-command, usually because opencode terminated a failed command's Windows Job Object that had auto-started the daemon. Fix: run `bloodsh --start` outside opencode (or turn on the daemon in `bloodsh-setup.exe` -> Settings), then re-run if safe.
+- **Exit `124`:** `timeout` limit expired. Raise the duration.
+- **Exit `126` / `127`:** path is a directory (`126`) or command not found (`127`), matching Git Bash.
+- **Unexpected grouped `ls`/`find`/`grep` lines in scripts:** `compact` mode is on (`~/.bloodsh/compact`). Prefix the command with `BLOODSH_COMPACT=0` or disable Compact shell output in Settings.
+
+## Environment Overrides (Always Beat Setting Files)
+
+- `BLOODSH_NOBASH=0|1` — force-allow Git Bash (`0`) or force strict mode (`1`)
+- `BLOODSH_QUICK=0|1|off` — disable quick (`0`), enable quick (`1`), or bypass bloodsh and send everything to Git Bash (`off`)
+- `BLOODSH_COMPACT=0|1` — disable (`0`) or enable (`1`) compact shell output
+- `BLOODSH_PLAIN=1` — disable MCP output compaction
+- `BLOODSH_STATS=off|<path>` — disable or redirect stats logging
+- `BLOODSH_REFUSED_LOG=off|<path>` — disable or redirect strict-mode refusal logging (default `~/.bloodsh/refused.log`)
+- `BLOODSH_GIT=<path>` — explicit Git for Windows folder if auto-detection fails
