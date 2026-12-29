@@ -62,7 +62,7 @@ cp -r bloodsh.exe bloodsh-sh.exe LICENSE agent "$d/"
 cp bloodsh-sh.exe "$d/sh/bash.exe"
 # DSH's plugin looks for that one beside its own folder.
 mv "$d/agent/dsh" "$d/dsh"
-for t in $bloody_tools; do cp "tools/${t##*:}.exe" "$d/tools/"; done
+for t in $bloody_tools; do cp "tools/${t##*:}.exe" "$d/tools/${t##*:}.exe"; done
 cp tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist
