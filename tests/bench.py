@@ -4,12 +4,14 @@
 
 Part A (--direct) times one representative agent workload (single commands plus an
 8-command parallel burst) in every mode: Git Bash, PowerShell, bloodsh as a shell
-(warm daemon), --strict-nobash, --compact and the MCP tools (run, and run_batch
-for the burst). Medians of 7 runs after 1 warm-up. Needs Git for Windows, Python
-and a built bloodsh.exe / bloodsh-sh.exe beside this file's repo root (sh build.sh;
-tools\rg.exe and tools\awk.exe are copied into the bench home when present). Run it in a
-clean checkout for the grep row: shell/Git-Bash grep scans whatever tree it is given
-(including gitignored build caches), while MCP grep respects .gitignore.
+(warm daemon), --strict-nobash, --compact, --bloody and the MCP tools (run, and
+run_batch for the burst). Medians of 7 runs after 1 warm-up. Needs Git for Windows,
+Python and a built bloodsh.exe / bloodsh-sh.exe beside this file's repo root
+(sh build.sh; the bundled tools in tools/ and tools/bloody/ are copied into the
+bench home when present). Run it in a clean checkout for the grep row: Git Bash grep
+and exact shell grep scan whatever tree they are given, binaries included (in shell
+mode scan.c now answers binary matches itself instead of falling back to Git grep),
+while MCP grep is ripgrep, which skips binary files.
 
 Part B (--harnesses) runs the real opencode / Claude Code / DSH binaries against a
 tiny local mock LLM server (http.server, <1 ms answers, no network, no API key).
@@ -25,7 +27,7 @@ the scripted answer), which is how the replay is kept honest.
 Exit code is 0 when the direct matrix completes; a harness config that fails is
 reported as failed in its table instead of sinking the whole run.
 """
-import argparse, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
+import argparse, glob, json, os, re, shutil, statistics, subprocess, sys, threading, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -68,6 +70,8 @@ SINGLES = [
     ('diff <(head -20 README.md) <(head -25 README.md)', 'Compare-Object (Get-Content README.md -TotalCount 20) (Get-Content README.md -TotalCount 25)'),
     ('git status --short', 'git status --short'),
     ('mkdir -p _b/x && touch _b/x/a && rm -rf _b', 'New-Item -ItemType Directory -Force _b/x | Out-Null; New-Item -ItemType File -Force _b/x/a | Out-Null; Remove-Item -Recurse -Force _b'),
+    ("printf 'hello world\\n' | sed 's/world/blood/'", "'hello world' | ForEach-Object { $_ -replace 'world', 'blood' }"),
+    ("echo '{\"a\":7}' | jq -c .a", "'{\"a\":7}' | jq -c .a"),
 ]
 BURST = [c for c, _ in SINGLES[:7]] + ['git log --oneline -5']
 SCRIPT_BASH = ['ls -la', 'grep -rn "TODO" . | head -20', "sed -n '1,40p' README.md",
@@ -109,9 +113,12 @@ class BenchHome:
         os.makedirs(os.path.join(self.dir, 'sh'))
         shutil.copy(os.path.join(ROOT, 'bloodsh-sh.exe'), os.path.join(self.dir, 'sh', 'bash.exe'))
         os.makedirs(os.path.join(self.dir, 'tools'), exist_ok=True)
-        for f in ('rg.exe', 'awk.exe'):
+        for f in ('rg.exe', 'awk.exe', 'jq.exe'):
             p = os.path.join(ROOT, 'tools', f)
             if os.path.exists(p): shutil.copy(p, os.path.join(self.dir, 'tools', f))
+        os.makedirs(os.path.join(self.dir, 'tools', 'bloody'), exist_ok=True)
+        for p in glob.glob(os.path.join(ROOT, 'tools', 'bloody', '*.exe')):
+            shutil.copy(p, os.path.join(self.dir, 'tools', 'bloody', os.path.basename(p)))
         # The DSH plugin expects its copy at <home>/dsh/index.js with <home>/sh/bash.exe beside <home>.
         os.makedirs(os.path.join(self.dir, 'dsh'))
         for f in ('index.js', 'package.json'):
@@ -155,6 +162,7 @@ def direct(home):
             ('bloodsh shell', lambda c, p: [home.sh, '-c', c], None, False),
             ('bloodsh strict', lambda c, p: [home.sh, '--strict-nobash', '-c', c], None, False),
             ('bloodsh compact', lambda c, p: [home.sh, '--compact', '-c', c], None, False),
+            ('bloodsh bloody', lambda c, p: [home.sh, '--bloody', '-c', c], None, False),
             ('MCP run', None, None, True),
         ]
         results = {}  # label -> [(ms, bytes) per command]
@@ -187,6 +195,7 @@ def direct(home):
             'bloodsh shell': burst_times(lambda c: run_bytes([home.sh, '-c', c], env)),
             'bloodsh strict': burst_times(lambda c: run_bytes([home.sh, '--strict-nobash', '-c', c], env)),
             'bloodsh compact': burst_times(lambda c: run_bytes([home.sh, '--compact', '-c', c], env)),
+            'bloodsh bloody': burst_times(lambda c: run_bytes([home.sh, '--bloody', '-c', c], env)),
             'MCP run (8 parallel calls)': burst_times(lambda c: mrun(c)),
             'MCP run_batch (1 call, 8 cmds)': timed(lambda: len(mcp.call('run_batch', cmds=BURST, cwd=ROOT).encode('utf-8')))[0],
         }
@@ -195,7 +204,7 @@ def direct(home):
         print(f'{"command":46}' + ''.join(f'{l:>17}' for l in labels))
         for i, (c, _) in enumerate(SINGLES):
             print(f'{c[:45]:46}' + ''.join(f'{results[l][i][0]:17.1f}' for l in labels))
-        print(f'{"all 8 (sum of medians)":46}' + ''.join(f'{sum(r[i][0] for i in range(8)):17.1f}' for l in labels for r in [results[l]]))
+        print(f'{f"all {len(SINGLES)} (sum of medians)":46}' + ''.join(f'{sum(r[i][0] for i in range(len(SINGLES))):17.1f}' for l in labels for r in [results[l]]))
         print()
         print('Stdout bytes (median) - compact and MCP against the raw Git Bash answer:')
         print(f'{"command":46}{"Git Bash":>12}{"compact":>12}{"MCP run":>12}')
