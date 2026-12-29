@@ -175,28 +175,28 @@ pub fn print_format(ctx: Ctx, args: Vec<str>, mut out: std.bytes.Bytes) fails { 
 
 /// The working folder as Bash writes it: `/c/code`.
 pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
-    if ctx.sh.named != "" { fail Skip {} }
+    if ctx.sh.named != "" { fail Skip { why: "pwd of an odd folder" } }
     let p = ctx.cwd.replace("\\", "/")
     let b = std.bytes.of_str(p)
-    if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || p.contains("/.") || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip {} }
+    if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || dotted(p) || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip { why: "pwd of an odd folder" } }
     // The real spelling of each part, and none that Git shows under another name, such as `/tmp`.
     let low = std.text.ascii_lower_str(p)
     // Your temporary files are `/tmp`.
     let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
-    if tmp.contains("~") { fail Skip {} }
+    if tmp.contains("~") { fail Skip { why: "pwd of an odd folder" } }
     let in_tmp = low == tmp || low.starts_with("$tmp/")
     for w in [ctx.sh.unix.clone()] {
         let up = std.text.ascii_lower_str(folder(folder(w))).replace("\\", "/")
         let same = std.text.ascii_lower_str(folder(w)).replace("\\", "/")
-        if low == same || low.starts_with("$same/") || low.starts_with("$up/usr") || low == up || low.starts_with("$up/") { fail Skip {} }
+        if low == same || low.starts_with("$same/") || low.starts_with("$up/usr") || low == up || low.starts_with("$up/") { fail Skip { why: "pwd of an odd folder" } }
     }
     let base = "${p[..1]}:/"
     let shown = "/${std.text.ascii_lower_str(p[..1].clone())}"
     let under = p[3..].clone()
     for part in under.split("/") {
         let hit = false
-        for e in std.sys.Fs.list(base) catch { _ => fail Skip {} } { if e.name == part { hit = true; if !(e.kind is .Dir) { fail Skip {} } } }
-        if !hit { fail Skip {} }
+        for e in std.sys.Fs.list(base) catch { _ => fail Skip { why: "pwd of an odd folder" } } { if e.name == part { hit = true; if !(e.kind is .Dir) { fail Skip { why: "pwd of an odd folder" } } } }
+        if !hit { fail Skip { why: "pwd of an odd folder" } }
         base = "$base$part/"
         shown = "$shown/$part"
     }

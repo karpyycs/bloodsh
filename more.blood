@@ -33,6 +33,43 @@ pub fn odd_locale(ctx: Ctx) -> bool {
     false
 }
 
+/// The language whose order `sort` and `*` go by, as Windows calls it: `en-US`, or nothing where bytes count. None for
+/// one we can't tell.
+pub fn order_of(ctx: Ctx) -> Option<str> {
+    for w in ["LC_ALL", "LC_COLLATE", "LANG"] {
+        let v = of_vars(ctx.sh.direct, w) ?? ""
+        if v == "" { continue }
+        if v == "C" || v == "POSIX" || v.starts_with("C.") { return .Some("") }
+        let b = std.bytes.of_str(v)
+        let up = std.text.ascii_upper_str(v)
+        // Without `.UTF-8` letters beyond ASCII are read in another way.
+        if b.len() < 5 || b[2] != '_' || !(up[5..] == ".UTF-8" || up[5..] == ".UTF8") { return .None }
+        for i in [0u64, 1] { if b[i] < 'a' || b[i] > 'z' || b[i + 3] < 'A' || b[i + 3] > 'Z' { return .None } }
+        return .Some("${v[..2]}-${v[3..5]}")
+    }
+    .Some("")
+}
+
+/// Whether each byte counts as a letter, as in `C`, and not each one of UTF-8.
+pub fn by_bytes(ctx: Ctx) -> bool {
+    for w in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        let v = std.text.ascii_upper_str(of_vars(ctx.sh.direct, w) ?? "")
+        if v != "" { return !v.contains("UTF-8") && !v.contains("UTF8") }
+    }
+    true
+}
+
+/// Puts the key for that order behind `out`. False if there is none.
+pub fn order_key(lang: str, text: [u8], mut out: std.bytes.Bytes) -> bool needs { Info } {
+    if text.len() == 0 { return true }
+    if std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { return false }
+    let room = std.buf.filled<u8>(16_384, 0)
+    let n = Info.order(std.bytes.of_str(lang), text, mut std.buf.slice_mut<u8>(mut room, 0, 16_384))
+    if n == 0 { return false }
+    out.push_bytes(std.buf.slice<u8>(room, 0, n))
+    true
+}
+
 /// Output with what the program says on stderr after it.
 pub fn trouble(said: str, code: u64) -> Out { Out { data: std.bytes.Bytes.new(), code, err: "$said\n", mix: "$said\n" } }
 

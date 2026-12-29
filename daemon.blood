@@ -273,7 +273,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     if own_name(sh, text, cwd) && !strict {
         sh.named = var_of(text, "PWD")
         // After a `cd` the name is another, and what ran by then must not run again.
-        if sh.named.contains("/.") || sh.named.ends_with("/") || sh.named.ends_with("\\") || (job.cmd.contains("cd") && could_change(job.cmd)) { let_bash(c); return }
+        if dotted(sh.named) || sh.named.ends_with("/") || sh.named.ends_with("\\") || (job.cmd.contains("cd") && could_change(job.cmd)) { let_bash(c); return }
     }
     if sh.login && !strict {
         // Only Bash knows what your profile sets.

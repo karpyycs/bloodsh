@@ -145,6 +145,40 @@ def natively():
         for e in ({}, {'BLOODSH_NOBASH': '1'}):
             t = time.time(); p = subprocess.Popen([SH, '-c', c], cwd=d, env={**BASE, **e}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE); a = p.stdout.readline(); first = time.time() - t; p.kill(); p.wait(); p.stdout.close()
             check(f'shows before the sleep: {c} {e}', a == b'a\n' and first < 2, (a, first))
+    # Variables for bloodsh itself are read like any other, and nobody but the caller sets them.
+    for e in ({}, {'BLOODSH_QUICK': '1'}, {'BLOODSH_QUICK': ''}, {'BLOODSH_COMPACT': '0', 'BLOODSH_NOBASH': '1'}, {'BLOODSH_REFUSED_LOG': 'off', 'BLOODSH_STATS': 'C:\\a b\\none\\s.txt'}, {'bloodsh_x': 'low'}):
+        for c in ('echo "$BLOODSH_STATS"', 'echo "${BLOODSH_QUICK:-unset} ${BLOODSH_QUICK-none} [$BLOODSH_NOBASH] ${BLOODSH_COMPACT:-unset} $BLOODSH_REFUSED_LOG"', 'set -u; echo "$BLOODSH_QUICK"', 'echo "$bloodsh_x"', "printenv BLOODSH_STATS; python -c \"import os; print(os.environ.get('BLOODSH_QUICK'))\""):
+            a, b = run(BASH, ['-c', c], env=e), run(SH, ['--strict-nobash', '-c', c], env={'BLOODSH_NOBASH': '1', **e} if 'NOBASH' not in c else e); check(f'reads its own variables: {c} {e}', a == b, (a, b))
+    r = run(SH, ['--strict-nobash', '-c', 'BLOODSH_STATS=x; echo $BLOODSH_STATS']); check('does not set its own variables', r[0] == 199 and b'a change of BLOODSH_STATS' in r[2], r)
+
+def quotes():
+    """Names in quotes, which depend on the language: for `mkdir` and `find`, not for `rm` and `ls`. No Bash starts for them."""
+    C = ['mkdir nope/x', 'mkdir a.txt', 'mkdir "a b/c" nope/x', 'mkdir "it\'s/x"', 'mkdir nope/x 2>&1', 'rm nope', 'rm "it\'s"', 'rm src', 'ls nope', 'ls "a b"', 'ls *.zz', 'find nope', 'find nope -name x', 'timeout 1 nosuch', 'cat nope; head -1 nope; cp nope x']
+    L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_US.utf8', 'C.UTF-8', 'en_US.ISO-8859-1', 'de_DE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'C', 'LC_CTYPE': 'en_US.UTF-8'}]
+    J = [(e, c) for e in L for c in C if not ('timeout' in c and e.get('LANG') in ('en_US.ISO-8859-1', 'de_DE.UTF-8'))]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
+    with ThreadPoolExecutor(6) as ex:
+        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base), J)); run(SH, ['--strict-nobash', '-c', 'echo'])
+        with Watch(os.getpid(), host()) as seen:
+            for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base), J)): check(f'quotes: {c} {e}', a == b, (a, b))
+    check('quotes: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    check('quotes: both kinds were there', any('\u2018nope/x\u2019'.encode() in r[2] for r in want) and any(b"'nope/x'" in r[2] for r in want))
+
+def order():
+    """`*` and `sort` go by the order of the language: `a A b B` in English, `A B a b` in C. No Bash starts for them."""
+    at = os.path.join(d, 'order')
+    for n in ('b.txt', 'A2.txt', 'a1.txt', 'B.txt', '_x.txt', 'c-d.txt', 'cd.txt', 'c.e.txt', 'Zed/B.py', 'Zed/a.py', 'aa/_m.py', 'aa/K.py', '\u00e9t\u00e9.txt', '\u00c4b.txt'): put('order/' + n, b'x foo\n')
+    put('order/lines', 'b 2\nA 1\na 1\nB 10\n_x 3\n-y 3\n.z\n10\n9\na 1\nco-op\ncoop\n\u00e9 5\ne 5\nf 5\n\n'.encode()); put('order/bad', b'a \xff\nb\n'); put('order/words', 'caf\u00e9 foo\ncaf foo\n'.encode())
+    C = ['echo *', 'echo */*.py', 'for f in *.txt; do echo "$f"; done', 'a=(*.txt); echo "${a[0]} ${a[1]}"', 'cat *.txt | wc -l', 'echo ??.txt', 'echo ?????.txt', 'echo ?b.txt', 'sort lines', 'sort -r lines', 'sort -u lines', 'sort -k2n lines', 'sort -k2,2 -k1,1r lines', 'sort -n lines', 'cat lines | sort | uniq -c', 'find . -name "*.py" | sort', 'sort -t- -k2 -u lines', 'grep -w caf words', 'grep -rw caf .', "grep -rl --include='?b.txt' foo .", "grep -rl --include='??b.txt' foo .", 'grep -wc caf words', 'ls']
+    L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_GB.utf8', 'C.UTF-8', 'de_DE.UTF-8', 'sv_SE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'en_US.UTF-8', 'LC_COLLATE': 'C'}, {'LC_COLLATE': 'en_US.UTF-8'}]
+    J = [(e, c) for e in L for c in C] + [({'LANG': 'en_US.UTF-8'}, 'sort bad')]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
+    with ThreadPoolExecutor(6) as ex:
+        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base, cwd=at), J)); run(SH, ['--strict-nobash', '-c', 'echo'])
+        with Watch(os.getpid(), host()) as seen:
+            for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base, cwd=at), J)): check(f'order: {c} {e}', a == b, (a, b))
+    check('order: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n)); check('order: the language made a difference', want[0][1] != want[2 * len(C)][1])
+    # One that Git does not know either: no guess.
+    r = run(SH, ['--strict-nobash', '-c', 'echo *'], env={'LANG': 'xx_YY.UTF-8'}, base=base, cwd=at); check('order: a language that is none', r[0] == 199 and b'in the order of this language' in r[2], r)
+    shutil.rmtree(at)
 
 def scripts():
     """`bash script.sh a b`"""
@@ -178,13 +212,16 @@ def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
     put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode())
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
-    OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'echo a >| new.txt; cat new.txt; rm new.txt', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
+    OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'trap "echo bye" EXIT': 'trap', 'diff <(ls) <(ls)': 'process substitution <(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', 'bash -c "echo hi"': 'bash started', 'sh s.sh': 'sh started', './s.sh': './s.sh: ',
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
+          '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'for i in 1; do bash -c "echo a"; done': 'bash started', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', '/usr/bin/bash -c "echo a"': 'bash', "env -i bash -c 'echo a'": 'env', 'command bash -c "echo a"': '', 'x=bash; $x -c "echo a"': '', 'xargs bash < a.txt': 'xargs bash'}
+    # These change the folder that `ls -la` shows: never beside the others.
+    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
@@ -196,6 +233,7 @@ def strict():
             for (a, i, want), r in zip(same_as, ex.map(lambda x: run(SH, [FLAG, *x[0]], data=x[1]), same_as)): check(f'strict: {a!r}'[:200], r == want, (want, r))
             for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
+        for c, want in zip(WRITES, wrote_as): r = run(SH, [FLAG, '-c', c]); check(f'strict: {c}', r == want, (want, r))
         for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
         for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2] and r[2].endswith(END), r)
         r = run(SH, ['--strict-nobash', '-c', 'read x; cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r[2][:300])
@@ -271,7 +309,8 @@ def refused():
         if f.endswith('.blood') and f != '.blood' and not f.endswith('_tests.blood') and f != 'refused.blood':
             for l in re.findall(r'\bwhy: "((?:[^"\\$]|\\.|\$\$)*)" \}', open(os.path.join(ROOT, f), encoding='utf-8').read()):
                 if ' ' in l and f'"{l}"' not in known: missing.append((f, l))
-    check('refused.log: knows every reason', not missing, missing)
+    kinds = re.search(r'(?s)\npub fn kind_of_step\(.*?\n}\n', open(os.path.join(ROOT, 'quick.blood'), encoding='utf-8').read())[0]; missing += [l for l in re.findall('"([^"]+)"', kinds) if f'"{l}"' not in known]
+    check('refused.log: knows every reason', not missing and len(re.findall('of this kind', kinds)) > 8 and 'this kind of command' not in known, missing)
 
 def command_lines():
     """Which words are for bloodsh and which are for Bash alone, and every kind of quotes."""
@@ -506,7 +545,7 @@ try:
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
     want = sys.argv[1:]
-    for f in (answers, inner, natively, scripts, claude, strict, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
+    for f in (answers, inner, natively, quotes, order, scripts, claude, strict, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
         if want and f.__name__ not in want: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:

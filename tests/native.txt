@@ -782,3 +782,49 @@ touch a1 B2 _x 3z 'x y' c-d; echo [[:alpha:]]* ; echo [[:digit:]]* [![:alpha:]]*
 touch a1 b1 _x 3z; ls -d [ab]*; wc -l [ab].txt; rm [_3]*; ls; a=(x); unset a[0]; echo ${#a[@]}; cat [[:lower:]].txt | wc -l; for f in *.[tp][xy]*; do echo $f; done; python say.py [ab].txt
 %%
 touch é ab1; echo [ab]b[[:digit:]] [[:alpha:]][[:alpha:]][[:digit:]]; ls [[:lower:]]?1
+%%
+echo "$BLOODSH_REFUSED_LOG" $BLOODSH_PLAIN "[$BLOODSH_NOSUCH]" "${BLOODSH_NOSUCH:-unset}" "${BLOODSH_REFUSED_LOG:-unset}" ${#BLOODSH_REFUSED_LOG} "${BLOODSH_REFUSED_LOG%f}"
+%%
+[[ $BLOODSH_REFUSED_LOG == off ]] && echo yes; [ -z "$BLOODSH_NOSUCH" ] && echo none; x=$BLOODSH_REFUSED_LOG; echo $x; for i in $BLOODSH_REFUSED_LOG; do echo "<$i>"; done; case $BLOODSH_REFUSED_LOG in o*) echo o;; esac
+%%
+set -u; echo "$BLOODSH_REFUSED_LOG ${BLOODSH_NOSUCH-none}"
+%%
+set -u; echo a; echo "$BLOODSH_NOSUCH"; echo b
+%%
+mkdir -p .hid/.in; cd .hid && pwd | sed 's/.*w/w/'; cd .in; echo "${PWD##*/}"; case ${PWD-} in */.hid/.in) echo in;; esac; [ "$PWD" = x ] || echo no; pwd -P >| ../../out; cd ../..; sed 's/.*w/w/' out
+%%
+mkdir "a b/c"; mkdir a.txt nope/x; find nope; find nope -name x; echo $?; mkdir nope/y 2>&1 | cat; f() { mkdir nope/z; }; f
+%%
+mkdir "it's/x"; echo $?
+%%
+set -u; echo a; x=1; echo "$nosuchvar" $x || echo or; echo b
+%%
+set -u; (echo "$nosuchvar"; echo in); echo "b $?"; x=$(echo $nosuchvar; echo in); echo "c $? $x"; if [ -z "${nosuchvar-}" ]; then echo y; fi; [[ -z $nosuchvar ]]; echo b
+%%
+set -eu; echo a; for i in 1 2; do echo $i; done
+echo ${nosuchvar} 2>/dev/null; echo b
+%%
+set -u; mkdir q; echo a > q/x; f() { ls $nosuchvar; echo in; }; f; echo b
+%%
+set -u; echo a; y=${nosuchvar%x}; echo b
+%%
+set -u; if [ -z "$nosuchvar" ]; then echo y; fi; echo b
+%%
+set -u; echo $((nosuchvar+1)) $1; echo b
+%%
+set -u; rm $1; echo b
+%%
+set -u; { echo $nosuchvar; } 2>/dev/null; echo b
+%%
+find a.txt nope src; echo $?
+%%
+set -o nounset; for i in 1 2 3; do echo $i; [ $i = 2 ] && echo $nosuchvar; done; echo b
+%%
+set -u; for i in 1 2 3; do echo $i $nosuchvar; done; echo b
+%%
+set -u; if true; then
+echo a
+echo $nosuchvar
+fi; echo b
+%%
+set -u; echo a | { read x; echo $nosuchvar; echo in; }; echo "b $?"; ! (echo $nosuchvar); echo "c $?"

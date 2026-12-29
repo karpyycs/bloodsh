@@ -772,7 +772,7 @@ priv fn after(b: [u8], from: u64, end: u64, n: u64, gap: u8, last: bool) -> u64 
     i
 }
 
-priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs, Info } fails { Skip } {
     let numeric = false
     let back = false
     let once = false
@@ -811,7 +811,18 @@ priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
     let b = data.view_of()
     let rows: Vec<Row> = []
     let spots: Vec<Spot> = []
-    let simple = plain_line && !some_number
+    let lang = order_of(ctx)?
+    // In the order of a language it is the keys for that which are compared: `t` holds them. A whole line's come last.
+    let t = std.bytes.Bytes.new()
+    let whole: Vec<(u64, u64)> = []
+    if lang != "" {
+        for s in spans(b) {
+            let at = t.len()
+            if !order_key(lang, b[s.0..s.1], mut t) { return .None }
+            whole.push((at, t.len()))
+        }
+    }
+    let simple = plain_line && !some_number && lang == ""
     for s in spans(b) {
         rows.push(Row { from: s.0, to: s.1, id: rows.len() * keys.len() })
         if simple { continue }
@@ -823,9 +834,16 @@ priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
                 let .Some(v) = leading(b[lo..hi]) else { return .None }
                 n = v
             }
+            if lang != "" && !k.numeric {
+                let at = t.len()
+                if !order_key(lang, b[lo..hi], mut t) { return .None }
+                spots.push(Spot { lo: at, hi: t.len(), n })
+                continue
+            }
             spots.push(Spot { lo, hi, n })
         }
     }
+    let by = if lang == "" { b } else { t.view_of() }
     if simple {
         rows.sort_by { x, y =>
             let o = std.bytes.cmp(b[x.from..x.to], b[y.from..y.to])
@@ -833,10 +851,14 @@ priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
         }
     } else {
         rows.sort_by { x, y =>
-            let o = by_keys(b, keys, spots, x.id, y.id)
+            let o = by_keys(by, keys, spots, x.id, y.id)
             // Equal keys fall back to the whole line, except with -u, which keeps the first.
             if !once && o is .Equal {
-                o = std.bytes.cmp(b[x.from..x.to], b[y.from..y.to])
+                if lang == "" { o = std.bytes.cmp(b[x.from..x.to], b[y.from..y.to]) } else {
+                    let p = whole[x.id / keys.len()]
+                    let q = whole[y.id / keys.len()]
+                    o = std.bytes.cmp(by[p.0..p.1], by[q.0..q.1])
+                }
                 if back { o = turn(o) }
             }
             o
@@ -847,7 +869,7 @@ priv fn sort(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
         let r = rows[i]
         if once && i > 0 {
             let q = rows[i - 1]
-            if if simple { std.bytes.eq(b[q.from..q.to], b[r.from..r.to]) } else { by_keys(b, keys, spots, q.id, r.id) is .Equal } { continue }
+            if if simple { std.bytes.eq(b[q.from..q.to], b[r.from..r.to]) } else { by_keys(by, keys, spots, q.id, r.id) is .Equal } { continue }
         }
         out.push_bytes(b[r.from..r.to])
         out.push_byte('\n')

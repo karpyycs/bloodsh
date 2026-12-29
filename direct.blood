@@ -193,7 +193,7 @@ priv fn look_for(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.
         if !e.starts_with("PATH=") { continue }
         for dir in e[5..].clone().split(";") {
             if dir.len() == 0 { continue }
-            let there = "$dir\\$name"
+            let there = if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" }
             if std.sys.Fs.exists(there) catch { _ => true } { return if name.ends_with(".exe") && (!(dir == sh.unix) || may_be_git(sh, name)) && !dir.contains("WindowsApps") { .Some(there) } else { .None } }
             if std.sys.Fs.exists("$there.exe") catch { _ => true } {
                 // Store programs are links of a special kind.

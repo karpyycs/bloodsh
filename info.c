@@ -88,6 +88,22 @@ int32_t bloodsh_rmdir(const uint8_t *path, size_t len) {
     return ok;
 }
 
+// The key that puts `text` in the order of a language such as `en-US`: Git's programs ask Windows as well. Returns its
+// length, or 0 if there is none or it is too long.
+uint64_t bloodsh_order(const uint8_t *lang, size_t lang_len, const uint8_t *text, size_t len, uint8_t *out, size_t out_len) {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH], w[1024];
+    if (!lang_len || lang_len >= LOCALE_NAME_MAX_LENGTH || !len || len > 1024) return 0;
+    for (size_t i = 0; i < lang_len; i++) name[i] = lang[i];
+    name[lang_len] = 0;
+    // One it only makes up from its parts has no order: Git takes that for `C`.
+    DWORD id = 0;
+    if (!GetLocaleInfoEx(name, LOCALE_ILANGUAGE | LOCALE_RETURN_NUMBER, (wchar_t *)&id, sizeof id / sizeof(wchar_t)) || id == 0x1000 || id == 0) return 0;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)text, (int)len, w, 1024);
+    if (n <= 0) return 0;
+    int k = LCMapStringEx(name, LCMAP_SORTKEY, w, n, (wchar_t *)out, (int)out_len, NULL, NULL, 0);
+    return k > 0 ? (uint64_t)k : 0;
+}
+
 // PATH as a program started now would get it: the PC's, then yours. Cached until the registry
 // changes so every call does not re-read it. Returns its length, or 0.
 uint64_t bloodsh_path(uint8_t *out, size_t out_len) {

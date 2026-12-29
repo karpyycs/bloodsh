@@ -81,3 +81,18 @@ X=1; unset X; python -c "import os; print(os.environ.get('X'))"; echo "${X-none}
 ${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \builtin [ "$PWD" = "${ZED-}" ] || \builtin [ ! -d "${ZED-}" ] || \builtin cd -P -- "$ZED" >/dev/null || \builtin exit 126; \builtin unset -v ZED; }; echo "[$ZED]"; python -c "import os; print(os.environ.get('ZED'))"
 %%
 ${BASH_VERSINFO+false}x; echo $?
+%%
+set -u; cat <<E
+x $nosuchvar
+E
+echo b
+%%
+set -u; echo "$nosuchvar" | cat; echo b; echo $nosuchvar > f; echo c
+%%
+set -u; for i in 1 $nosuchvar; do echo $i; done; echo b
+%%
+set -u; case $nosuchvar in a) echo a;; esac; echo b
+%%
+set -u; a=(1 2); echo ${a[5]}; echo b
+%%
+set -u; $nosuchvar x; echo b

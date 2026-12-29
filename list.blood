@@ -9,6 +9,7 @@ pub shareable extern service Info {
     fn rmdir(path: [u8]) -> i32 = "bloodsh_rmdir"
     fn same_dir(a: [u8], b: [u8]) -> i32 = "bloodsh_same_dir"
     fn real(path: [u8], mut out: [u8]) -> u64 = "bloodsh_real"
+    fn order(lang: [u8], text: [u8], mut out: [u8]) -> u64 = "bloodsh_order"
     fn known(key: [u8], text: [u8], mut out: [u8]) -> u64 = "bloodsh_known"
     /// Puts an entry into `refused.log`, or empties that when there is none.
     fn log(path: [u8], entry: [u8]) -> i32 = "bloodsh_log"
