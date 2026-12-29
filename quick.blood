@@ -405,6 +405,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
             if p.end == 2u8 { fail Skip { late: true } }
             keep_set(mut st, p.state)
             st.code = p.state.code
+            if p.state.leave != 0u8 { st.leave = p.state.leave; return }
         }
         from = to
     }
@@ -456,6 +457,70 @@ pub fn ends_unset(ctx: Ctx, p: Pipe, why: str, mut st: State, mut out: std.bytes
     true
 }
 
+/// A `${name:?word}` or `${name?word}` that failed: Bash says `name: word` and ends, as `ends_unset` does,
+/// but with code 1 in a script, a subshell or `$(...)`, and 127 at the top of a `-c` line, as Bash has it.
+pub fn ends_query(ctx: Ctx, p: Pipe, why: str, mut st: State, mut out: std.bytes.Bytes) -> bool fails { Skip } {
+    if p.steps.len() != 1 || (ctx.sh.client == 0 && !ctx.sh.strict) { return false }
+    ends_query_step(ctx, mut p.steps[0].clone(), why, mut st, mut out)?
+}
+
+priv fn ends_query_step(ctx: Ctx, mut s: Step, why: str, mut st: State, mut out: std.bytes.Bytes) -> bool fails { Skip } {
+    let sep = ", which is null or not set: "
+    let at = std.bytes.find(std.bytes.of_str(why), 0, why.len(), std.bytes.of_str(sep))
+    if at >= why.len() { return false }
+    let name = why[..at].clone()
+    let msg = why[at + sep.len()..].clone()
+    if ctx.sh.client == 0 && !ctx.sh.strict { return false }
+    if s.call || s.input.len() > 0 || s.write.len() > 0 || s.errs.len() > 0 { return false }
+    let words = s.words.clone()
+    for x in s.sets { for w in words_in(x) { words.push(w.clone()) } }
+    match s.act {
+        .Plain => if s.words.len() > 0 { let first = fixed(s.words[0]) ?? return false; if has(["eval", "source", ".", "command", "builtin", "xargs", "env"], first) { return false } },
+        .Test { conds } => for c in conds { for w in c.words { words.push(w.clone()) } },
+        _ => return false,
+    }
+    for w in words { for b in w.bits { if b is .Run { .. } { return false } } }
+    let bare = if name.contains("[") { name[..std.bytes.find_byte(std.bytes.of_str(name), 0, name.len(), '[')].clone() } else { name.clone() }
+    if bare.len() == 0 || name_at(std.bytes.of_str(bare), 0) != bare { return false }
+    s.quiet = false
+    s.merge = false
+    grumble(complaint(ctx, st, s, "$name: $msg")?, s, mut st, mut out)?
+    st.code = if st.within || st.apart || st.exits || st.from != "" || st.zero is .Some(_) { 1 } else { 127 }
+    st.leave = 3u8
+    true
+}
+
+/// Whether a `${name:?word}` or `${name?word}` stands anywhere in `p`.
+pub fn holds_query(p: Pipe) -> bool {
+    for s in p.steps { if step_query(s) { return true } }
+    false
+}
+
+priv fn step_query(s: Step) -> bool {
+    for x in s.sets { for w in words_in(x) { if word_query(w) { return true } } }
+    for w in s.words { if word_query(w) { return true } }
+    for w in s.write { if word_query(w) { return true } }
+    for w in s.errs { if word_query(w) { return true } }
+    for w in s.input { if word_query(w) { return true } }
+    match s.act {
+        .Group { body, .. } => { for c in body { for p in c.pipes { if holds_query(p) { return true } } } },
+        .For { words, body } => { for w in words { if word_query(w) { return true } }; for c in body { for p in c.pipes { if holds_query(p) { return true } } } },
+        .While { cond, body, .. } => { for c in cond { for p in c.pipes { if holds_query(p) { return true } } }; for c in body { for p in c.pipes { if holds_query(p) { return true } } } },
+        .If { tests, bodies } => { for t in tests { for c in t.list { for p in c.pipes { if holds_query(p) { return true } } } }; for t in bodies { for c in t.list { for p in c.pipes { if holds_query(p) { return true } } } } },
+        .Test { conds } => { for c in conds { for w in c.words { if word_query(w) { return true } } } },
+        .Case { word, arms } => { if word_query(word) { return true }; for a in arms { for w in a.pats { if word_query(w) { return true } }; for c in a.body { for p in c.pipes { if holds_query(p) { return true } } } } },
+        .Rounds { body, .. } => { for c in body { for p in c.pipes { if holds_query(p) { return true } } } },
+        .Def { body, .. } => { for c in body { for p in c.pipes { if holds_query(p) { return true } } } },
+        _ => {},
+    }
+    false
+}
+
+priv fn word_query(w: Word) -> bool {
+    for b in w.bits { if b is .Cut { op } { if op == ":?" || op == "?" { return true } } }
+    false
+}
+
 /// The line that `s` starts on, as Bash counts.
 pub fn line_of(st: State, s: Step) -> u64 {
     let b = std.bytes.of_str(st.text)
@@ -497,13 +562,13 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         let last = i + 1 == chain.pipes.len()
         if !last || p.flip { st.calm += 1 }
         if p.steps.len() == 1 {
-            if st.sure {
+            if st.sure || holds_query(p) {
                 let before = st.clone()
                 let mark = out.len()
                 let done = try { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; true } catch { Skip { late, lost, why } => {
                     st = before.clone()
                     out.truncate(mark)
-                    if late || lost || !ends_unset(ctx, p, why, mut st, mut out)? { fail Skip { late, lost, why } }
+                    if late || lost || !(ends_unset(ctx, p, why, mut st, mut out)? || ends_query(ctx, p, why, mut st, mut out)?) { fail Skip { late, lost, why } }
                     false
                 } }
                 if !done { if !last || p.flip { st.calm -= 1 }; return }
@@ -530,10 +595,19 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             if k + 1 < p.steps.len() && (p.steps[k].call || !(p.steps[k].act is .Plain)) { own.strict = true }
             let made = std.bytes.Bytes.new()
             let sorted = k + 1 < p.steps.len() && sorts(p.steps[k + 1])
-            if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
-                let next = Input { data: move data, feed: .Pipe }
-                run_act(ctx, p.steps[k], mut own, mut next, sorted, "$tag-$i-$k", mut made)?
-            }
+            let before_own = own.clone()
+            try {
+                if k == 0 { run_act(ctx, p.steps[k], mut own, mut input, sorted, "$tag-$i-$k", mut made)? } else {
+                    let next = Input { data: move data, feed: .Pipe }
+                    run_act(ctx, p.steps[k], mut own, mut next, sorted, "$tag-$i-$k", mut made)?
+                }
+            } catch { Skip { late, lost, why } => {
+                if late || lost { fail Skip { late, lost, why } }
+                own = before_own.clone()
+                made.clear()
+                if !ends_query_step(ctx, mut p.steps[k].clone(), why, mut own, mut made)? { fail Skip { late, lost, why } }
+                own.code = 127
+            } }
             data = move made
             said.push(own.errs)
             each.push(own.code)
@@ -1560,6 +1634,13 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${those_there(all).len()}" } else { if st.sure { fail Skip { why: "$name[...], which is not set" } }; "0" },
         .Cut { name, op, text, to, .. } => {
             let had = look_name(ctx, name, mut st)?
+            if op == ":?" || op == "?" {
+                if had is .None || (op == ":?" && (had ?? "").len() == 0) {
+                    let msg = if text.len() > 0 { text.clone() } else if op == ":?" { "parameter null or not set" } else { "parameter not set" }
+                    fail Skip { why: "$name, which is null or not set: $msg" }
+                }
+                return had ?? ""
+            }
             if op == "-" { return if had is .Some(v) { v.clone() } else { text.clone() } }
             if op == "+" { return if had is .Some(_) { text.clone() } else { "" } }
             if had is .None && st.sure && (op == ":" || !op.starts_with(":")) { fail Skip { why: "$name, which is not set" } }

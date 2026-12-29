@@ -1016,3 +1016,28 @@ expand <(printf "a\tb\n")
 cmp <(echo a) <(echo ab)
 %%
 grep -oE "[a-z]+" <(echo "a b")
+%%
+unset qqx; echo ${qqx:?need it}
+%%
+unset qqx; echo ${qqx?need it}
+%%
+unset qqx; echo ${qqx:?}
+%%
+unset qqx; echo ${qqx?}
+%%
+qqx=; echo ${qqx:?need it}
+%%
+qqx=; echo ${qqx?need it}; echo after
+%%
+qqx=v; echo ${qqx:?need it} ${qqx?need it}
+%%
+qqx=${qqx:?need it}; echo rc=$?
+%%
+echo $(echo ${qqx:?need it}); echo rc=$?
+%%
+(echo ${qqx:?need it}); echo rc=$?
+%%
+echo ${qqx:?need it} | cat; echo rc=$?
+%%
+set -o pipefail; echo ${qqx:?need it} | cat; echo rc=$?
+

@@ -552,10 +552,45 @@ pub fn git_reads(all: Vec<str>) -> bool {
     args[1] == "branch" && args.len() == 2
 }
 
+/// A folder for `git -C` and its kin: a plain folder as it stands, or an MSYS `/x/...` one that is there as `X:/...`.
+priv fn git_dir_arg(a: str) -> str needs { std.sys.Fs } fails { Skip } {
+    if !a.starts_with("/") { return a.clone() }
+    let b = std.bytes.of_str(a)
+    if b.len() < 2 { fail Skip {} }
+    let drive = b[1]
+    if !((drive >= 'a' && drive <= 'z') || (drive >= 'A' && drive <= 'Z')) || (b.len() > 2 && b[2] != '/') { fail Skip {} }
+    let win = std.bytes.Bytes.new()
+    win.push_byte(if drive >= 'a' && drive <= 'z' { drive - 32 } else { drive })
+    win.push_byte(':')
+    if b.len() > 2 { win.push_bytes(b[2..]) } else { win.push_byte('/') }
+    let path = std.bytes.to_str(win.view_of()) catch { _ => fail Skip {} }
+    if std.sys.Fs.exists(path) catch { _ => fail Skip {} } { return path }
+    fail Skip {}
+}
+
 priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if !git_reads(all) { fail Skip {} }
-    for a in all { if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} } }
-    program(ctx, ctx.sh.git, all, input, feed, quiet, tag)?
+    let args: Vec<str> = []
+    let i: u64 = 0
+    while i < all.len() {
+        let a = all[i].clone()
+        if a == "-C" && i + 1 < all.len() {
+            args.push("-C")
+            args.push(git_dir_arg(all[i + 1])?)
+            i += 2
+            continue
+        }
+        if a.starts_with("--git-dir=") || a.starts_with("--work-tree=") {
+            let cut = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
+            args.push("${a[..cut + 1].clone()}${git_dir_arg(a[cut + 1..].clone())?}")
+            i += 1
+            continue
+        }
+        if a.starts_with("/") || a.starts_with("--output") || a.starts_with("--ext-diff") || a.contains(":/") || a.contains("=/") { fail Skip {} }
+        args.push(a)
+        i += 1
+    }
+    program(ctx, ctx.sh.git, args, input, feed, quiet, tag)?
 }
 
 priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {

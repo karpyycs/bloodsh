@@ -297,23 +297,70 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         if g.names == 2 { how += 16 }
         if g.list || g.hush { how += 32 }
         if kind is .Start { how += 64 }
-        // Quick mode has no word about binary files, but `-l` names them.
-        if g.no_binary || (ctx.sh.mode == "quick" && !exact(ctx) && !g.list && !g.hush) { how += 128 }
-        let strict = exact(ctx) && !g.no_binary && !g.hush
+        // Quick mode has no word about binary files, but `-l` names them. In exact shell mode the text
+        // scan below also leaves binary files alone (128); they are collected after it instead of
+        // making the whole search fall back to Git's grep.
+        let collect = exact(ctx) && !g.no_binary && !(kind is .Start) && !(g.list && g.names == 2)
+        if g.no_binary || (ctx.sh.mode == "quick" && !exact(ctx) && !g.list && !g.hush) || collect { how += 128 }
+        let strict = exact(ctx) && !g.no_binary && !g.hush && (kind is .Start)
         if strict { how += 256 }
         if g.most > 0 && g.most < 1_000_000 { how += g.most * 4_294_967_296 } else if g.most > 0 { return .None }
         let o = Out { data: std.bytes.Bytes.new(), code: 1 }
         let room = std.buf.filled<u8>(LINES_MOST, 0)
         let told = true
+        let bin_hit = false
+        let bin_err = ""
+        let bin_mix = ""
         for (dir, shown) in tops {
             let n = Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), how, mut std.buf.slice_mut<u8>(mut room, 0, LINES_MOST))
             // Several folders: a binary file in one only matters if no other has a line.
             if n == -1 && (strict || tops.len() == 1) { return .None }
             if n < 0 { told = false; break }
-            o.data.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
+            let seg = std.bytes.Bytes.new()
+            seg.push_bytes(std.buf.slice<u8>(room, 0, n.to_u64()))
+            if collect {
+                let .Some(bins) = binary_names(dir, shown, filters, texts, fold) else { return .None }
+                if bins.len() > 0 {
+                    bin_hit = true
+                    if g.hush { } else if g.list {
+                        // Binary files are named with the rest, in folder order.
+                        let text = (seg.to_str() catch { _ => return .None })
+                        let all: Vec<str> = []
+                        for f in text.split("\n") { if f.len() > 0 { all.push(f.clone()) } }
+                        for b in bins { all.push(b.clone()) }
+                        all.sort_by { a, b => folder_cmp(a, b) }
+                        seg = std.bytes.Bytes.new()
+                        for f in all { seg.push_str(f); seg.push_byte('\n') }
+                    } else {
+                        if g.names == 2 { return .None }
+                        // A binary word stands among the lines of its folder, as grep puts it.
+                        let text = (seg.to_str() catch { _ => return .None })
+                        let lines: Vec<str> = []
+                        for l in text.split("\n") { if l.len() > 0 { lines.push(l.clone()) } }
+                        let at: u64 = 0
+                        for b in bins {
+                            while at < lines.len() {
+                                let line = lines[at].clone()
+                                let cut = std.bytes.find_byte(std.bytes.of_str(line), 0, line.len(), ':')
+                                let f = if cut < line.len() { line[..cut].clone() } else { line.clone() }
+                                let before = match folder_cmp(f, b) { .Less => true, _ => false }
+                                if !before { break }
+                                bin_mix.push("$line\n")
+                                at += 1
+                            }
+                            bin_err.push("grep: $b: binary file matches\n")
+                            bin_mix.push("grep: $b: binary file matches\n")
+                        }
+                        while at < lines.len() { let rest = lines[at].clone(); bin_mix.push("$rest\n"); at += 1 }
+                    }
+                }
+            }
+            o.data.push_bytes(seg.view_of())
         }
         if told {
             if o.data.len() > 0 { o.code = 0 }
+            if bin_hit { o.code = 0 }
+            if bin_hit && !g.list && !g.hush { o.err = bin_err.clone(); o.mix = bin_mix.clone() }
             if g.hush { o.data = std.bytes.Bytes.new() }
             return .Some(o)
         }
@@ -353,6 +400,19 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
 
 /// For a shell every word of grep counts, also the one about a binary file beside others that match.
 priv fn exact(ctx: Ctx) -> bool { ctx.sh.raw && (ctx.sh.mode != "quick" || ctx.sh.strict) }
+
+/// Every binary file under `dir` that holds one of `texts`, in folder order, or `.None` when scan.c cannot tell.
+priv fn binary_names(dir: str, shown: str, filters: str, texts: str, fold: u64) -> Option<Vec<str>> needs { Info } {
+    let buf = std.buf.filled<u8>(NAMES_MOST, 0)
+    let n = Info.scan(std.bytes.of_str(dir), std.bytes.of_str(shown), std.bytes.of_str(filters), std.bytes.of_str(texts), fold + 2 + 512, mut std.buf.slice_mut<u8>(mut buf, 0, NAMES_MOST))
+    if n < 0 { return .None }
+    let here: Vec<str> = []
+    let named = std.bytes.Bytes.new()
+    named.push_bytes(std.buf.slice<u8>(buf, 0, n.to_u64()))
+    for f in (named.to_str() catch { _ => return .None }).split("\n") { if f.len() > 0 { if !std.bytes.is_ascii(std.bytes.of_str(f)) { return .None }; here.push(f.clone()) } }
+    here.sort_by { a, b => folder_cmp(a, b) }
+    .Some(here)
+}
 
 /// Whether binary files hold the text as well.
 priv fn binary_too(ctx: Ctx, tops: Vec<(str, str)>, filters: str, texts: str, fold: u64) -> bool needs { Info } {
