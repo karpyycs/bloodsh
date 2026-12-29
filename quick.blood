@@ -253,7 +253,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
-                } else { known(name) }
+                } else if is_archive(name) { archive_readonly(s.words) } else { known(name) }
             } else { false },
             .Group { body, .. } => all_known(body),
             .For { words, body, .. } => { let fine = all_known(body); for w in words { if !known_bits(w.bits) { fine = false } }; fine },

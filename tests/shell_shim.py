@@ -755,7 +755,73 @@ def diffs():
             check(f'diff strict: {c}', r == b, (b, r))
     check('diff strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
 
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs)
+def archives():
+    """`tar`/`gzip`/`zstd` in-process: bloodsh archives read by Git's tar and the other way round, in strict mode with no Bash."""
+    put('adir/a.txt', b'hello\nworld\n'); put('adir/sub/b.txt', b'sub file\n'); put('atop.txt', b'top\n')
+    want_names = b'adir/\nadir/a.txt\nadir/sub/\nadir/sub/b.txt\natop.txt\n'
+    for arch, mk, lst in (('a1.tar', 'tar -cf a1.tar adir atop.txt', 'tar -tf a1.tar'),
+                          ('a2.tgz', 'tar -czf a2.tgz adir atop.txt', 'tar -tzf a2.tgz'),
+                          ('a3.tar.zst', 'tar --zstd -cf a3.tar.zst adir atop.txt', 'tar -tf a3.tar.zst')):
+        r = run(SH, ['--strict-nobash', '-c', mk]); check(f'archive: {mk}', r == (0, b'', b''), r)
+        r = run(BASH, ['-c', lst]); check(f'archive: Git lists {arch}', r == (0, want_names, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', lst]); check(f'archive: ours lists {arch}', r == (0, want_names, b''), r)
+        out = arch.replace('.tar.zst', '').replace('.tgz', '').replace('.tar', '') + 'out'
+        x = ('tar -xf ' if arch.endswith('.tar') else 'tar -xzf ') + arch + f' -C {out}' if not arch.endswith('.zst') else f'tar -xf {arch} -C {out}'
+        r = run(SH, ['--strict-nobash', '-c', f'mkdir -p {out}; {x}'])
+        check(f'archive: extract {arch}', r == (0, b'', b'') and open(os.path.join(d, out, 'adir', 'a.txt'), 'rb').read() == b'hello\nworld\n', r)
+        r = run(BASH, ['-c', f'mkdir -p {out}g; tar -xf {arch} -C {out}g']); check(f'archive: Git extracts {arch}', r[0] == 0 and open(os.path.join(d, out + 'g', 'atop.txt'), 'rb').read() == b'top\n', r)
+    # The other way round: Git's archives in ours, and a verbose listing byte for byte.
+    r = run(BASH, ['-c', 'tar -czf g1.tgz adir atop.txt']); check('archive: Git made g1.tgz', r[0] == 0, r)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -tzf g1.tgz']); check('archive: ours lists Git gz', r == (0, want_names, b''), r)
+    same(['-c', 'tar -tvf g1.tgz'])
+    same(['-c', 'tar -cvf a4.tar adir | head -2'])
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p sg; tar -xzf g1.tgz -C sg --strip-components=1; cat sg/a.txt'])
+    check('archive: strip components', r == (0, b'hello\nworld\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -C adir -cf a5.tar a.txt sub; tar -tf a5.tar'])
+    check('archive: -C create', r == (0, b'a.txt\nsub/\nsub/b.txt\n', b''), r)
+    # gzip and zstd round trips, both directions, byte-frames from the other side decompressed here.
+    for c in ("printf 'round trip\\n' | gzip -c | gunzip -c", "printf 'round trip\\n' | gzip -9 -c | zcat", 'gzip -c atop.txt | gunzip -c'):
+        same(['-c', c])
+    # zstdcat/unzstd are ours alone: Git Bash has no such commands to compare with.
+    for c in ("printf 'round trip\\n' | zstd -c | zstdcat", "printf 'round trip\\n' | zstd -19 -c | unzstd -c"):
+        r = run(SH, ['--strict-nobash', '-c', c]); check(f'archive: {c}', r == (0, b'round trip\n', b''), r)
+    r = run(BASH, ['-c', "printf 'from git\\n' > gm.txt; gzip gm.txt; printf 'zgit\\n' > zg.txt; zstd -q -f zg.txt"])
+    if shutil.which('zstd'):
+        check('archive: Git made gm/zg', r[0] == 0, r)
+        r = run(SH, ['--strict-nobash', '-c', 'zcat gm.txt.gz; zstdcat zg.txt.zst; gzip -t gm.txt.gz; echo t=$?; zstd -t zg.txt.zst; echo tz=$?'])
+        check('archive: ours reads Git frames', r == (0, b'from git\nzgit\nt=0\ntz=0\n', b''), r)
+    else:
+        r = run(SH, ['--strict-nobash', '-c', 'zcat gm.txt.gz; gzip -t gm.txt.gz; echo t=$?'])
+        check('archive: ours reads Git gzip frame', r == (0, b'from git\nt=0\n', b''), r)
+    # In-place forms.
+    put('gp.txt', b'gzip me\n')
+    r = run(SH, ['--strict-nobash', '-c', 'gzip gp.txt; echo rc=$?; ls gp*'])
+    check('archive: gzip in place', r == (0, b'rc=0\ngp.txt.gz\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'gunzip gp.txt.gz; echo rc=$?; ls gp*; cat gp.txt'])
+    check('archive: gunzip in place', r == (0, b'rc=0\ngp.txt\ngzip me\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'zstd gp.txt; echo rc=$?; ls gp*'])
+    check('archive: zstd keeps source', r == (0, b'rc=0\ngp.txt\ngp.txt.zst\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'zstd -d gp.txt.zst -o gp2.txt; echo rc=$?; cat gp2.txt'])
+    check('archive: zstd -o decompress', r == (0, b'rc=0\ngzip me\n', b''), r)
+    # What tries to leave the folder is refused and changes nothing.
+    import io as _io, tarfile as _tf
+    evil = os.path.join(d, 'evil.tar')
+    with _tf.open(evil, 'w') as tf:
+        data = b'evil\n'; info = _tf.TarInfo('../evil.txt'); info.size = len(data); tf.addfile(info, _io.BytesIO(data))
+        info = _tf.TarInfo('/tmp/abs-evil.txt'); info.size = len(data); tf.addfile(info, _io.BytesIO(data))
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evout; tar -xf evil.tar -C evout; echo rc=$?'])
+    check('archive: traversal refused', r[0] == 0 and r[1].startswith(b'rc=') and r[1] not in (b'rc=0\n',) and not os.path.exists(os.path.join(d, 'evil.txt')), r)
+    # None of the strict archive work above started Bash.
+    want = run(BASH, ['-c', 'tar -tzf a2.tgz'])
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c in ('tar -tzf a2.tgz', 'zcat a2.tgz | tar -tf - | head -2', 'gzip -c atop.txt | gunzip -c', "printf 'x\n' | zstd -c | zstdcat", 'tar -cf a6.tar adir; tar -tf a6.tar'):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'archive strict: {c}', r[0] == 0 and r[2] == b'', r)
+        time.sleep(1.5)
+    check('archive strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    check('archive: strict list is Git list', run(SH, ['--strict-nobash', '-c', 'tar -tzf a2.tgz']) == want, want)
+
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:

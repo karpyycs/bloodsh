@@ -211,6 +211,10 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return "$name that may read the file it writes" } } }
             if writer(s) {
                 if s.to_err || (p.steps.len() > 1 && name == "sed") { return "$name in a pipeline" }
+            } else if is_archive(name) && !archive_readonly(s.words) {
+                // An archive command that writes (`tar -xf`, `gzip file`): ours runs it in-process on
+                // the write path, like `sed -i` but without going through write_tool.
+                if s.to_err { return "$name >&2" }
             } else if tees(s) {
                 if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return "tee in this place" }
             } else if starts(s) {
@@ -506,7 +510,7 @@ priv fn bash_does(ctx: Ctx, script: str, cwd: str, mut st: State, tag: str, mut 
 const NESTED: str = "a program or a write inside $$(...)"
 
 /// Those we have ourselves that only read, are no part of Bash and never start anything: Git has them as programs.
-const REAL: [str; 36] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
+const REAL: [str; 43] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
 
 /// Whether Git's own program can take over a step that ours can't do. Only for a shell: over MCP Bash has a way of its own.
 priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
@@ -1498,7 +1502,12 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 p.steps[k].real = true
                 continue
             }
-        } else if k == 0 { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? } else {
+            // An archive command that writes changed things, so nothing may run again after a failure.
+            if s.words.len() > 0 && is_archive(fixed(s.words[0]) ?? "") && !archive_readonly(s.words) { g.wrote = true }
+        } else if k == 0 {
+            run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)?
+            if s.words.len() > 0 && is_archive(fixed(s.words[0]) ?? "") && !archive_readonly(s.words) { g.wrote = true }
+        } else {
             let next = Input { data: move data, feed: .Pipe }
             run_act(here, s, mut own, mut next, false, "$tag-$k", mut made)?
         }

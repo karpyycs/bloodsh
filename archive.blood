@@ -1,0 +1,557 @@
+/// `tar`, `gzip`/`gunzip`/`zcat` and `zstd`/`unzstd`/`zstdcat` in-process: pkg/tar for the archive
+/// format and std.compress.{gzip,zstd} for the codecs, so no MSYS2 program starts for the common forms
+/// (which also makes them work where Git's programs cannot start, in DSH's Low-integrity sandbox).
+/// Each handler prepares everything in memory first and only then writes, answers `.None` for what it
+/// does not know exactly (the real program then runs, as before), and never fails with `Skip` once it
+/// has written anything: a write failure is an `Out` with an error instead.
+namespace bloodsh
+
+/// One archive member held whole: how a header says it, and its bytes.
+struct ArchGot {
+    path: str
+    link: str = ""
+    kind: tar.Kind = tar.Kind.Regular
+    size: u64 = 0
+    mode: u32 = 420
+    uid: u64 = 0
+    gid: u64 = 0
+    uname: str = ""
+    gname: str = ""
+    mtime: i64 = 0
+    data: Vec<u8> = []
+}
+
+pub fn is_archive(name: str) -> bool { has(["tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat"], name) }
+
+/// Whether these words (unexpanded) are an archive command that only reads: `tar -t`, `gzip -c`/`-t`,
+/// `zcat`, `zstd -dc` and their kin. Anything unsure counts as writing, for `all_known`.
+pub fn archive_readonly(words: Vec<Word>) -> bool {
+    if words.len() == 0 { return false }
+    let name = fixed(words[0]) ?? return false
+    if !is_archive(name) { return false }
+    if name == "zcat" || name == "zstdcat" { return true }
+    let args: Vec<str> = []
+    for w in words[1..] { args.push(fixed(w) ?? return false) }
+    if name == "tar" {
+        let mode = ""
+        for a in args {
+            if a == "--list" { mode = "t"; continue }
+            if a == "--create" { mode = "c"; continue }
+            if a == "--extract" || a == "--get" { mode = "x"; continue }
+            if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") {
+                for c in std.bytes.of_str(a) { if c == 'c' || c == 't' || c == 'x' { mode = std.bytes.to_str([c]) catch { _ => "" } } }
+            } else if mode == "" && !a.starts_with("-") {
+                for c in std.bytes.of_str(a) { if c == 'c' || c == 't' || c == 'x' { mode = std.bytes.to_str([c]) catch { _ => "" } } }
+            }
+        }
+        return mode == "t"
+    }
+    for a in args {
+        if a == "--stdout" || a == "-c" || a == "--test" || a == "-t" { return true }
+        if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") {
+            for c in std.bytes.of_str(a) { if c == 'c' || c == 't' { return true } }
+        }
+    }
+    // No operands at all: stdin to stdout.
+    for a in args { if !a.starts_with("-") { return false } }
+    true
+}
+
+pub fn archive_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if args[0] == "gzip" { return gz_in(ctx, args, input, false, false)? }
+    if args[0] == "gunzip" { return gz_in(ctx, args, input, true, false)? }
+    if args[0] == "zcat" { return gz_in(ctx, args, input, true, true)? }
+    if args[0] == "zstd" { return zstd_in(ctx, args, input, false)? }
+    if args[0] == "unzstd" { return zstd_in(ctx, args, input, true)? }
+    if args[0] == "zstdcat" { return zstd_in(ctx, args, input, true)? }
+    if args[0] == "tar" { return tar_in(ctx, args, input)? }
+    .None
+}
+
+priv fn arch_read(ctx: Ctx, f: str, input: std.bytes.Bytes) -> std.bytes.Bytes needs { std.sys.Fs } fails { Skip } {
+    if f == "-" { return input.clone() }
+    read(ctx, f)?
+}
+
+priv fn arch_write(ctx: Ctx, name: str, data: [u8]) -> bool needs { std.sys.Fs } {
+    let path = winpath(ctx, name) catch { _ => return false }
+    let up = folder(path)
+    if up.len() > 2 { std.sys.Fs.make_dir_all(up) catch { _ => return false } }
+    std.sys.Fs.write(path, data.to_vec()) catch { _ => return false }
+    true
+}
+
+priv fn arch_exists(ctx: Ctx, name: str) -> bool needs { std.sys.Fs } {
+    if name == "/dev/null" { return true }
+    let path = winpath(ctx, name) catch { _ => return false }
+    std.sys.Fs.exists(path) catch { _ => false }
+}
+
+priv fn arch_remove(ctx: Ctx, name: str) needs { std.sys.Fs } {
+    let path = winpath(ctx, name) catch { _ => return }
+    std.sys.Fs.remove(path) catch { _ => {} }
+}
+
+/// Every operand readable, before anything is changed for in-place work; `-` stands for the input.
+priv fn arch_clean(ctx: Ctx, files: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip } {
+    for f in files {
+        if f == "-" || f == "/dev/null" { continue }
+        if what_is(ctx, f)? != "" { return false }
+    }
+    true
+}
+
+priv fn arch_empty(code: u64) -> Option<Out> { .Some(Out { data: std.bytes.Bytes.new(), code }) }
+
+/// The bytes with `gz` applied, or nothing when the input the real gzip would refuse: caller punts.
+priv fn gz_apply(data: std.bytes.Bytes, decompress: bool, level: u8) -> Option<Vec<u8>> {
+    if decompress {
+        let got: Option<Vec<u8>> = try { .Some(std.compress.gzip.decompress(data.view_of(), std.u64.MAX)?) } catch { _ => .None }
+        got
+    } else {
+        .Some(std.compress.gzip.compress_level(data.view_of(), level))
+    }
+}
+
+priv fn gz_out_name(f: str) -> str {
+    if f.ends_with(".tgz") { return "${f[..f.len() - 4]}.tar" }
+    if f.ends_with(".gz") { return f[..f.len() - 3].clone() }
+    if f.ends_with(".taz") { return "${f[..f.len() - 4]}.tar" }
+    "$f.out"
+}
+
+priv fn gz_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, decompress0: bool, stdout0: bool) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let decompress = decompress0
+    let stdout = stdout0
+    let force = false
+    let keep = false
+    let testing = false
+    let level: u8 = 6
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--" { while i < args.len() { files.push(args[i].clone()); i += 1 }; break }
+        if !a.starts_with("-") || a == "-" { files.push(a); continue }
+        if a.starts_with("--") {
+            if a == "--stdout" || a == "--to-stdout" { stdout = true } else if a == "--decompress" || a == "--uncompress" { decompress = true } else if a == "--force" { force = true } else if a == "--keep" { keep = true } else if a == "--quiet" || a == "--silent" { } else if a == "--test" { testing = true } else if a == "--fast" { level = 1 } else if a == "--best" { level = 9 } else { return .None }
+            continue
+        }
+        for c in std.bytes.of_str(a[1..].clone()) {
+            if c == 'c' { stdout = true } else if c == 'd' { decompress = true } else if c == 'f' { force = true } else if c == 'k' { keep = true } else if c == 'q' { } else if c == 't' { testing = true } else if c >= '0' && c <= '9' { level = c - '0' } else { return .None }
+        }
+    }
+    if args[0] == "zcat" && !testing { stdout = true }
+    if testing {
+        let each: Vec<str> = if files.len() == 0 { ["-".clone()] } else { files.clone() }
+        for f in each {
+            let data = arch_read(ctx, f, input)?
+            if gz_apply(data, true, 6) is .None { return .None }
+        }
+        return arch_empty(0)
+    }
+    let to_out = stdout || files.len() == 0
+    if to_out {
+        let each: Vec<str> = if files.len() == 0 { ["-".clone()] } else { files.clone() }
+        let out = std.bytes.Bytes.new()
+        for f in each {
+            let data = arch_read(ctx, f, input)?
+            let made = gz_apply(data, decompress, level) ?? return .None
+            out.push_bytes(made.view_of())
+        }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    if has(files, "-") { return .None }
+    if !arch_clean(ctx, files)? { return .None }
+    let names: Vec<str> = []
+    let datas: Vec<std.bytes.Bytes> = []
+    for f in files {
+        let data = arch_read(ctx, f, input)?
+        let made = gz_apply(data, decompress, level) ?? return .None
+        let dst = if decompress { gz_out_name(f) } else { "$f.gz" }
+        if arch_exists(ctx, dst) && !force { return .None }
+        names.push(dst)
+        datas.push(std.bytes.Bytes.from_vec(made))
+    }
+    for j in 0..files.len() {
+        if !arch_write(ctx, names[j].clone(), datas[j].view_of()) { return .Some(trouble("${args[0]}: ${names[j]}: cannot write", 2)) }
+        if !keep { arch_remove(ctx, files[j].clone()) }
+    }
+    arch_empty(0)
+}
+
+priv fn zstd_apply(data: std.bytes.Bytes, decompress: bool) -> Option<Vec<u8>> {
+    if decompress {
+        let got: Option<Vec<u8>> = try { .Some(std.compress.zstd.decompress(data.view_of(), std.u64.MAX)?) } catch { _ => .None }
+        got
+    } else {
+        .Some(std.compress.zstd.compress(data.view_of()))
+    }
+}
+
+priv fn zstd_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, decompress0: bool) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let decompress = decompress0 || args[0] == "zstdcat"
+    let stdout = args[0] == "zstdcat"
+    let force = false
+    let rm = false
+    let testing = false
+    let output = ""
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--" { while i < args.len() { files.push(args[i].clone()); i += 1 }; break }
+        if !a.starts_with("-") || a == "-" { files.push(a); continue }
+        if a.starts_with("--") {
+            if a == "--stdout" { stdout = true } else if a == "--decompress" { decompress = true } else if a == "--force" { force = true } else if a == "--keep" { rm = false } else if a == "--rm" { rm = true } else if a == "--quiet" { } else if a == "--test" { testing = true } else if a == "--fast" || a == "--best" { } else if a == "--output" {
+                if i >= args.len() { return .None }
+                output = args[i].clone(); i += 1
+            } else if a.starts_with("--output=") { output = a[9..].clone() } else { return .None }
+            continue
+        }
+        let b = std.bytes.of_str(a)
+        let j: u64 = 1
+        while j < b.len() {
+            let c = b[j]
+            if c == 'd' { decompress = true } else if c == 'c' { stdout = true } else if c == 'f' { force = true } else if c == 'k' { rm = false } else if c == 'q' { } else if c == 't' { testing = true } else if c >= '0' && c <= '9' {
+                // A level: -1..-19. The level itself changes only the bytes, not what they hold.
+                let digits = ""
+                while j < b.len() && b[j] >= '0' && b[j] <= '9' { digits.push_byte(b[j]); j += 1 }
+                j -= 1
+            } else if c == 'o' {
+                let rest = a[j + 1..].clone()
+                if rest.len() > 0 { output = rest; j = b.len() } else {
+                    if i >= args.len() { return .None }
+                    output = args[i].clone(); i += 1
+                }
+            } else { return .None }
+            j += 1
+        }
+    }
+    if testing {
+        let each: Vec<str> = if files.len() == 0 { ["-".clone()] } else { files.clone() }
+        for f in each {
+            let data = arch_read(ctx, f, input)?
+            if zstd_apply(data, true) is .None { return .None }
+        }
+        return arch_empty(0)
+    }
+    if output != "" {
+        if files.len() > 1 { return .None }
+        let f = if files.len() == 0 { "-".clone() } else { files[0].clone() }
+        let data = arch_read(ctx, f, input)?
+        let made = zstd_apply(data, decompress) ?? return .None
+        if arch_exists(ctx, output) && !force { return .Some(trouble("${args[0]}: $output: already exists; not overwritten", 1)) }
+        if !arch_write(ctx, output.clone(), made.view_of()) { return .Some(trouble("${args[0]}: $output: cannot write", 2)) }
+        if f != "-" && rm { arch_remove(ctx, f) }
+        return arch_empty(0)
+    }
+    let to_out = stdout || files.len() == 0
+    if to_out {
+        let each: Vec<str> = if files.len() == 0 { ["-".clone()] } else { files.clone() }
+        let out = std.bytes.Bytes.new()
+        for f in each {
+            let data = arch_read(ctx, f, input)?
+            let made = zstd_apply(data, decompress) ?? return .None
+            out.push_bytes(made.view_of())
+        }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    if has(files, "-") { return .None }
+    if !arch_clean(ctx, files)? { return .None }
+    let names: Vec<str> = []
+    let datas: Vec<std.bytes.Bytes> = []
+    for f in files {
+        let data = arch_read(ctx, f, input)?
+        let made = zstd_apply(data, decompress) ?? return .None
+        let dst = if decompress {
+            if f.ends_with(".zst") { f[..f.len() - 4].clone() } else { "$f.out" }
+        } else { "$f.zst" }
+        if arch_exists(ctx, dst) && !force { return .Some(trouble("${args[0]}: $dst: already exists; not overwritten", 1)) }
+        names.push(dst)
+        datas.push(std.bytes.Bytes.from_vec(made))
+    }
+    for j in 0..files.len() {
+        if !arch_write(ctx, names[j].clone(), datas[j].view_of()) { return .Some(trouble("${args[0]}: ${names[j]}: cannot write", 2)) }
+        if rm { arch_remove(ctx, files[j].clone()) }
+    }
+    arch_empty(0)
+}
+
+priv fn tar_mtime(ns: i64) -> i64 {
+    if ns < 0 { 0 } else { ns / 1_000_000_000 }
+}
+
+/// Adds what `display` names (under `base`) and all below it to `got`, in folder order. False punts.
+priv fn tar_collect(ctx: Ctx, display: str, base: str, mut got: Vec<ArchGot>) -> bool needs { std.sys.Fs } {
+    let shown = if display.ends_with("/") && display.len() > 1 { display[..display.len() - 1].clone() } else { display.clone() }
+    if shown == "" || shown.starts_with("/") || shown.contains(":") { return false }
+    for part in shown.split("/") { if part == ".." { return false } }
+    let rel = if base == "" { shown.clone() } else { "$base/$shown" }
+    let path = winpath(ctx, rel) catch { _ => return false }
+    let st = std.sys.Fs.stat(path) catch { _ => return false }
+    if st.kind is .Dir {
+        got.push(ArchGot { path: shown.clone(), kind: .Directory, mode: if st.mode != 0u16 { (st.mode.to_u32() & 511u32) } else { 493u32 }, mtime: tar_mtime(st.modified.ns) })
+        let names: Vec<str> = []
+        for e in std.sys.Fs.list(path) catch { _ => return false } { names.push(e.name.clone()) }
+        names.sort()
+        for n in names { if !tar_collect(ctx, "$shown/$n", base, mut got) { return false } }
+        return true
+    }
+    if st.kind is .File {
+        let b = std.bytes.Bytes.new()
+        std.sys.Fs.read_into(path, mut b) catch { _ => return false }
+        got.push(ArchGot { path: shown.clone(), size: b.len(), mode: if st.mode != 0u16 { (st.mode.to_u32() & 511u32) } else { 420u32 }, mtime: tar_mtime(st.modified.ns), data: std.bytes.Bytes.into_vec(b) })
+        return true
+    }
+    false
+}
+
+priv fn tar_header(g: ArchGot) -> tar.Header {
+    tar.Header { path: g.path.clone(), link: g.link.clone(), kind: g.kind, size: g.size, mode: g.mode, uid: g.uid, gid: g.gid, uname: g.uname.clone(), gname: g.gname.clone(), mtime: g.mtime }
+}
+
+priv fn tar_build(got: Vec<ArchGot>) -> Option<Vec<u8>> {
+    let w = tar.Writer.new()
+    let out: Vec<u8> = []
+    for g in got {
+        let h = tar_header(g)
+        let ok = try { w.write_entry(h, g.data.view_of(), mut out)?; true } catch { _ => false }
+        if !ok { return .None }
+    }
+    let done = try { w.finish(mut out)?; true } catch { _ => false }
+    if !done { return .None }
+    .Some(out)
+}
+
+/// All members of an archive, held whole. False (None) on any error: the caller punts or refuses.
+priv fn tar_read_all(data: [u8], extract: bool) -> Option<Vec<ArchGot>> {
+    let r = tar.Reader.with_options(if extract { tar.Options.extract() } else { tar.Options.raw() })
+    r.push(data)
+    r.finish()
+    let got: Vec<ArchGot> = []
+    let curh: Option<tar.Header> = .None
+    let curd: Vec<u8> = []
+    let have = false
+    loop {
+        let step_o: Option<tar.Step> = try { .Some(r.next()?) } catch { _ => .None }
+        let step = step_o ?? return .None
+        match step {
+            .Entry { header } => { curh = .Some(header); curd = []; have = true },
+            .Data { at, len } => {
+                if have { curd.push_bytes(r.buffer()[at..at + len]) } else { return .None }
+            },
+            .EntryEnd => {
+                if curh is .Some(h) { got.push(ArchGot { path: h.path.clone(), link: h.link.clone(), kind: h.kind, size: h.size, mode: h.mode, uid: h.uid, gid: h.gid, uname: h.uname.clone(), gname: h.gname.clone(), mtime: h.mtime, data: curd.clone() }) }
+                curh = .None
+                curd = []
+                have = false
+            },
+            .End => break,
+            .NeedMore => return .None,
+        }
+    }
+    let ended = try { r.expect_end()?; true } catch { _ => false }
+    if !ended { return .None }
+    .Some(got)
+}
+
+priv fn tar_mode_text(g: ArchGot) -> str {
+    let head: str = if g.kind is .Directory { "d" } else if g.kind is .Symlink { "l" } else { "-" }
+    let s = head.clone()
+    let bits = g.mode.to_u64()
+    let names = ["r", "w", "x"]
+    for i in 0..9 { s.push(if (bits >> (8 - i)) & 1 == 1 { names[i % 3] } else { "-" }) }
+    s
+}
+
+priv fn tar_owner(g: ArchGot) -> str {
+    let owner = if g.uname != "" { g.uname.clone() } else { "${g.uid}" }
+    let group = if g.gname != "" { g.gname.clone() } else { "${g.gid}" }
+    "$owner/$group"
+}
+
+priv fn tar_line(g: ArchGot, width: u64) -> str needs { std.sys.Clock } {
+    let og = tar_owner(g)
+    let padded = og.clone()
+    while padded.len() < width { padded.push(" ") }
+    let when = std.time.Timestamp { ns: if g.mtime < 0 { 0 } else { g.mtime * 1_000_000_000 } }
+    let off = std.sys.Clock.zone_offset(when) catch { _ => return "${tar_mode_text(g)} $padded ${g.size} ${g.path}\n" }
+    "${tar_mode_text(g)} $padded ${right("${g.size}", 7)} ${std.time.format_civil(std.time.at_offset(when, off), "%F %H:%M")} ${g.path}${if g.kind is .Symlink && g.link != "" { " -> ${g.link}" } else { "" }}\n"
+}
+
+priv fn tar_stripped(path: str, strip: u64) -> str {
+    if strip == 0 { return path.clone() }
+    let parts = path.split("/")
+    if parts.len() <= strip { return "" }
+    let kept: Vec<str> = []
+    for p in parts[strip..] { kept.push(p.clone()) }
+    std.text.join(kept, "/")
+}
+
+priv fn tar_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let given: Vec<str> = [args[0].clone()]
+    for a in args[1..] { given.push(a.clone()) }
+    // Old-style first word (`tar cf arch ...`): the same letters after a dash.
+    if given.len() > 1 && !given[1].starts_with("-") && !given[1].starts_with("/") {
+        let b = std.bytes.of_str(given[1])
+        let old = b.len() > 0
+        for c in b { if !(c == 'c' || c == 't' || c == 'x' || c == 'z' || c == 'v' || c == 'f' || c == 'C' || c == 'k') { old = false } }
+        if b.len() > 0 && (given[1].contains("c") || given[1].contains("t") || given[1].contains("x")) && old {
+            let made: Vec<str> = [given[0].clone(), "-${given[1]}"]
+            for a in given[2..] { made.push(a.clone()) }
+            given = made
+        }
+    }
+    let mode: u8 = 0
+    let archive = ""
+    let has_f = false
+    let compress: u8 = 0
+    let verbose = false
+    let keep_old = false
+    let dest = ""
+    let has_c = false
+    let strip: u64 = 0
+    let members: Vec<str> = []
+    let bases: Vec<str> = []
+    let i: u64 = 1
+    while i < given.len() {
+        let a = given[i].clone()
+        i += 1
+        if a == "--" { while i < given.len() { members.push(given[i].clone()); bases.push(dest.clone()); i += 1 }; break }
+        if a.starts_with("--") {
+            if a == "--create" { if mode != 0 && mode != 'c' { return .None }; mode = 'c' } else if a == "--list" { if mode != 0 && mode != 't' { return .None }; mode = 't' } else if a == "--extract" || a == "--get" { if mode != 0 && mode != 'x' { return .None }; mode = 'x' } else if a == "--gzip" { compress = 1 } else if a == "--zstd" { compress = 2 } else if a == "--verbose" { verbose = true } else if a == "--keep-old-files" { keep_old = true } else if a == "--file" {
+                if i >= given.len() { return .None }
+                archive = given[i].clone(); i += 1; has_f = true
+            } else if a.starts_with("--file=") { archive = a[7..].clone(); has_f = true } else if a == "--directory" {
+                if i >= given.len() || has_c { return .None }
+                dest = given[i].clone(); i += 1; has_c = true
+            } else if a.starts_with("--directory=") {
+                if has_c { return .None }
+                dest = a[12..].clone(); has_c = true
+            } else if a == "--strip-components" {
+                if i >= given.len() { return .None }
+                strip = diff_num(given[i].clone()) ?? return .None; i += 1
+            } else if a.starts_with("--strip-components=") { strip = diff_num(a[19..].clone()) ?? return .None } else { return .None }
+            continue
+        }
+        if a.starts_with("-") && a.len() > 1 {
+            let b = std.bytes.of_str(a)
+            let j: u64 = 1
+            let done_f = false
+            while j < b.len() && !done_f {
+                let c = b[j]
+                if c == 'c' || c == 't' || c == 'x' {
+                    if mode != 0 && mode != c { return .None }
+                    mode = c
+                } else if c == 'z' { compress = 1 } else if c == 'v' { verbose = true } else if c == 'k' { keep_old = true } else if c == 'f' {
+                    let rest = a[j + 1..].clone()
+                    if rest.len() > 0 { archive = rest } else {
+                        if i >= given.len() { return .None }
+                        archive = given[i].clone(); i += 1
+                    }
+                    has_f = true
+                    done_f = true
+                } else if c == 'C' {
+                    if has_c { return .None }
+                    let rest = a[j + 1..].clone()
+                    if rest.len() > 0 { dest = rest } else {
+                        if i >= given.len() { return .None }
+                        dest = given[i].clone(); i += 1
+                    }
+                    has_c = true
+                    done_f = true
+                } else { return .None }
+                j += 1
+            }
+            continue
+        }
+        members.push(a)
+        bases.push(dest.clone())
+    }
+    if mode == 0 { return .None }
+    if mode == 'c' {
+        if members.len() == 0 { return .None }
+        let got: Vec<ArchGot> = []
+        for k in 0..members.len() { if !tar_collect(ctx, members[k].clone(), bases[k].clone(), mut got) { return .None } }
+        let built = tar_build(got) ?? return .None
+        let finalb: Vec<u8> = if compress == 1 { std.compress.gzip.compress(built.view_of()) } else if compress == 2 { std.compress.zstd.compress(built.view_of()) } else { built }
+        let names = ""
+        if verbose { for g in got { names.push("${g.path}${if g.kind is .Directory { "/" } else { "" }}\n") } }
+        if !has_f || archive == "-" {
+            let out = Out { data: std.bytes.Bytes.from_vec(finalb), code: 0, err: names.clone(), mix: names.clone() }
+            return .Some(out)
+        }
+        if !arch_write(ctx, archive.clone(), finalb.view_of()) { return .Some(trouble("tar: $archive: cannot write", 2)) }
+        let out = std.bytes.Bytes.new()
+        out.push_str(names)
+        return .Some(Out { data: move out, code: 0 })
+    }
+    // Listing and extracting read an archive from its file, or from what is piped in.
+    if members.len() > 0 { return .None }
+    let raw = if has_f && archive != "-" { arch_read(ctx, archive.clone(), input)? } else { input.clone() }
+    let plain: Vec<u8> = if compress == 1 {
+        gz_apply(raw, true, 6) ?? return .None
+    } else if compress == 2 {
+        zstd_apply(raw, true) ?? return .None
+    } else if raw.view_of().len >= 2 && raw.view_of()[0] == 0x1f && raw.view_of()[1] == 0x8b {
+        gz_apply(raw, true, 6) ?? return .None
+    } else if raw.view_of().len >= 4 && raw.view_of()[0] == 0x28 && raw.view_of()[1] == 0xb5 && raw.view_of()[2] == 0x2f && raw.view_of()[3] == 0xfd {
+        zstd_apply(raw, true) ?? return .None
+    } else {
+        raw.view_of().to_vec()
+    }
+    if mode == 't' {
+        let got = tar_read_all(plain.view_of(), false) ?? return .None
+        let out = std.bytes.Bytes.new()
+        let width: u64 = 0
+        if verbose { for g in got { let n = tar_owner(g).len(); if n > width { width = n } } }
+        for g in got { out.push_str(if verbose { tar_line(g, width) } else { "${g.path}\n" }) }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    // Extract: the reader with extract options has already refused `..`, absolute paths and links
+    // out of the tree; collect first, so a bad archive changes nothing.
+    let got = tar_read_all(plain.view_of(), true) ?? return .Some(trouble("tar: $archive: refusing this archive", 2))
+    let said = std.bytes.Bytes.new()
+    for g in got {
+        let rel = tar_stripped(g.path.clone(), strip)
+        if rel == "" { continue }
+        if rel.starts_with("/") || rel.contains(":") { return .Some(trouble("tar: refusing to extract $rel", 2)) }
+        let bad_part = false
+        for part in rel.split("/") { if part == ".." { bad_part = true } }
+        if bad_part { return .Some(trouble("tar: refusing to extract $rel", 2)) }
+        let dest_name = if dest == "" { rel.clone() } else { "$dest/$rel" }
+        let dest_path = winpath(ctx, dest_name) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+        if verbose { said.push_str("$rel\n") }
+        if g.kind is .Directory {
+            std.sys.Fs.make_dir_all(dest_path) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+            continue
+        }
+        if keep_old && (std.sys.Fs.exists(dest_path) catch { _ => false }) { continue }
+        let up = folder(dest_path)
+        if up.len() > 2 { std.sys.Fs.make_dir_all(up) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) } }
+        if g.kind is .Symlink {
+            std.sys.Fs.remove(dest_path) catch { _ => {} }
+            std.sys.Fs.symlink(g.link.clone(), dest_path) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+            continue
+        }
+        if g.kind is .Hardlink {
+            let target_rel = tar_stripped(g.link.clone(), strip)
+            let body: Vec<u8> = []
+            let found = false
+            for h in got { if tar_stripped(h.path.clone(), strip) == target_rel && !(h.kind is .Directory) { body = h.data.clone(); found = true; break } }
+            if found { std.sys.Fs.write(dest_path, body.clone()) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }; continue }
+            let src_name = if dest == "" { target_rel.clone() } else { "$dest/$target_rel" }
+            let src = winpath(ctx, src_name) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+            let bytes2 = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(src, mut bytes2) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+            std.sys.Fs.write(dest_path, bytes2.view_of().to_vec()) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+            continue
+        }
+        if !(g.kind is .Regular) { return .Some(trouble("tar: $rel: unsupported entry", 2)) }
+        std.sys.Fs.write(dest_path, g.data.clone()) catch { _ => return .Some(trouble("tar: $rel: cannot write", 2)) }
+    }
+    .Some(Out { data: move said, code: 0 })
+}

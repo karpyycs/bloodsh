@@ -1126,3 +1126,7 @@ diff -iu --label=A --label=B a.txt b.txt; echo $?
 cmp a.txt b.txt; echo $?
 %%
 cmp -s a.txt b.txt; echo $?
+%%
+printf 'x\n' | gzip -c | gunzip -c; echo $?
+%%
+printf 'x\n' | gzip -c | zcat; echo $?
