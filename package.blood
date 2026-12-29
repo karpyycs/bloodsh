@@ -4,6 +4,9 @@ Package {
     version: "0.12.0"
     entry: "bloodsh.main"
     toolchain: "0.0.26"
+    deps: [
+        Dep { name: "diff", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
+    ]
     ffi: Ffi {
         symbols: ["bloodsh_info", "bloodsh_owner", "bloodsh_path", "bloodsh_scan", "bloodsh_warm", "bloodsh_run_warm", "bloodsh_row", "bloodsh_add", "bloodsh_go", "bloodsh_tell", "bloodsh_here", "bloodsh_slow", "bloodsh_rmdir", "bloodsh_same_dir", "bloodsh_real", "bloodsh_known", "bloodsh_order", "bloodsh_read", "bloodsh_close", "bloodsh_host", "bloodsh_next", "bloodsh_part", "bloodsh_say", "bloodsh_began", "bloodsh_answer", "bloodsh_free", "bloodsh_drain", "bloodsh_sh", "bloodsh_life", "bloodsh_log"]
         windows: Link { c_sources: ["info.c", "scan.c", "pool.c", "stream.c", "daemon.c", "wire.c", "sh.c"], libs: ["advapi32"] }

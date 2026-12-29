@@ -735,7 +735,27 @@ def win_argv():
     stop_host(NAME + '-winrm')
 
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv)
+def diffs():
+    """`diff` in-process (pkg/diff): normal, unified, `-q` and the ignore flags byte for byte as Git's, and no Bash in strict mode."""
+    put('da.txt', b'one\ntwo\nthree\nfour\nfive\nsix\nseven\n'); put('db.txt', b'one\nTWO\nthree\nfour\nfive\nSIX\nseven\neight\n')
+    put('dc.txt', b'one\ntwo\nthree'); put('dd.txt', b'one\ntwo\nthree\n'); put('de.txt', b'')
+    put('dw1.txt', b'x  y\n'); put('dw2.txt', b'x y\n'); put('di1.txt', b'X\n'); put('di2.txt', b'x\n')
+    C = ['diff da.txt db.txt; echo $?', 'diff -u da.txt db.txt; echo $?', 'diff -U1 da.txt db.txt; echo $?', 'diff -U0 --label=A --label=B da.txt db.txt; echo $?',
+         'diff -q da.txt db.txt; echo $?', 'diff -q da.txt da.txt; echo $?', 'diff -u dc.txt dd.txt; echo $?', 'diff dc.txt dd.txt; echo $?',
+         'diff -u de.txt dd.txt; echo $?', 'diff de.txt dd.txt; echo $?', 'diff -i da.txt db.txt; echo $?', 'diff -b dw1.txt dw2.txt; echo $?',
+         'diff -w dw1.txt dw2.txt; echo $?', 'diff -b -u --label=A --label=B dw1.txt dw2.txt; echo $?', 'diff -i di1.txt di2.txt; echo $?',
+         'diff -i -u di1.txt di2.txt; echo $?', 'diff <(head -3 da.txt) <(head -4 da.txt); echo $?', 'diff -u --label=A --label=B <(head -3 da.txt) <(head -4 da.txt); echo $?',
+         'diff -q <(head -3 da.txt) <(head -4 da.txt); echo $?', 'diff da.txt /dev/null; echo $?', 'diff -u --label=A --label=B da.txt /dev/null; echo $?']
+    for c in C: same(['-c', c])
+    want = [run(BASH, ['-c', c]) for c in C]
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c, b in zip(C, want):
+            r = run(SH, ['--strict-nobash', '-c', c])
+            check(f'diff strict: {c}', r == b, (b, r))
+    check('diff strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:
