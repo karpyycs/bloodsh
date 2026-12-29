@@ -1779,6 +1779,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) }
     c.cwd = ctx.cwd.replace("/", "\\")
     let vars = with_vars(ctx.sh.direct, env)
+    if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1"]) }
     c.env = .Some(vars.clone())
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }

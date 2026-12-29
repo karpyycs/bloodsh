@@ -231,6 +231,13 @@ def strict():
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
     with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
+    # Chained writing `git` commands, as Git Bash runs them, for the strict side below.
+    for name in ('git-sh', 'git-bash'):
+        repo = os.path.join(top, name); os.makedirs(repo)
+        for a in (['init'], ['config', 'user.name', 'Blood Test'], ['config', 'user.email', 'blood@example.com']): subprocess.run(['git', *a], cwd=repo, check=True, capture_output=True)
+    chains = 'echo hi > idx.txt && git add idx.txt && git commit -m "first" && git status --short'
+    wanted = run(BASH, ['-c', chains], cwd=os.path.join(top, 'git-bash'))
+    norm = lambda r: (r[0], re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[1]), re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[2]))
     # The daemon does not descend from this test, so the watcher is told of it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
@@ -258,6 +265,13 @@ def strict():
         e = {'BLOODSH_PIPE': NAME + '-none'}; run(asbash, ['-c', 'echo'], env=e); seen.below.add(host(NAME + '-none'))
         for x in (asbash, os.path.join(own, 'bloodsh-sh.exe'), os.path.join(own, 'bloodsh.exe')): r = run(x, A, env=e); check(f'strict by the file: {x[len(top):]}', no(r), r)
         r = run(asbash, ['s.sh', 'a'], env=e); check('strict: a script by the file', r == (0, b's.sh a 1\nz\n', b''), r)
+        r = run(SH, ['--strict-nobash', '-c', chains], cwd=os.path.join(top, 'git-sh'))
+        check('strict: chained git writes', r[0] == 0 and norm(r) == norm(wanted) and subprocess.run(['git', 'log', '-1', '--pretty=%s'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout.strip() == 'first' and subprocess.run(['git', 'status', '--porcelain'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout == '', (r, wanted))
+        for c, want in (('BASH.EXE -c "echo hi"', (0, b'hi\n', b'')), ("sed 's/world/earth/' <(echo world)", (0, b'earth\n', b'')), ("sed 's/Foo/Bar/' <(echo Foo)", (0, b'Bar\n', b''))):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', r == want, r)
+        r = run(SH, ['--strict-nobash', '-c', 'BASH.EXE -c "declare -A m=([a]=1)"']); check('strict: BASH.EXE declare', r[0] == 199 and r[1] == b'' and b'associative arrays' in r[2], r)
+        for c in ("sed 'F' <(echo hi)", "sed -e '1F' <(echo hi)"):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict refuses: {c}', r[0] == 199 and r[1] == b'', r)
     check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" EXIT'])
@@ -435,6 +449,9 @@ def variables():
     own = os.path.join(top, 'own'); os.mkdir(own)
     r = run(SH, ['-c', 'ls -la'], env={'BLOODSH_COMPACT': '1'}); full = run(SH, ['-c', 'ls -la'])
     check('BLOODSH_COMPACT', r[0] == 0 and 0 < len(r[1]) < len(full[1]) and full == run(BASH, ['-c', 'ls -la']), (r, full))
+    stats = os.path.join(top, 'compact-stats.txt')
+    r = run(SH, ['-c', 'ls -la'], env={'BLOODSH_COMPACT': '1', 'BLOODSH_STATS': stats})
+    row = stats_rows(stats, 1)[0]; check('stats: compact bytes saved', r[0] == 0 and int(row[8]) > int(row[9]) > 0, (r, row))
     # `--compact` and a file beside the program say the same, and BLOODSH_COMPACT=0 beats them.
     short = r[1]
     for x in (SH, EXE): shutil.copy(x, own)

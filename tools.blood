@@ -358,11 +358,12 @@ pub fn real_args(ctx: Ctx, args: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.s
                 if shows && names.len() > 1 { for n in names[1..] { if fd_file(ctx, n) is .Some(_) { no = true } } }
             },
             "rg" => if names.len() > 2 || a == "-H" || a == "--with-filename" { no = true },
-            "sed" => if a.contains("F") || a.contains("w") || a.starts_with("-i") { no = true },
+            "sed" => {},
             "awk" | "gawk" => if a.contains("FILENAME") || a.contains("ARGV") || a.starts_with("-f") { no = true },
             _ => no = true,
         }
     }
+    if args[0] == "sed" && sed_shows_name(args) { no = true }
     if args[0] == "diff" {
         // Its names, and with `-u` the time that a pipe has: now.
         let dated = false
@@ -394,6 +395,71 @@ pub fn real_args(ctx: Ctx, args: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.s
     for l in labels { out.push(l.clone()) }
     for a in args[1..] { out.push(if fd_file(ctx, a) is .Some(f) { f.replace("\\", "/") } else { a.clone() }) }
     out
+}
+
+/// Whether `sed` options or scripts may print or edit the `<(...)` temp file name.
+priv fn sed_shows_name(args: Vec<str>) -> bool {
+    let has_e = false
+    for a in args[1..] { if a == "-e" || a.starts_with("-e") || a.starts_with("--expression") { has_e = true } }
+    let i: u64 = 1
+    let opts = true
+    let got_script = false
+    while i < args.len() {
+        let a = args[i]
+        if opts {
+            if a == "--" { opts = false; i += 1; continue }
+            if a == "-i" || a.starts_with("-i") || a == "--in-place" || a.starts_with("--in-place=") || a == "-f" || a.starts_with("-f") || a == "--file" || a.starts_with("--file=") || a == "--debug" || a == "--follow-symlinks" { return true }
+            if a == "-e" {
+                if i + 1 >= args.len() || sed_has_F(args[i + 1]) { return true }
+                i += 2
+                continue
+            }
+            if a.starts_with("-e") { if sed_has_F(a[2..].clone()) { return true }; i += 1; continue }
+            if a.starts_with("--expression=") { if sed_has_F(a[13..].clone()) { return true }; i += 1; continue }
+            if a.starts_with("-") && a.len() > 1 { i += 1; continue }
+        }
+        if !has_e && !got_script {
+            got_script = true
+            if sed_has_F(a) { return true }
+        }
+        i += 1
+    }
+    false
+}
+
+/// Whether a `sed` script may contain the `F` command (prints the input file name),
+/// ignoring `F` inside `s/pat/rep/`, `y/a/b/`, or `/regex/`.
+priv fn sed_has_F(s: str) -> bool {
+    let b = std.bytes.of_str(s)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if (c == 's' || c == 'y') && i + 1 < b.len() {
+            let d = b[i + 1]
+            if d != ' ' && d != '\t' && d != '\n' && d != ';' {
+                i += 2
+                let parts: u64 = 0
+                while i < b.len() && parts < 2 {
+                    if b[i] == '\\' && i + 1 < b.len() { i += 2; continue }
+                    if b[i] == d { parts += 1 }
+                    i += 1
+                }
+                continue
+            }
+        }
+        if c == '/' {
+            i += 1
+            while i < b.len() && b[i] != '/' {
+                if b[i] == '\\' && i + 1 < b.len() { i += 2; continue }
+                i += 1
+            }
+            if i < b.len() { i += 1 }
+            continue
+        }
+        if c == 'F' { return true }
+        i += 1
+    }
+    false
 }
 
 /// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
