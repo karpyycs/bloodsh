@@ -160,7 +160,7 @@ def quotes():
     L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_US.utf8', 'C.UTF-8', 'en_US.ISO-8859-1', 'de_DE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'C', 'LC_CTYPE': 'en_US.UTF-8'}]
     J = [(e, c) for e in L for c in C if not ('timeout' in c and e.get('LANG') in ('en_US.ISO-8859-1', 'de_DE.UTF-8'))]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
     with ThreadPoolExecutor(6) as ex:
-        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base), J)); run(SH, ['--strict-nobash', '-c', 'echo'])
+        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base), J)); stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
         with Watch(os.getpid(), host()) as seen:
             for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base), J)): check(f'quotes: {c} {e}', a == b, (a, b))
     check('quotes: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
@@ -175,7 +175,7 @@ def order():
     L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_GB.utf8', 'C.UTF-8', 'de_DE.UTF-8', 'sv_SE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'en_US.UTF-8', 'LC_COLLATE': 'C'}, {'LC_COLLATE': 'en_US.UTF-8'}]
     J = [(e, c) for e in L for c in C] + [({'LANG': 'en_US.UTF-8'}, 'sort bad')]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
     with ThreadPoolExecutor(6) as ex:
-        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base, cwd=at), J)); run(SH, ['--strict-nobash', '-c', 'echo'])
+        want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base, cwd=at), J)); stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
         with Watch(os.getpid(), host()) as seen:
             for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base, cwd=at), J)): check(f'order: {c} {e}', a == b, (a, b))
     check('order: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n)); check('order: the language made a difference', want[0][1] != want[2 * len(C)][1])
@@ -225,19 +225,20 @@ def strict():
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
           '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
           'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', './tool "a&b"': './tool', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
-    # These change the folder that `ls -la` shows: never beside the others.
-    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
-    noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
-    BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
-    big = b''.join(b'line %d foo\n' % i for i in range(330000))
-    with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
-    # Chained writing `git` commands, as Git Bash runs them, for the strict side below.
+    # Made before `ls -la` is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
         for a in (['init'], ['config', 'user.name', 'Blood Test'], ['config', 'user.email', 'blood@example.com']): subprocess.run(['git', *a], cwd=repo, check=True, capture_output=True)
     chains = 'echo hi > idx.txt && git add idx.txt && git commit -m "first" && git status --short'
     wanted = run(BASH, ['-c', chains], cwd=os.path.join(top, 'git-bash'))
     norm = lambda r: (r[0], re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[1]), re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[2]))
+    own = os.path.join(top, 'nobash'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); shutil.copy(SH, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash); open(os.path.join(own, 'nobash'), 'w').close()
+    # These change the folder that `ls -la` shows: never beside the others.
+    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
+    noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
+    BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
+    big = b''.join(b'line %d foo\n' % i for i in range(330000))
+    with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
     # The daemon does not descend from this test, so the watcher is told of it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
@@ -261,7 +262,6 @@ def strict():
         # Every way to ask for it.
         A = ['-c', 'declare -A m=([a]=2); echo ${m[a]}']; no = lambda r: r[0] == 199 and b'associative arrays' in r[2]
         for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)
-        own = os.path.join(top, 'nobash'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); shutil.copy(SH, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash); open(os.path.join(own, 'nobash'), 'w').close()
         e = {'BLOODSH_PIPE': NAME + '-none'}; run(asbash, ['-c', 'echo'], env=e); seen.below.add(host(NAME + '-none'))
         for x in (asbash, os.path.join(own, 'bloodsh-sh.exe'), os.path.join(own, 'bloodsh.exe')): r = run(x, A, env=e); check(f'strict by the file: {x[len(top):]}', no(r), r)
         r = run(asbash, ['s.sh', 'a'], env=e); check('strict: a script by the file', r == (0, b's.sh a 1\nz\n', b''), r)
