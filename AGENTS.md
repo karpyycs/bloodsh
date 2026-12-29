@@ -56,14 +56,16 @@ bloodsh --report --clear        # empty ~/.bloodsh/refused.log
   Strict No-Bash mode is active and the command used a Bash-only feature. Every strict refusal is also automatically logged (redacted, zero command text or secrets) to `~/.bloodsh/refused.log` and summarized by `bloodsh --report`.
   - **Supported natively (no Bash):** pipes, loops, functions, `$(...)`, `(( ... ))`, `for ((i=0; i<n; i++))`, indexed arrays (`a=()`, `a+=()`, `${a[@]:s:l}`, `${a[-1]}`, sparse `a[5]=x`, `${!a[@]}`, `a[i]+=x`, `${#a[i]}`), `${x:a:b}`, `[[ =~ ]]` + `BASH_REMATCH`, `[[:class:]]` and `[a-z]*` globs, `PIPESTATUS`, `$BASH_VERSION`, `$SHELL`, `sleep`, `timeout` (incl. `0.5s`), Git `usr/bin` tools (`tar`, `gzip`, `perl`, `diff`, `ssh`), and >4 MB piped stdin to programs (`sed`, `awk`, `grep`, `sort`, `python`).
   - **Refused in strict mode:** `declare -A` (associative arrays), `trap`, `<(...)` process substitution, background `&` jobs, `getopts`, starting `bash`/`sh`, non-ASCII regex/`[...]`, >4 MB piped stdin into `read`/`$(...)`, and unsupported bash flags (`-i`, `-x`, `--version`).
-  - **How to recover:** rewrite the command using supported syntax (e.g., use temp files instead of `<(...)`, indexed arrays or `python`/`awk` instead of `declare -A`), or—only if the user allows Git Bash—prefix with `BLOODSH_NOBASH=0`.
+  - **How to recover:** rewrite the command using supported syntax (e.g., use temp files instead of `<(...)`, indexed arrays or `python`/`awk` instead of `declare -A`), or—only if the user allows Git Bash—set `BLOODSH_NOBASH=0` in the process environment before launching `bash`/`bloodsh` (inline `BLOODSH_NOBASH=0 cmd` inside a strict-mode command string is refused) or turn off No-Bash mode in Settings.
 - **Exit `2` (`syntax error ...`):** malformed shell syntax (unclosed quote, `if` without `fi`, etc.). Fix the command syntax.
 - **Exit `255` (`lost the connection`):** the background daemon exited mid-command, usually because opencode terminated a failed command's Windows Job Object that had auto-started the daemon. Fix: run `bloodsh --start` outside opencode (or turn on the daemon in `bloodsh-setup.exe` -> Settings), then re-run if safe.
 - **Exit `124`:** `timeout` limit expired. Raise the duration.
 - **Exit `126` / `127`:** path is a directory (`126`) or command not found (`127`), matching Git Bash.
-- **Unexpected grouped `ls`/`find`/`grep` lines in scripts:** `compact` mode is on (`~/.bloodsh/compact`). Prefix the command with `BLOODSH_COMPACT=0` or disable Compact shell output in Settings.
+- **Unexpected grouped `ls`/`find`/`grep` lines in scripts:** `compact` mode is on (`~/.bloodsh/compact`). Set `BLOODSH_COMPACT=0` in the process environment before launching `bash`/`bloodsh`, or disable Compact shell output in Settings.
 
 ## Environment Overrides (Always Beat Setting Files)
+
+Set these in the process environment before launching `bash`/`bloodsh` (not as inline assignments inside a strict-mode command string):
 
 - `BLOODSH_NOBASH=0|1` — force-allow Git Bash (`0`) or force strict mode (`1`)
 - `BLOODSH_QUICK=0|1|off` — disable quick (`0`), enable quick (`1`), or bypass bloodsh and send everything to Git Bash (`off`)
