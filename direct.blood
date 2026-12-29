@@ -64,7 +64,11 @@ pub fn can_start(name: str) -> bool {
 }
 
 /// Bash under any of its names. Only `Shell.own` may stand for it.
-pub fn is_shell(name: str) -> bool { for w in ["bash", "sh", "bash.exe", "sh.exe"] { if name == w || name.ends_with("/$w") { return true } }; false }
+pub fn is_shell(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name).replace("\\", "/")
+    for w in ["bash", "sh", "bash.exe", "sh.exe"] { if low == w || low.ends_with("/$w") { return true } }
+    false
+}
 
 /// The words of a command without variables, patterns, input or `>/dev/null`.
 priv fn plain_words(p: Pipe) -> Option<Vec<str>> {

@@ -290,8 +290,16 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
         let moved = if r.own is .Some(d) { d.cwd != cwd } else { r.cwd != cwd }
         if sh.named != "" && moved && !(r.todo is .Nothing) && !could_change(job.cmd) { let_bash(c); return }
     }
-    if asked(c, ASK_COMPACT) && r.todo is .Nothing { if (try r.out.to_str()).ok() is .Some(t) { r.out = std.bytes.Bytes.new(); r.out.push_str(compact(job.cmd, t)) } }
-    let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 } }
+    let trimmed: u64 = 0
+    if asked(c, ASK_COMPACT) && r.todo is .Nothing {
+        if (try r.out.to_str()).ok() is .Some(t) {
+            let short = compact(job.cmd, t)
+            if t.len() > short.len() { trimmed = t.len() - short.len() }
+            r.out = std.bytes.Bytes.new()
+            r.out.push_str(short)
+        }
+    }
+    let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 }, raw: trimmed }
     if !asked(c, ASK_NO_STATS) { let _ = all.with { mut s => s.notes.push(Pending { client: c.client, note, stats: stats_for(text) }) } }
     if r.out.len() > 0 { Door.say(c.client, SAY_OUT, r.out.view_of()) }
     if r.err != "" { Door.say(c.client, SAY_ERR, std.bytes.of_str(r.err)) }
@@ -361,7 +369,7 @@ priv fn count_call(c: Call, all: Mutex<Shared>) needs { std.sys.Fs, std.sys.Cloc
     if mine is .Some(p) {
         let n = p.note.clone()
         n.ms = c.ms
-        n.raw = c.bytes
+        n.raw = c.bytes + n.raw
         n.sent = c.bytes
         n.failed = if c.code == 0 { 0 } else { 1 }
         n.at = (std.sys.Clock.wall().ns / 1_000_000).to_u64()

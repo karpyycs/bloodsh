@@ -162,6 +162,8 @@ test "which variables of a caller count" {
 test "what may change something is said before it runs" {
     for c in ["ls -la", "cat a | head -2", "echo hi"] { assert !could_change(c) }
     for c in ["mkdir a && ls", "echo hi > a", "rm a"] { assert could_change(c) }
+    assert !could_change("git status && git log -1")
+    assert could_change("git add a.txt && git commit -m x")
 }
 
 /// Commands with secrets in every place, and what those are.

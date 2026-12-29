@@ -244,7 +244,13 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         for w in s.input { if !known_bits(w.bits) { return false } }
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
-            .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) { known(name) } else { false },
+            .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
+                if name == "git" {
+                    let all: Vec<str> = []
+                    for w in s.words { all.push(fixed(w) ?? "?") }
+                    git_reads(all)
+                } else { known(name) }
+            } else { false },
             .Group { body, .. } => all_known(body),
             .For { words, body, .. } => { let fine = all_known(body); for w in words { if !known_bits(w.bits) { fine = false } }; fine },
             .While { cond, body, .. } => all_known(cond) && all_known(body),
