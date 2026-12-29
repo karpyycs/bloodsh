@@ -445,19 +445,40 @@ priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
 }
 
 /// Whether it is a `sed` or `awk` of Git's for input that is too much for ours.
-priv fn may_stream(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
-    if !ctx.sh.big || s.real || !(s.act is .Plain) || s.call || s.words.len() < 2 || s.input.len() > 0 { return false }
+priv fn may_stream(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } { ctx.sh.big && streams(ctx, s) }
+
+/// The same when something has run already: nobody can ask again then with all that there is to read, but Git's own reads
+/// what the caller has, and leaves what the ones before it took.
+priv fn must_stream(ctx: Ctx, s: Step, g: Got, st: State, tag: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if !g.wrote || !ctx.sh.strict || !ctx.sh.typed || ctx.sh.client == 0 || !streams(ctx, s) { return false }
+    // Only a look: a `$$((i++))` in there counts once.
+    let peek = st.clone()
+    may_read(ctx, expand(ctx, s.words, mut peek, "$tag-r")?)
+}
+
+priv fn streams(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
+    if s.real || !(s.act is .Plain) || s.call || s.words.len() < 2 || s.input.len() > 0 { return false }
     let name = fixed(s.words[0]) ?? return false
     if name != "sed" && name != "awk" && name != "gawk" { return false }
     of_git(ctx.sh, find_exe(ctx.sh, name, ctx.cwd) ?? return false)
 }
 
-/// Whether the command is in a variable, as in `$cmd x` and `"$${cmd[@]}"`: what it is shows when it runs.
+/// Whether the command is in a variable, as in `$cmd x` and `"$${cmd[@]}"`: what it is shows when it runs. The same goes
+/// for the one that `timeout 5 $cmd x` starts, and for its seconds.
 priv fn from_var(s: Step) -> bool {
-    if !(s.act is .Plain) || s.words.len() == 0 || s.call || fixed(s.words[0]) is .Some(_) { return false }
-    for b in s.words[0].bits { match b { .Text { .. } => {}, .Var { .. } => {}, .Item { .. } => {}, .List { .. } => {}, _ => return false } }
-    true
+    if !(s.act is .Plain) || s.words.len() == 0 || s.call { return false }
+    let n = named_by(s)
+    let some = false
+    for w in s.words[..n] {
+        if fixed(w) is .Some(_) { continue }
+        some = true
+        for b in w.bits { match b { .Text { .. } => {}, .Var { .. } => {}, .Item { .. } => {}, .List { .. } => {}, _ => return false } }
+    }
+    some
 }
+
+/// How many of the first words say what runs.
+priv fn named_by(s: Step) -> u64 { if s.words.len() > 2 && (fixed(s.words[0]) ?? "") == "timeout" { 3 } else { 1 } }
 
 /// What in a step is not known.
 priv fn unknown_in(s: Step) -> str {
@@ -488,7 +509,8 @@ priv fn unknown_in(s: Step) -> str {
         } } } }
         return kind_of_step(s)
     }
-    let .Some(name) = fixed(s.words[0]) else { return if from_var(s) { "" } else { "a command from a variable" } }
+    if from_var(s) { return "" }
+    let .Some(name) = fixed(s.words[0]) else { return "a command from a variable" }
     if name == "bash" || name == "sh" { return "$name started by the command" }
     for w in ["trap", "exec", "time", "wait", "select", "coproc"] { if name == w { return name } }
     if is_builtin(name) { "unsupported builtin: $name" } else { "the command $name" }
@@ -723,11 +745,12 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
         here.sh.far = st.far
         let why = ""
         for i in 0..q.steps.len() { if from_var(q.steps[i]) {
-            let words = expand(here, [q.steps[i].words[0].clone()], mut st, tag) catch { _ => [] }
+            let first = named_by(q.steps[i])
+            let words = expand(here, q.steps[i].words[..first].to_vec(), mut st, tag) catch { _ => [] }
             if words.len() == 0 || words[0] == "" { why = "a command from a variable"; break }
             let all: Vec<Word> = []
             for w in words { all.push(Word { bits: [Bit.Text { s: w.clone(), live: false }] }) }
-            for w in q.steps[i].words[1..] { all.push(w.clone()) }
+            for w in q.steps[i].words[first..] { all.push(w.clone()) }
             q.steps[i].words = all
             q.steps[i].call = is_own(st, q.steps[i])
         } }
@@ -1371,7 +1394,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 if later != "" { speak(later, mut st, mut out); g.mark = out.len() }
                 g.errs = st.errs.clone()
             }
-        } else if k == 0 && may_stream(here, s) && input.feed is .None && !input.shut {
+        } else if k == 0 && input.feed is .None && !input.shut && (may_stream(here, s) || must_stream(here, s, g, own, tag)?) {
             // Both could start programs themselves, and Bash for that. What ours understands does not: it has a look
             // at it with nothing to read.
             let peek = own.clone()

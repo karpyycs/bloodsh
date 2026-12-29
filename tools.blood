@@ -430,10 +430,13 @@ priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: 
 }
 
 priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    if ctx.sh.rg.len() == 0 || ctx.sh.own_rg { fail Skip {} }
+    let exe = ctx.sh.rg.clone()
+    // One you installed yourself wins. A script of that name is only for Bash.
+    if ctx.sh.own_rg { exe = find_exe(ctx.sh, "rg", ctx.cwd) ?? fail Skip { why: "a ${args[0]} of its own in PATH" } }
+    if exe.len() == 0 { fail Skip {} }
     // Bash rewrites arguments that look like its own paths.
     for a in args { if a.starts_with("/") || a.contains(":/") || a.contains("=/") || a.starts_with("--pre") { fail Skip {} } }
-    program(ctx, ctx.sh.rg, args, input, feed, quiet, tag)?
+    program(ctx, exe, args, input, feed, quiet, tag)?
 }
 
 // Text tools. Each answers `.None` for options it does not know.
