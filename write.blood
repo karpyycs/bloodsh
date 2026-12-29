@@ -1645,7 +1645,7 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         if size > 25_000 { fail Skip { why: "more words than a program can take" } }
         let vars = with_vars(base, r.env)
         // The shell in there is as strict as this one.
-        if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1"]) }
+        if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1", "BLOODSH_MSYS_ARGV=0"]) }
         if ctx.sh.client != 0 { vars = with_vars(vars, ["_=${as_shown(if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe })}"]) }
         if git {
             // They have the folder as Bash writes it.
@@ -1779,7 +1779,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) }
     c.cwd = ctx.cwd.replace("/", "\\")
     let vars = with_vars(ctx.sh.direct, env)
-    if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1"]) }
+    if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1", "BLOODSH_MSYS_ARGV=0"]) }
     c.env = .Some(vars.clone())
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
@@ -2063,7 +2063,15 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) -> str needs { std.sys.
                 }
             }
             if files.len() + dirs.len() > 0 { g.wrote = true }
-            for f in files { std.sys.Fs.remove(f) catch { _ => fail Skip {} } }
+            for f in files { std.sys.Fs.remove(f) catch { _ => {
+                // A program that is running (this shell, the daemon answering it, in `sh build.sh`) will not be deleted on Windows, but it will be renamed, and then its name is gone as it is after Git's rm. Its image stays under the new name while it runs; take that too if it lets go.
+                let aside = "$f.moved"
+                let n: u64 = 1
+                let taken = (std.sys.Fs.exists(aside) catch { _ => false })
+                while taken { n += 1; aside = "$f.moved-$n"; taken = (std.sys.Fs.exists(aside) catch { _ => false }) }
+                std.sys.Fs.rename(f, aside) catch { _ => fail Skip {} }
+                std.sys.Fs.remove(aside) catch { _ => {} }
+            } } }
             for d in dirs { std.sys.Fs.remove_tree(d) catch { _ => fail Skip {} } }
         },
         _ => {

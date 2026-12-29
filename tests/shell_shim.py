@@ -19,6 +19,10 @@ def check(name, ok, seen=''):
 def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     """`args` is the command line after the program: a list, or text as it is."""
     line = f'"{exe}" {args}' if isinstance(args, str) else [exe, *args]
+    # The Git-parity sections below run both shells with BLOODSH_MSYS_ARGV=1, the reading Git Bash itself
+    # gets (and the same variable in both environments, so full env dumps compare); the tests of the default
+    # Windows reading (win_argv) pass '0' explicitly for our shell alone.
+    if exe in (SH, EXE, BASH): env = {'BLOODSH_MSYS_ARGV': '1', **env}
     p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
