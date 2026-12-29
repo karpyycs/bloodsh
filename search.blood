@@ -183,19 +183,24 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
         for f in g.files { if (try { no_read(ctx, f)? } catch { Skip { .. } => "" }) == "No such file or directory" { said.push("grep: $f: No such file or directory\n") } else { said = ""; break } }
         if said != "" { return Out { data: std.bytes.Bytes.new(), code: 2, err: said.clone(), mix: said } }
     }
+    // What is part of a word depends on the language, and what `?` takes of a file's name.
+    let words = g.word && odd_locale(ctx)
+    for r in g.rest { if g.recursive && r.contains("?") { words = true } }
     if g.recursive && !leaves_out(g) {
-        if grep_known(ctx, g, kind)? is .Some(o) { return o }
-        if grep_small(ctx, g, kind)? is .Some(o) { return o }
-        // Its files come in any order, and a shell gives them as grep does.
-        if !exact(ctx) { if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o } }
-        if grep_found(ctx, g, kind, tag)? is .Some(o) { return o }
+        if !words {
+            if grep_known(ctx, g, kind)? is .Some(o) { return o }
+            if grep_small(ctx, g, kind)? is .Some(o) { return o }
+            // Its files come in any order, and a shell gives them as grep does.
+            if !exact(ctx) { if grep_tree(ctx, g, kind, tag)? is .Some(o) { return o } }
+            if grep_found(ctx, g, kind, tag)? is .Some(o) { return o }
+        }
         let none = std.bytes.Bytes.new()
         if !g.list && !g.count && !g.text && !g.no_binary && !g.hush && !exact(ctx) {
             // As above: no word about binary files, unless only they match.
             let a: Vec<str> = ["grep", "-I"]
             for x in args[1..] { a.push(x.clone()) }
             let o = program(ctx, real, a, none, .None, quiet, tag)?
-            if o.code == 0 { return o }
+            if o.code == 0 && o.data.len() > 0 { return o }
         }
         return program(ctx, real, args, none, .None, quiet, tag)?
     }
@@ -205,7 +210,7 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
     if grep_here(ctx, g, kind, input)? is .Some(o) { return o }
     if g.hush || g.text || g.no_binary || g.more.len() > 0 || (g.only && g.pattern.contains("|")) { return program(ctx, real, args, input, feed, quiet, tag)? }
     // Blood's grep would put several files in order of name.
-    let piped_name = g.files.len() == 0 && (g.list || g.names == 1)
+    let piped_name = words || g.files.len() == 0 && (g.list || g.names == 1)
     if kind is .Other || g.count || piped_name || g.files.len() > 1 || ctx.sh.rg.len() == 0 {
         return program(ctx, real, args, input, feed, quiet, tag)?
     }

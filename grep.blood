@@ -5,11 +5,12 @@ namespace bloodsh
 /// only recursive searches of folders whose flags and pattern mean the same in both programs.
 /// Everything else runs the real `grep` with the arguments untouched.
 pub const GREP: str = r#"() {
+  local lang=${LC_ALL:-${LC_CTYPE:-${LANG-}}}
   local LC_ALL=C a v p r= inc= exc= kind=basic word= list= same=1 pats=() dirs=() o=() args=("$@")
   while (($#)); do
     a=$1; shift
     case $a in
-      --include=[!]*|--exclude=[!]*|--exclude-dir=[!]*|--include=*[/{}]*|--exclude=*[/{}]*|--exclude-dir=*[/{}]*) same=; break ;;
+      --include=[!]*|--exclude=[!]*|--exclude-dir=[!]*|--include=*[/{}?]*|--exclude=*[/{}?]*|--exclude-dir=*[/{}?]*) same=; break ;;
       --include=?*) inc=1; o+=(-g "${a#*=}") ;;
       --exclude=*[!/]) exc=1; o+=(-g "!${a#*=}") ;;
       --exclude-dir=*[!/]) exc=1; o+=(-g "!${a#*=}/") ;;
@@ -39,6 +40,8 @@ pub const GREP: str = r#"() {
   [[ $r && ! ($inc && $exc) ]] && ((${#dirs[@]} && ${#pats[@]} == 1)) || same=
   for a in "${dirs[@]}"; do [[ -d $a && $a != [/-]* && $a != *'\'* && $a != *//* ]] || same=; done
   p=${pats[0]-}
+  # What is part of a word depends on the language.
+  [[ $word && $lang && $lang != C && $lang != POSIX ]] && same=
   [[ $p && $p != *[!\ -~]* && ! ($word && $p == *[!A-Za-z0-9_]*) ]] || same=
   if [[ $kind == fixed ]] || { [[ $kind == basic && $p != *[]['.^$*\']* ]]; }; then o+=(-F)
   else

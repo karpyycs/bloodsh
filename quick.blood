@@ -105,6 +105,8 @@ struct State {
     above: u64 = 0
     from: str = ""
     within: bool = false
+    /// In `( ... )` or a part of a pipeline: an `exit` ends only that.
+    apart: bool = false
     /// What a `$(...)` said on stderr where that goes with the output: it comes before what its command prints.
     early: str = ""
     /// The exit codes of the `$(...)` that ran ahead of their command: see `run_ahead`.
@@ -362,7 +364,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
     while from < list.len() {
         in_time(ctx)?
         let to = from + 1
-        if input.feed is .None && !st.exits && !st.tells {
+        if input.feed is .None && !st.exits && !st.sure && !st.tells {
             let reads: Vec<str> = []
             let sets: Vec<str> = []
             uses([list[from].clone()], mut reads, mut sets)
@@ -419,6 +421,33 @@ pub fn complaint(ctx: Ctx, st: State, s: Step, text: str) -> str fails { Skip } 
     "$who: line ${line_of(st, s)}: $text\n"
 }
 
+/// A variable that is not there after `set -u`: Bash says so, whatever is redirected, and ends. Only where one plain
+/// command asked for it: `why` is what stopped that. A script ends with another code than `-c`.
+pub fn ends_unset(ctx: Ctx, p: Pipe, why: str, mut st: State, mut out: std.bytes.Bytes) -> bool fails { Skip } {
+    let .Some(name) = what_before(why, ", which is not set") else { return false }
+    if !st.sure || p.steps.len() != 1 || st.from != "" || st.zero is .Some(_) || (ctx.sh.client == 0 && !ctx.sh.strict) || name == "" { return false }
+    let s = p.steps[0].clone()
+    // In a redirect, as in the text of a `<<`, it ends only the command.
+    if s.call || s.input.len() > 0 || s.write.len() > 0 || s.errs.len() > 0 { return false }
+    let words = s.words.clone()
+    for x in s.sets { for w in words_in(x) { words.push(w.clone()) } }
+    match s.act {
+        // What these run says it by itself.
+        .Plain => if s.words.len() > 0 { let first = fixed(s.words[0]) ?? return false; if has(["eval", "source", ".", "command", "builtin", "xargs", "env"], first) { return false } },
+        .Test { conds } => for c in conds { for w in c.words { words.push(w.clone()) } },
+        _ => return false,
+    }
+    for w in words { for b in w.bits { if b is .Run { .. } { return false } } }
+    let number = name.byte(0) >= '0' && name.byte(0) <= '9'
+    if !number && name_at(std.bytes.of_str(name), 0) != name { return false }
+    s.quiet = false
+    s.merge = false
+    grumble(complaint(ctx, st, s, "${if number { "$$" } else { "" }}$name: unbound variable")?, s, mut st, mut out)?
+    st.code = if st.within || st.apart || st.exits { 1 } else { 127 }
+    st.leave = 3u8
+    true
+}
+
 /// The line that `s` starts on, as Bash counts.
 pub fn line_of(st: State, s: Step) -> u64 {
     let b = std.bytes.of_str(st.text)
@@ -460,7 +489,17 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         let last = i + 1 == chain.pipes.len()
         if !last || p.flip { st.calm += 1 }
         if p.steps.len() == 1 {
-            run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?
+            if st.sure {
+                let before = st.clone()
+                let mark = out.len()
+                let done = try { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)?; true } catch { Skip { late, lost, why } => {
+                    st = before.clone()
+                    out.truncate(mark)
+                    if late || lost || !ends_unset(ctx, p, why, mut st, mut out)? { fail Skip { late, lost, why } }
+                    false
+                } }
+                if !done { if !last || p.flip { st.calm -= 1 }; return }
+            } else { run_act(ctx, p.steps[0], mut st, mut input, false, "$tag-$i", mut out)? }
             note_code(mut st, p.steps[0])
             if !last || p.flip { st.calm -= 1 }
             if st.leave != 0u8 { return }
@@ -477,6 +516,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         for k in 0..p.steps.len() {
             let own = st.clone()
             own.loops = 0
+            own.apart = true
             own.errs = ""
             own.piped = k + 1 < p.steps.len() || st.piped
             if k + 1 < p.steps.len() && (p.steps[k].call || !(p.steps[k].act is .Plain)) { own.strict = true }
@@ -603,6 +643,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
             if apart {
                 let own = st.clone()
                 own.loops = 0
+                own.apart = true
                 run_list(ctx, body, mut own, mut input, tag, mut out)?
                 st.code = own.code
                 st.errs = own.errs.clone()
@@ -946,7 +987,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     let kept: Vec<str> = []
     for x in sets { if x != "/go" { kept.push(x.clone()) } }
     // Rounds that leave nothing for the next one run side by side.
-    if input.feed is .None && !st.exits && !st.tells && !code && items.len() > 1 && !share(reads, kept) {
+    if input.feed is .None && !st.exits && !st.sure && !st.tells && !code && items.len() > 1 && !share(reads, kept) {
         let numbered: Vec<u64> = []
         for i in 0..items.len() { numbered.push(i) }
         let base = st.clone()
@@ -987,7 +1028,23 @@ priv fn run_plain(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
 pub fn like_this(s: Step) -> str {
     let t = ""
     for w in s.words { if t.len() < 60 { if t != "" { t.push(" ") }; t.push(fixed(w) ?? "...") } }
-    if t == "" { "this kind of command" } else { "`$t`, as it is used here" }
+    if t == "" { kind_of_step(s) } else { "`$t`, as it is used here" }
+}
+
+/// What a step without words is.
+pub fn kind_of_step(s: Step) -> str {
+    match s.act {
+        .Plain => if s.sets.len() == 0 { "a redirect without a command" } else if s.own { "a `local` of this kind" } else if s.shared { "an `export` of this kind" } else { "an assignment of this kind" },
+        .Group { apart, .. } => if apart { "a ( ) of this kind" } else { "a { } of this kind" },
+        .For { .. } => "a `for` of this kind",
+        .While { flip, .. } => if flip { "an `until` of this kind" } else { "a `while` of this kind" },
+        .If { .. } => "an `if` of this kind",
+        .Test { .. } => "a [[ ]] test of this kind",
+        .Case { .. } => "a `case` of this kind",
+        .Math { .. } => "a (( )) command",
+        .Rounds { .. } => "a `for (( ))` of this kind",
+        .Def { .. } => "a function of this kind",
+    }
 }
 
 priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
@@ -1398,6 +1455,14 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         return .Some("/usr/bin/bash")
     }
     if name == "BASH_REMATCH" { return .None }
+    if name.starts_with("BLOODSH_") {
+        // Only the caller sets them, and they are shown as they are. `direct` has none of our own.
+        let there: Option<str> = .None
+        for e in ctx.sh.direct {
+            if e.starts_with("$name=") { there = .Some(e[name.len() + 1..].clone()) } else if e.starts_with("BASH_ENV=") || std.text.ascii_upper_str(e.split("=")[0].clone()) == std.text.ascii_upper_str(name) { fail Skip { why: "the variable $name from outside" } }
+        }
+        return there
+    }
     if !may_set(name) { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
@@ -1475,21 +1540,21 @@ priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
 priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     match b {
         .Text { s, .. } => s.clone(),
-        .Var { name, .. } => { for c in st.codes { if c.0 == name { st.code = c.1 } }; let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip {} }; v ?? "" },
+        .Var { name, .. } => { for c in st.codes { if c.0 == name { st.code = c.1 } }; let v = look(ctx, st, name)?; if v is .None && st.sure { fail Skip { why: "$name, which is not set" } }; v ?? "" },
         .All { .. } => std.text.join(st.args, " "),
         .Item { name, index, .. } => {
             let at = sum(ctx, index, mut st)?
             let v = one_item(ctx, name, at, st)?
-            if v is .None && st.sure { fail Skip {} }
+            if v is .None && st.sure { fail Skip { why: "$name[...], which is not set" } }
             v ?? ""
         },
         .List { name, from, count, .. } => std.text.join(words_of_list(ctx, name, from, count, mut st)?, " "),
-        .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${those_there(all).len()}" } else { if st.sure { fail Skip {} }; "0" },
+        .Count { name } => if items_now(ctx, st, name)? is .Some(all) { "${those_there(all).len()}" } else { if st.sure { fail Skip { why: "$name[...], which is not set" } }; "0" },
         .Cut { name, op, text, to, .. } => {
             let had = look_name(ctx, name, mut st)?
             if op == "-" { return if had is .Some(v) { v.clone() } else { text.clone() } }
             if op == "+" { return if had is .Some(_) { text.clone() } else { "" } }
-            if had is .None && st.sure && (op == ":" || !op.starts_with(":")) { fail Skip {} }
+            if had is .None && st.sure && (op == ":" || !op.starts_with(":")) { fail Skip { why: "$name, which is not set" } }
             let v = had ?? ""
             if op == ":" {
                 // How many letters that are depends on Bash's locale.
@@ -1647,14 +1712,14 @@ priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_non
     out
 }
 
-priv fn add(ctx: Ctx, b: [u8], star: bool, dead: bool, mut out: Vec<str>) needs { std.sys.Fs } fails { Skip } {
+priv fn add(ctx: Ctx, b: [u8], star: bool, dead: bool, mut out: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
     if star && dead { fail Skip {} }
     let s = std.bytes.to_str(b) catch { _ => fail Skip {} }
     if star { fill_star(ctx, s, mut out)? } else { out.push(s) }
 }
 
 /// The files that fit a pattern, in Bash's order.
-priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Skip } {
+priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
     // `C:/x/*`, `/c/x/*` and `/tmp/*`: the front stays as it was written.
     let b = std.bytes.of_str(text)
     let drive: u64 = if b.len() > 3 && b[2] == '/' && ((b[0] == '/' && letter(b[1])) || (letter(b[0]) && b[1] == ':')) { 3 } else if text.starts_with("/tmp/") { 5 } else { 0 }
@@ -1662,6 +1727,7 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
     if rest.starts_with("/") || rest.replace("[:", "").replace(":]", "").contains(":") || rest.contains("//") { fail Skip {} }
     let found: Vec<str> = [text[..drive].clone()]
     let parts = rest.split("/")
+    let bytes = by_bytes(ctx)
     for k in 0..parts.len() {
         let last = k + 1 == parts.len()
         let sets = parts[k].contains("[")
@@ -1685,7 +1751,7 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
                     if !std.bytes.is_ascii(std.bytes.of_str(parts[k])) || could_fit(pats, name) { fail Skip { why: "[...] and file names beyond ASCII" } }
                     continue
                 }
-                if !(if sets { all_fit(pats, name) } else { matches(std.bytes.of_str(parts[k]), name) }) { continue }
+                if !(if sets { all_fit(pats, name) } else { matches_by(std.bytes.of_str(parts[k]), name, bytes) }) { continue }
                 if last { more.push("$base${e.name}") } else if e.kind is .Dir { more.push("$base${e.name}/") }
             }
         }
@@ -1694,6 +1760,21 @@ priv fn fill_star(ctx: Ctx, text: str, mut out: Vec<str>) needs { std.sys.Fs } f
     // Nothing found: Bash keeps the pattern itself.
     if found.len() == 0 { out.push(text.clone()); return }
     found.sort()
+    if found.len() > 1 {
+        let .Some(lang) = order_of(ctx) else { fail Skip { why: "`*` in the order of this language" } }
+        if lang != "" {
+            let keyed: Vec<(std.bytes.Bytes, str)> = []
+            for f in found {
+                let key = std.bytes.Bytes.new()
+                if !order_key(lang, std.bytes.of_str(f), mut key) { fail Skip { why: "`*` in the order of this language" } }
+                keyed.push((move key, f.clone()))
+            }
+            // Names that count as the same stay in the order of their bytes.
+            keyed.sort_by { a, b => std.bytes.cmp(a.0.view_of(), b.0.view_of()) }
+            for k in keyed { out.push(k.1.clone()) }
+            return
+        }
+    }
     for f in found { out.push(f.clone()) }
 }
 
@@ -1771,7 +1852,10 @@ pub fn unix(move data: std.bytes.Bytes) -> std.bytes.Bytes {
 priv fn wild(s: str) -> bool { s.contains("*") || s.contains("?") || s.contains("[") }
 
 /// Whether `s` fits a pattern of plain bytes, `*` and `?`.
-pub fn matches(p: [u8], s: [u8]) -> bool {
+pub fn matches(p: [u8], s: [u8]) -> bool { matches_by(p, s, false) }
+
+/// The same, where `?` takes one byte if `bytes` is set.
+pub fn matches_by(p: [u8], s: [u8], bytes: bool) -> bool {
     let i: u64 = 0
     let j: u64 = 0
     let star: Option<u64> = .None
@@ -1783,7 +1867,7 @@ pub fn matches(p: [u8], s: [u8]) -> bool {
             i += 1
         } else if i < p.len() && (p[i] == s[j] || p[i] == '?') {
             // `?` takes a whole character.
-            let any = p[i] == '?'
+            let any = p[i] == '?' && !bytes
             i += 1
             j += 1
             while any && j < s.len() && (s[j] & 0xC0u8) == 0x80u8 { j += 1 }

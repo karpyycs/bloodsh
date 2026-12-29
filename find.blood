@@ -187,7 +187,11 @@ pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: 
     let found: Vec<str> = []
     for r in f.roots {
         if r.contains("//") { fail Skip {} }
-        if f.roots.len() == 1 && what_is(ctx, r)? == NO_FILE { return trouble("find: '$r': $NO_FILE", 1) }
+        if f.roots.len() == 1 && what_is(ctx, r)? == NO_FILE {
+            if quoted_name(ctx, r) is .Some(shown) { return trouble("find: $shown: $NO_FILE", 1) }
+            if !harmless(args) { fail Skip {} }
+            return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
+        }
         let path = winpath(ctx, r)?
         let k = std.sys.Fs.stat(path)?.kind catch { _ => fail Skip {} }
         if std.sys.Clock.now() > ctx.until || (!(k is .Dir) && (!(k is .File) || r.ends_with("/"))) { fail Skip {} }

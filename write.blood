@@ -434,7 +434,10 @@ const REAL: [str; 35] = ["base64", "xxd", "file", "realpath", "readlink", "whoam
 priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
     if ctx.sh.client == 0 || s.real || !(s.act is .Plain) || s.call || s.words.len() == 0 { return false }
     let name = fixed(s.words[0]) ?? return false
-    if !has(REAL.to_vec(), name) && name != "cat" && name != "grep" { return false }
+    if name == "find" {
+        // One that only looks.
+        for w in s.words[1..] { let a = fixed(w) ?? return false; for x in ["-exec", "-ok", "-delete", "-f"] { if a.starts_with(x) && a != "-false" && a != "-follow" && a != "-fstype" { return false } } }
+    } else if !has(REAL.to_vec(), name) && name != "cat" && name != "grep" { return false }
     // `sort --compress-program=sh`
     for w in s.words[1..] { if (fixed(w) ?? "").starts_with("--c") && name == "sort" { return false } }
     let exe = find_exe(ctx.sh, name, ctx.cwd) ?? return false
@@ -460,7 +463,31 @@ priv fn from_var(s: Step) -> bool {
 priv fn unknown_in(s: Step) -> str {
     for w in s.words { if !known_bits(w.bits) { return NESTED } }
     for x in s.sets { for w in words_in(x) { if !known_bits(w.bits) { return NESTED } } }
-    if s.words.len() == 0 { return "this kind of command" }
+    if s.words.len() == 0 {
+        // In a loop, an `if` and the like it is one of the commands in there.
+        let inside_it: Vec<Vec<Chain>> = []
+        match s.act {
+            .Group { body, .. } => inside_it.push(body.clone()),
+            .For { words, body, .. } => { for w in words { if !known_bits(w.bits) { return NESTED } }; inside_it.push(body.clone()) },
+            .While { cond, body, .. } => { inside_it.push(cond.clone()); inside_it.push(body.clone()) },
+            .If { tests, bodies } => { for t in tests { inside_it.push(t.list.clone()) }; for t in bodies { inside_it.push(t.list.clone()) } },
+            .Case { word, arms } => {
+                if !known_bits(word.bits) { return NESTED }
+                for a in arms { for w in a.pats { if !known_bits(w.bits) { return NESTED } }; inside_it.push(a.body.clone()) }
+            },
+            .Rounds { body, .. } => inside_it.push(body.clone()),
+            .Test { conds } => for c in conds { for w in c.words { if !known_bits(w.bits) { return NESTED } } },
+            _ => {},
+        }
+        for list in inside_it { for c in list { for p in c.pipes { for x in p.steps {
+            if all_known([Chain { pipes: [Pipe { link: .First, steps: [x.clone()], flip: false }] }]) { continue }
+            if x.write.len() > 0 { return "a redirect in this place" }
+            if x.errs.len() > 0 { return "a redirect of stderr in this place" }
+            let why = unknown_in(x)
+            if why != "" { return why }
+        } } } }
+        return kind_of_step(s)
+    }
     let .Some(name) = fixed(s.words[0]) else { return if from_var(s) { "" } else { "a command from a variable" } }
     if name == "bash" || name == "sh" { return "$name started by the command" }
     for w in ["trap", "exec", "time", "wait", "select", "coproc"] { if name == w { return name } }
@@ -736,6 +763,17 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
             return ""
         }
         input.pos = pos
+        if before.sure {
+            let ended = before.clone()
+            ended.errs = g.errs.clone()
+            let said = std.bytes.Bytes.new()
+            if ends_unset(ctx, p, why, mut ended, mut said)? {
+                out.truncate(g.mark)
+                out.push_bytes(said.view_of())
+                st = ended
+                return ""
+            }
+        }
         return hand_over(ctx, src, list, p, mut st, before, input, mut g, why, mut out)?
     }
     let rest = ""
@@ -779,11 +817,13 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
         // The loop reads what they printed, and what it sets is lost.
         let inner = st.clone()
         inner.loops = 0
+        inner.apart = true
         let from = Input { data: move made, feed: .Pipe }
         let end_done = try { rest = write_act(ctx, src, end, own, mut inner, mut from, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
         if !end_done {
             inner = st.clone()
             inner.loops = 0
+            inner.apart = true
             from.pos = 0
             fail_or_hand(g, why)?
             rest = src[end.at..p.to].clone()
@@ -925,6 +965,7 @@ priv fn write_body(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: Stat
             if !apart { let r = write_list(ctx, src, body, mut st, mut input, mut g, "$tag-g", mut out)?; return r }
             let own = st.clone()
             own.loops = 0
+            own.apart = true
             let rest = write_list(ctx, src, body, mut own, mut input, mut g, "$tag-g", mut out)?
             st.code = own.code
             st.errs = own.errs.clone()
@@ -1026,7 +1067,7 @@ priv fn write_body(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: Stat
             ""
         },
         .While { cond, body, flip } => write_while(ctx, src, cond, body, flip, mut st, mut input, mut g, tag, mut out)?,
-        _ => fail Skip { why: "this kind of command" },
+        _ => fail Skip { why: kind_of_step(s) },
     }
 }
 
@@ -1409,14 +1450,15 @@ priv fn as_gzip(sh: Shell, words: Vec<Word>) -> Vec<Word> needs { std.sys.Fs } {
     words.clone()
 }
 
-/// How GNU programs quote a name: that depends on the language.
+/// How GNU programs quote a name: that depends on the language. `ls`, `rm` and others that show names for a shell to
+/// read always have `'`: see `shown_name`.
 priv fn quotes_of(ctx: Ctx) -> Option<(str, str)> {
     for w in ["LC_ALL", "LC_CTYPE", "LANG"] {
         let v = std.text.ascii_upper_str(of_vars(ctx.sh.direct, w) ?? "")
         if v == "" { continue }
         if v == "C" || v == "POSIX" { return .Some(("'", "'")) }
         // Another language may have words of its own.
-        return if v.starts_with("EN") && (v.contains("UTF-8") || v.contains("UTF8")) { .Some(("\u{2018}", "\u{2019}")) } else { .None }
+        return if (v.starts_with("EN") || v.starts_with("C.")) && (v.contains("UTF-8") || v.contains("UTF8")) { .Some(("\u{2018}", "\u{2019}")) } else { .None }
     }
     .Some(("'", "'"))
 }
@@ -1780,9 +1822,9 @@ priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind
 
 /// The file `> f` names.
 priv fn target(ctx: Ctx, f: str) -> str needs { std.sys.Fs, Info } fails { Skip } {
-    if f.len() == 0 || f.ends_with("/") || has_star(std.bytes.of_str(f)) { fail Skip {} }
-    let path = winpath(ctx, f)?
-    if !plain_name(path) || kind_at(path)? == 'd' { fail Skip {} }
+    if f.len() == 0 || f.ends_with("/") || has_star(std.bytes.of_str(f)) { fail Skip { why: "a redirect to a place of this kind" } }
+    let path = winpath(ctx, f) catch { Skip { .. } => fail Skip { why: "a redirect to a place of this kind" } }
+    if !plain_name(path) || kind_at(path)? == 'd' { fail Skip { why: "a redirect to a place of this kind" } }
     in_folder(path)?
     path
 }
@@ -1813,6 +1855,13 @@ priv fn shown_name(n: str) -> str fails { Skip } {
         if quote && !(letter(c) || (c >= '0' && c <= '9')) && std.bytes.find_byte(std.bytes.of_str(" '%+,-./:=@_"), 0, 12, c) == 12 { fail Skip {} }
     }
     if quote { "\"$n\"" } else { "'$n'" }
+}
+
+/// A name as `mkdir` and `find` show it. None where it takes more than quotes.
+pub fn quoted_name(ctx: Ctx, n: str) -> Option<str> {
+    let (open, close) = quotes_of(ctx)?
+    for c in std.bytes.of_str(n) { if c < ' ' || c > '~' || c == '\\' || (c == '\'' && open == "'") { return .None } }
+    .Some("$open$n$close")
 }
 
 /// `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done. Returns what it
@@ -1864,7 +1913,7 @@ priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) -> str needs { std.sys.
                     // One that is made here first is another matter.
                     for j in 0..i { if same_path(paths[i], paths[j]) || inside(paths[i], paths[j]) { fail Skip {} } }
                     let why = if t != 'n' { "File exists" } else if kind_at(folder(paths[i]))? == 'd' { "" } else { first_gone(folder(paths[i])) ?? fail Skip {} }
-                    if why != "" { said.push("mkdir: cannot create directory ${shown_name(names[i])?}: $why\n"); continue }
+                    if why != "" { said.push("mkdir: cannot create directory ${quoted_name(ctx, names[i]) ?? fail Skip {}}: $why\n"); continue }
                 }
                 make.push(paths[i].clone())
                 if t == 'f' || (t == 'd' && !flags.contains("p")) { fail Skip {} }
