@@ -210,6 +210,16 @@ def claude():
         return "source " + at + " 2>/dev/null || true && export TEMP='C:\\Windows\\Temp' TMP='C:\\Windows\\Temp' && \\builtin shopt -u extglob failglob 2>/dev/null || true && { \\builtin unalias -- 'which'; \\builtin unset -f -- 'which'; } >/dev/null 2>&1 || true && _cc_keep=/c/Users && { eval " + q + more + "; } && { case ${PWD-} in /?|/?/*|//*) false;; esac && pwd -PW 2>/dev/null >| ../cwd || pwd -P >| ../cwd; }"
     C = ['echo hi','ls -la','pwd','cd src && ls','grep -rn foo .','git status 2>&1 | head -3','cat a.txt | wc -l','python say.py x','python code.py 3','echo a > n1; for i in 1 2; do echo $i >> n1; done; cat n1',"cat <<'EOF'\nhi $x\nEOF",'which python | wc -l','find . -name "*.py" | xargs wc -l','nosuch_cmd x','ls nope','pkill nosuchthing','date +%Y','mkdir q && cd q && touch z && ls -a','python loop.py | head -2','env | grep ^TEMP','awk "{print NR}" a.txt','sed -n 2p a.txt','echo "it\'s"','exit 3','false','x=1; echo $x','test -f a.txt && echo y || echo n', 'git log --oneline -1 2>&1 | wc -l','for f in *.txt; do echo "$f"; done']
     twins([(['-c', wrap(c)], {}, None) for c in C], [i for i, c in enumerate(C) if not re.search('nosuch|pkill|^env|git', c)])
+    # A PWD in Windows spelling, as a program started by bloodsh hands on to Claude Code: Bash keeps that
+    # spelling as its logical folder, and the wrapper (`case ${PWD-} ... pwd -PW`) takes it without Bash.
+    win = d.replace('/', '\\')
+    for c in ('ls -la', 'pwd', 'echo $PWD', 'env | grep ^PWD$', 'pwd -PW >| cwdfile; cat cwdfile'):
+        same(['-c', wrap(c)], env={'PWD': win})
+    stop_host(); run(SH, ['-c', 'echo'], env={'PWD': win})
+    with Watch(os.getpid(), host()) as seen:
+        r = run(SH, ['-c', wrap('ls -la')], env={'PWD': win})
+    check('claude: a named PWD needs no Bash', not seen.seen and seen.n > 5 and r[0] == 0, (seen.seen, seen.n, r[0], r[2][:200]))
+    same(['-c', '-l', 'echo hi'])
     # What it does when it has no snapshot, first with another folder to go to. `-l` makes that Bash's, unless there may be none.
     P = '${BASH_VERSINFO+false}${ZSH_VERSION+false} || { \\builtin [ "$PWD" = "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin [ ! -d "${__CLAUDE_CC_RETURN_TO-}" ] || \\builtin cd -P -- "$__CLAUDE_CC_RETURN_TO" >/dev/null || \\builtin exit 126; \\builtin unset -v __CLAUDE_CC_RETURN_TO; }; '
     for to in ({}, {'__CLAUDE_CC_RETURN_TO': '/' + d[0].lower() + d[2:].replace('\\', '/') + '/src'}):

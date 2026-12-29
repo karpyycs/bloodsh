@@ -172,9 +172,11 @@ static wchar_t *command_of(const wchar_t *p, int *login) {
         if (n == 2 && p[1] == 'l') *login = 1;
         else if (n == 2 && p[1] == 'c') c = 1;
         else if (n == 3 && ((p[1] == 'l' && p[2] == 'c') || (p[1] == 'c' && p[2] == 'l'))) c = *login = 1;
+        else if (!wcscmp(p, L"--login") || (!wcsncmp(p, L"--login", 7) && blank(p[7]))) *login = 1;
         else return NULL;
         p = skip(p + n);
-        if (c) break;
+        // Claude Code says `-c -l "command"`: a login flag behind `-c` is still an option, not the command.
+        if (c && !((p[0] == '-' && p[1] == 'l' && (blank(p[2]) || !p[2])) || (!wcsncmp(p, L"--login", 7) && (blank(p[7]) || !p[7])))) break;
     }
     if (!c || !*p) return NULL;
     wchar_t *cmd = malloc((wcslen(p) + 1) * sizeof *cmd);

@@ -177,7 +177,22 @@ pub fn print_format(ctx: Ctx, given: Vec<str>, mut out: std.bytes.Bytes) fails {
 
 /// The working folder as Bash writes it: `/c/code`.
 pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
-    if ctx.sh.named != "" { fail Skip { why: "pwd of an odd folder" } }
+    if ctx.sh.named != "" {
+        // Bash keeps the caller's spelling of PWD (`C:/code`, `C:\code`, `/c/code`) as the logical working
+        // folder, and a command that could change it never gets here (the daemon sends those to Bash). So while
+        // still in that folder the name is the answer, exactly as given; under any other spelling it is not.
+        let named = ctx.sh.named.replace("\\", "/")
+        let low = std.text.ascii_lower_str(named.clone())
+        let here = std.text.ascii_lower_str(ctx.cwd.replace("\\", "/"))
+        let there = if low.len() > 2 && low.byte(0) == '/' && letter(low.byte(1)) && low.byte(2) == '/' { "${low[..1]}:${low[2..]}" } else { low.clone() }
+        if there == here { return ctx.sh.named.clone() }
+        // `/tmp` is how Git Bash spells the temporary folder.
+        if low == "/tmp" || low.starts_with("/tmp/") {
+            let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
+            if "$tmp${low[4..]}" == here { return ctx.sh.named.clone() }
+        }
+        fail Skip { why: "pwd of an odd folder" }
+    }
     let p = ctx.cwd.replace("\\", "/")
     let b = std.bytes.of_str(p)
     if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || dotted(p) || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip { why: "pwd of an odd folder" } }
@@ -277,7 +292,7 @@ pub fn own_vars_shown(ctx: Ctx, args: Vec<str>, st: State, at: u64, ran: bool) -
     }
     let ends = false
     if st.ends_at is .Some(e) { ends = e == at }
-    if (ctx.sh.client == 0 || ctx.sh.named != "" || ctx.sh.login || st.inner > 0 || st.deep > 0 || !stands(st, at)) && !ctx.sh.strict { fail Skip { why: "env in this place" } }
+    if (ctx.sh.client == 0 || ctx.sh.login || st.inner > 0 || st.deep > 0 || !stands(st, at)) && !ctx.sh.strict { fail Skip { why: "env in this place" } }
     let names: Vec<str> = []
     let values: Vec<str> = []
     let level: Option<str> = .None

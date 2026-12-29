@@ -228,7 +228,12 @@ pub fn shown_folder(ctx: Ctx, args: Vec<str>) -> str needs { std.sys.Fs, Info } 
         if !a.starts_with("-") || a.len() < 2 { fail Skip { why: "pwd $a" } }
         for c in std.bytes.of_str(a)[1..] { if c != 'L' && c != 'P' && c != 'W' { fail Skip { why: "pwd $a" } }; how = c }
     }
-    if how == 'L' { return where_now(ctx)? }
+    if how == 'L' {
+        let at = where_now(ctx)?
+        // Git's pwd prints the logical folder with its first separator as given and `/` for the rest.
+        if at.len() > 3 && (at.byte(2) == '\\' || at.byte(2) == '/') { let head = at[..3].clone(); let tail = at[3..].clone().replace("\\", "/"); return "$head$tail" }
+        return at.replace("\\", "/")
+    }
     let room = std.buf.filled<u8>(3_100, 0)
     let n = Info.real(std.bytes.of_str(ctx.cwd.replace("/", "\\")), mut std.buf.slice_mut<u8>(mut room, 0, 3_100))
     if n == 0 { fail Skip { why: "pwd of an odd folder" } }
