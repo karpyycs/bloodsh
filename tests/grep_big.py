@@ -1,7 +1,7 @@
 """`grep -r` with real patterns in a folder too big for our own search, against the real grep."""
 import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, temp_dir
+from mcp_client import Baselines, Later, Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -15,21 +15,25 @@ P = r'''def [a-z]+\(|def [a-z_0-9]+\(|^\s*def \w+|\bfoo\b|\bfoo|foo\b|\b(def~cla
 P = [p.replace('~', '|') for p in P]
 C = [f"grep {f} -e '{p}' big" for f in ('-rn', '-rnE', '-rlE', '-rniE', '-rcE', '-rhE', '-rnwE', '-rE -m 1', '-rnE -A1') for p in P if not (p in ('50%.done', '[a-c-e]') and f in ('-rlE', '-rcE'))]
 C += ["grep -rnE -e 'def [a-z]+' -e '\\bbar' big", "grep -rn -e 'fo*_1' -e bar big", "grep -rnE --include=*.txt 'foo_[0-9]+' big", "cd big && grep -rnE 'foo_[0-9]+' . | head -20", "grep -rnE '[a-z]+\\(' big/1 big/2 --exclude=f1*", "grep -rnE '[a-z]+\\(' big | wc -l", "grep -rnoE '[a-z]+\\(' big", "grep -rnvE '[a-z]+' big"]
-os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE]); os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE])
-bad = []
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE])
+bad = []; base = Baselines('grep_big', temp=d)
 # Over MCP there is no word about a binary file beside others that match. Whether `lat.txt` is one depends on the language.
 def told(s): return re.sub(r'(?m)^grep: big/lat\.txt: binary file matches\n?', '', s)
 def tidy(s): return re.sub(r'\d+-\d+\.txt', 'N', s).replace('command grep: ', 'grep: ').replace('/usr/bin/grep: ', 'grep: ')
 def one(c):
-    a, b = (tidy(m.call('run', cmd=c, cwd=d, timeout_ms=30000, t=60)) for m in (off, on))
-    if a != b and told(a) != a and told(b) == b:
-        # That line also moves where a long answer is cut, so compare without it.
-        a, b = (tidy(m.call('run', cmd='{ ' + c + '; } 2>/dev/null', cwd=d, timeout_ms=30000, t=60)) for m in (off, on))
-    if a != b: bad.append((c, a, b))
+    run = lambda m, c: lambda: tidy(m.call('run', cmd=c, cwd=d, timeout_ms=30000, t=60))
+    def differ(a, b):
+        if a != b and told(a) != a and told(b) == b:
+            # That line also moves where a long answer is cut, so compare without it.
+            quiet = '{ ' + c + '; } 2>/dev/null'
+            return base.check(quiet, run(off, quiet), run(on, quiet), lambda a, b: a != b and (c, a, b))
+        return a != b and (c, a, b)
+    r = base.check(c, run(off, c), run(on, c), differ)
+    if r: bad.append(r)
 with ThreadPoolExecutor(6) as ex: list(ex.map(one, C))
 off.close(); on.close()
 for c, a, b in bad[:60]:
     x, y = a.split('\n'), b.split('\n')
     print('DIFFERENT', c, '\n   bash ', len(x), ascii([l for l in x if l not in y][:3])[:250], '\n   ours ', len(y), ascii([l for l in y if l not in x][:3])[:250])
-print(f'{len(C) - len(bad)}/{len(C)} patterns the same')
+print(f'{len(C) - len(bad)}/{len(C)} patterns the same {base.done()}')
 sys.exit(bool(bad))

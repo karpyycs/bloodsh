@@ -1,7 +1,7 @@
 """Every command here must answer the same without Bash as with it. Also says how many skipped Bash."""
 import json, os, random, re, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, temp_dir
+from mcp_client import Baselines, Later, Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -129,29 +129,39 @@ def norm(c, s):
     # Order between unsorted rg results, files of a recursive count (ours go by name), background jobs, and time stamps, are not ours to match.
     return '\n'.join(sorted(s.split('\n'))) if c.startswith(('rg', 'grep -r')) or '| rg' in c or 'grep -r' in c or c == 'echo a & echo b' else s
 def server(mode): os.environ['BLOODSH_QUICK'] = mode; return Mcp([EXE])
-slow, fast, only = server('off'), server(''), server('only')
+slow, fast, only = Later([EXE], env={'BLOODSH_QUICK': 'off'}), server(''), server('only')
+PART = os.environ.get('PART')
+# Dates are other ones tomorrow, which file is newer is chance here, and what the environment holds is not for a file.
+def fleeting(c, a): return bool(re.search(r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d+ +(\d\d:\d\d|\d{4})\b|\b20\d\d-\d\d-\d\d\b', a) or re.search(r'\bdate\b|%Y|\bls -\w*t|\b(env|printenv|set|export)\b *($|[|;&)])', c))
+base = Baselines('quick_same' + (f'-{PART}' if PART else ''), ['cases.txt'], d, fleeting)
 bad, direct = [], [0]
 # Bash can need many seconds for one command on a small, busy machine: cut off, it proves nothing.
 def check(c):
-    a, b, o = (m.call('run', t=90, cmd=c, cwd=d, timeout_ms=60000) for m in (slow, fast, only))
-    if 'full output' in a: a, b = (re.sub(r'\d+-\d+\.txt', 'LOG', x) for x in (a, b))
-    direct[0] += o != 'needs bash\n[exit 199]'
-    if norm(c, a) != norm(c, b):
+    run = lambda m: lambda: m.call('run', t=90, cmd=c, cwd=d, timeout_ms=60000)
+    def differ(a, b):
+        if 'full output' in a: a, b = (re.sub(r'\d+-\d+\.txt', 'LOG', x) for x in (a, b))
+        if norm(c, a) == norm(c, b): return
         k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
-        bad.append((c, a[max(0, k - 60):k + 200], b[max(0, k - 60):k + 200]))
+        return c, a[max(0, k - 60):k + 200], b[max(0, k - 60):k + 200]
+    r = base.check(c, run(slow), run(fast), differ)
+    o = run(only)()  # before the sum: it takes a while, and the others count too
+    direct[0] += o != 'needs bash\n[exit 199]'
+    if r: bad.append(r)
 # Everyday commands that must not need Bash, or they are slow again.
 FAST = ['ls', 'ls -la long', 'ls -lh long', 'cat a.txt | wc -l', "find src -type f -name '*.py' | wc -l", "find . -name '*.py' -exec wc -l {} +", 'grep -rn foo src', 'grep -n foo a.txt | head -3', "awk '$3==\"ERROR\"{c++} END{print c+0}' app-*.log", "cat app-*.log | sed -n 's/.*ms=\\([0-9]*\\).*/\\1/p' | sort -nr | head -3", "sort -t= -k3 -rn app-1.log | uniq -c | head -3",
         "sed -n '2,5p' a.txt; head -3 b.txt; tail -2 b.txt", "grep -ho 'ms=[0-9]*' app-*.log | cut -d= -f2 | sort -n | tail -1", 'for f in *.txt; do n=$(wc -l < "$f"); if [ "$n" -gt 5 ]; then echo "$f $n"; fi; done', "find src -name '*.py' -print0 | xargs -0 wc -l", 'm=0; while IFS= read -r f; do n=$(wc -l < "$f"); [ "$n" -gt "$m" ] && m=$n; done <<E\n$(find src -type f -name "*.py" -print)\nE\necho $m', 'cd src && ls',
         'pwd; ls -la', "find . -type f -iname '*.PY' ! -name '*.py'", 'grep -rn foo src | grep -i FOO']
 for c in FAST:
     if only.call('run', cmd=c, cwd=d) == 'needs bash\n[exit 199]': bad.append((c, 'should not need Bash', ''))
-    if slow.call('run', cmd=c, cwd=d) != fast.call('run', cmd=c, cwd=d): bad.append((c, 'differs', ''))
+    if base.check(c, lambda: slow.call('run', cmd=c, cwd=d), lambda: fast.call('run', cmd=c, cwd=d), lambda a, b: a != b): bad.append((c, 'differs', ''))
 t = time.time()
-PART = os.environ.get('PART')
 if PART: C = [c for i, c in enumerate(C) if i % 3 == int(PART)]
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
-with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, C))
+with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, (c for c in C if '$1 > 2}' not in c)))
+# These write a file `2` into the folder that all of them look at: after the others, one by one.
+for c in C:
+    if '$1 > 2}' in c: check(c)
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
-print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s')
+print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s {base.done()}')
 if len(sys.argv) < 2 and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
 sys.exit(bool(bad))

@@ -1,6 +1,6 @@
 """Whether a program gets the same words from bloodsh as from Bash. Usage: python tests/args.py [path to bloodsh.exe] [words.json]"""
 import json, os, random, re, shlex, sys
-from mcp_client import Mcp, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, stats_rows, temp_dir
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
 top = temp_dir('bloodsh-args-')
@@ -16,19 +16,22 @@ if len(sys.argv) > 2: W += json.load(open(sys.argv[2], encoding='utf-8'))
 W = [w for w in W if len(w) < 7000 and '\r' not in w]
 STATS = os.path.join(top, 'stats.txt')
 os.environ['BLOODSH_PLAIN'] = '1'
-off = Mcp([EXE], env={'BLOODSH_QUICK': 'off'}); on = Mcp([EXE], env={'BLOODSH_QUICK': '', 'BLOODSH_STATS': STATS})
-bad = []
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); on = Mcp([EXE], env={'BLOODSH_QUICK': '', 'BLOODSH_STATS': STATS})
+bad = []; base = Baselines('args', temp=top)
 def pair(cmd):
-    a, b = (re.sub(r'\d+-\d+\.txt', 'N', m.call('run', cmd=cmd, cwd=top, timeout_ms=20000, t=60)) for m in (off, on))
-    if a != b:
+    run = lambda m: lambda: re.sub(r'\d+-\d+\.txt', 'N', m.call('run', cmd=cmd, cwd=top, timeout_ms=20000, t=60))
+    def differ(a, b):
+        if a == b: return
         i = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), 0)
-        bad.append((cmd, a[max(0, i - 40):], b[max(0, i - 40):]))
+        return cmd, a[max(0, i - 40):], b[max(0, i - 40):]
+    r = base.check(cmd, run(off), run(on), differ)
+    if r: bad.append(r)
 for i in range(0, len(W), 1):
     pair('python show.py ' + shlex.quote(W[i]))
 for w in W[:130] + W[-60:]: pair('export ZZ=' + shlex.quote(w) + '; python show.py x')
 off.close(); on.close()
 rows = stats_rows(STATS)
 for x in bad[:30]: print('DIFFERENT', *(ascii(y)[:300] for y in x), sep='\n   ')
-n = len(rows)
-print(f'{n - len(bad)}/{n} the same, {sum(int(r[4]) for r in rows)} without Bash')
+n = len(rows); note = base.done()
+print(f'{n - len(bad)}/{n} the same, {sum(int(r[4]) for r in rows)} without Bash {note}')
 sys.exit(bool(bad))

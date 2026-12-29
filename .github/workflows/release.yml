@@ -92,9 +92,19 @@ jobs:
           git config core.autocrlf false
           git fetch -q --depth 1 https://github.com/anomalyco/blood $BLOOD_COMMIT
           git checkout -q FETCH_HEAD
+      # What Git Bash and gawk answer in the tests, so that they need not run again: see Baselines in tests/mcp_client.py.
+      # Each file in it says which tools and which test it is from, so those of an older key are safe to start from.
+      - id: baselines
+        run: echo "tools=$({ git --version; /usr/bin/gawk --version | head -1; python --version; } | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: .blood/baselines
+          key: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-${{ hashFiles('tests/**') }}
+          restore-keys: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-
       - name: Build, test and package
         env:
           BLOOD_SRC: C:\blood-src
+          BLOODSH_BASELINE_CACHE: .blood/baselines
         run: |
           blood -V; clang --version | head -1; git --version; /usr/bin/gawk --version | head -1
           sh package.sh
