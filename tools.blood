@@ -6,7 +6,7 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 42] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
+const PROGRAMS: [str; 50] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc"]
 const OWN: [str; 34] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf"]
 
 pub fn known(name: str) -> bool {
@@ -462,9 +462,10 @@ priv fn sed_has_F(s: str) -> bool {
     false
 }
 
-/// In `--bloody` mode, the bundled Blood tool for a Git tool of the same job, or `path` itself. `grep` and
-/// `sort` are not among them: bgrep as grep does not keep grep's output, and bsort will not start where the
-/// write path starts its programs, so ours and Git's still answer for those.
+/// In `--bloody` mode, the bundled Blood tool for a Git tool of the same job, or `path` itself. `grep` is
+/// not among them: bgrep as grep does not keep grep's output, so ours still answers for it. `sort` is:
+/// bsort as `tools/bloody/sort.exe` takes words as a Windows program (see `of_bloody`), on the quick
+/// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`).
 priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     if !ctx.sh.bloody || ctx.sh.tools == "" { return path.clone() }
     let flat = path.replace("\\", "/")
@@ -473,6 +474,8 @@ priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     let want = ""
     match base {
         "sed.exe" => want = "bloody\\sed.exe",
+        "sort.exe" => want = "bloody\\sort.exe",
+        "sha256sum.exe" => want = "bloody\\bhash.exe",
         "diff.exe" => want = "bloody\\diff.exe",
         "wc.exe" => want = "bloody\\wc.exe",
         "du.exe" => want = "bloody\\du.exe",
@@ -487,10 +490,60 @@ priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     if std.sys.Fs.exists(b) catch { _ => false } { b } else { path.clone() }
 }
 
+/// A word for a bundled Blood tool, which is a Windows program: a path Bash writes as `/c/x` or `/tmp/x`
+/// is `C:\\x` or the temp folder for it, or the word stands as written (a pattern, a script, a flag).
+pub fn bloody_path(ctx: Ctx, p: str) -> str needs { std.sys.Fs, Info } {
+    if p == "/dev/null" { return "nul" }
+    if p == "/tmp" || p.starts_with("/tmp/") { return winpath(ctx, p) catch { _ => p.clone() } }
+    let b = std.bytes.of_str(p)
+    if b.len() > 2 && b[0] == '/' && letter(b[1]) && b[2] == '/' { if as_given(p) is .Some(v) { return v } }
+    p.clone()
+}
+
+pub fn bloody_arg(ctx: Ctx, a: str) -> str needs { std.sys.Fs, Info } {
+    let p = bloody_path(ctx, a)
+    if p != a { return p }
+    let b = std.bytes.of_str(a)
+    let eq = std.bytes.find_byte(b, 0, b.len(), '=')
+    if eq > 0 && eq + 1 < b.len() {
+        let rest = a[eq + 1..].clone()
+        let c = bloody_path(ctx, rest)
+        if c != rest { return "${a[..eq + 1]}$c" }
+    }
+    if a.starts_with("-o/") || a.starts_with("-o\\") {
+        let rest = a[2..].clone()
+        let c = bloody_path(ctx, rest)
+        if c != rest { return "-o$c" }
+    }
+    a.clone()
+}
+
 /// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
 pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let args = real_args(ctx, given)?
     let exe = bloody_exe(ctx, path)
+    let used_bloody = exe != path
+    if used_bloody && exe.ends_with("\\bhash.exe") {
+        // `bhash --sha256` for a `sha256sum` of Git's that ours skipped (its flags): only the flags bhash
+        // understands, `--binary`/`-b` dropped (it is the only thing Git's does on Windows anyway).
+        let ok = true
+        let more: Vec<str> = [args[0].clone(), "--sha256"]
+        for a in args[1..] {
+            if a == "-b" || a == "--binary" { continue }
+            if a == "-c" || a == "--check" || a == "-q" || a == "--quiet" { more.push(a.clone()); continue }
+            if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") {
+                let kept = "-"
+                let bad = false
+                for c in std.bytes.of_str(a[1..].clone()) { if c == 'b' { continue } else if c == 'c' || c == 'q' { kept.push_byte(c) } else { bad = true } }
+                if bad || kept == "-" { ok = false; break }
+                more.push(kept.clone()); continue
+            }
+            if a.starts_with("-") && a != "-" { ok = false; break }
+            more.push(a.clone())
+        }
+        if ok { args = more } else { exe = path.clone() }
+    }
+    if exe != path { let made: Vec<str> = [args[0].clone()]; for a in args[1..] { made.push(bloody_arg(ctx, a)) }; args = made }
     let c = std.sys.command(exe)
     let size: u64 = 0
     for a in args[1..] { size += a.len() + 3; if !exe.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
@@ -509,7 +562,7 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
         let had = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; .None } }
         if had is .Some(r) {
             if r.truncated || (r.stderr.len() > 0 && !quiet) { fail Skip {} }
-            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), noise: r.stderr.len() > 0 }
+            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), noise: r.stderr.len() > 0, bloody: exe != path }
         }
     }
     // Output goes to a file so that writing the input can never wait on it.
@@ -526,7 +579,7 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
         std.sys.Fs.read_into("$log.err", mut err)?
     } catch { _ => fail Skip {} }
     if err.len() > 0 && !quiet { fail Skip {} }
-    Out { data: move out, code, noise: err.len() > 0 }
+    Out { data: move out, code, noise: err.len() > 0, bloody: exe != path }
 }
 
 /// The same in a sandbox. Nobody there can open the pipes that Blood makes, so nothing has run yet; ours have no name.

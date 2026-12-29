@@ -152,7 +152,7 @@ code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
 check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
 check('shell: Pi has it, and the rest is as it was', load(PI) == {**pi, 'shellPath': SH}, get(PI))
-check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe', r'tools\jq.exe', r'tools\bloody\sed.exe', r'tools\bloody\bsort.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
+check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe', r'tools\jq.exe', r'tools\bloody\sed.exe', r'tools\bloody\sort.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
 check('shell: no app got an MCP server', run(env, '--list')[1] == 'opencode: ready\nPi: ready\n' and not os.path.exists(at(r'.config\opencode\AGENTS.md')))
 U = lambda p: p.replace('\\', '/')
 kept = {U(OC): {'key': 'shell', 'was': oc['shell']}, U(PI): {'key': 'shellPath', 'absent': True}}

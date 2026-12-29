@@ -27,4 +27,15 @@ test "stats add up" {
     assert s.contains("67% without Bash (4 of 6), 20 ms median / 20 ms p95")
     assert show_stats(text, 15, "24h").contains("1 commands in 1 calls")
     assert show_stats("", 0, "all").contains("Nothing yet")
+    assert !s.contains("Bloody tools:")
+}
+
+test "bloody counts ride along, and lines without one still read" {
+    let n = Note { at: 5, client: "claude-code", project: "shop", jobs: 2, quick: 1, failed: 0, stopped: 0, cut: 0, raw: 900, sent: 30, ms: 7, bloody: 1 }
+    let .Some(r) = read_note(n.line()) else { assert false; return }
+    assert r.bloody == 1
+    assert r.line() == n.line()
+    let .Some(old) = read_note("5\tclaude-code\tshop\t2\t1\t0\t0\t0\t900\t30\t7") else { assert false; return }
+    assert old.bloody == 0
+    assert show_stats(n.line(), 0, "all").contains("Bloody tools:")
 }

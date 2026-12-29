@@ -211,6 +211,10 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if s.write.len() > 0 && (name == "grep" || name == "rg" || name == "find" || name == "ls" || name == "du") { for w in s.words[1..] { if (fixed(w) ?? "-r").starts_with("-") && (fixed(w) ?? "-r").contains("r") { return "$name that may read the file it writes" } } }
             if writer(s) {
                 if s.to_err || (p.steps.len() > 1 && name == "sed") { return "$name in a pipeline" }
+            } else if is_archive(name) && !archive_readonly(s.words) {
+                // An archive command that writes (`tar -xf`, `gzip file`): ours runs it in-process on
+                // the write path, like `sed -i` but without going through write_tool.
+                if s.to_err { return "$name >&2" }
             } else if tees(s) {
                 if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return "tee in this place" }
             } else if starts(s) {
@@ -506,7 +510,7 @@ priv fn bash_does(ctx: Ctx, script: str, cwd: str, mut st: State, tag: str, mut 
 const NESTED: str = "a program or a write inside $$(...)"
 
 /// Those we have ourselves that only read, are no part of Bash and never start anything: Git has them as programs.
-const REAL: [str; 35] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
+const REAL: [str; 43] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
 
 /// Whether Git's own program can take over a step that ours can't do. Only for a shell: over MCP Bash has a way of its own.
 priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
@@ -519,7 +523,7 @@ priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
     // `sort --compress-program=sh`
     for w in s.words[1..] { if (fixed(w) ?? "").starts_with("--c") && name == "sort" { return false } }
     let exe = find_exe(ctx.sh, name, ctx.cwd) ?? return false
-    of_git(ctx.sh, exe)
+    of_real(ctx.sh, exe)
 }
 
 /// Whether it is a `sed` or `awk` of Git's for input that is too much for ours.
@@ -630,7 +634,7 @@ priv fn stops(s: Step) -> bool {
 /// `errs` is what stderr had at `mark`, if that is kept apart. `boxes` says how many loops around this one have their
 /// output kept for a file or for nobody, `each` the exit codes of the steps so far, `made` how many names were made up, and `ahead` how many lines stand before
 /// what is left for Bash. `slow` says that it is counted by `Info.slow`.
-struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0, boxes: u64 = 0, made: u64 = 0, files: u64 = 0, ahead: u64 = 0, why: str = "", hot: Vec<str> = [], slow: bool = false, begun: u64 = 0, swaps: Vec<Swap> = [], each: Vec<u64> = [], fds: Vec<(str, str)> = [] }
+struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0, boxes: u64 = 0, made: u64 = 0, files: u64 = 0, ahead: u64 = 0, why: str = "", hot: Vec<str> = [], slow: bool = false, begun: u64 = 0, swaps: Vec<Swap> = [], each: Vec<u64> = [], fds: Vec<(str, str)> = [], bloody: bool = false }
 
 /// A `$(...)` of the line that has run already, and what stands for it when Bash takes over.
 struct Swap { at: u64, to: u64, text: str }
@@ -654,6 +658,7 @@ pub fn run_writes(ctx: Ctx, src: str, list: Vec<Chain>, mut st: State, mut input
     if g.slow { let _ = Info.slow(-1) }
     wrote = g.wrote
     because = g.why
+    if g.bloody { st.bloody_used = true }
     if rest == "" { return "" }
     // All of what comes first is on one line, and as many empty ones are before it as there were lines: Bash
     // names the line in what it says.
@@ -1398,8 +1403,8 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 let fast = ctx.sh.mode == "quick"
                 let prog = if (fixed(q.words[0]) ?? "") == "timeout" && q.words.len() > 2 { fixed(q.words[2]) ?? "" } else { fixed(q.words[0]) ?? "" }
                 let git = false
-                if find_exe(here.sh, prog, here.cwd) is .Some(e) { git = of_git(here.sh, e) }
-                if git { git_row = true; if ctx.sh.client == 0 && ctx.sh.raw && !ctx.sh.strict { fail Skip { why: "$prog without a daemon" } } }
+                if find_exe(here.sh, prog, here.cwd) is .Some(e) { git = of_real(here.sh, e) }
+                if git { git_row = true; if ctx.sh.client == 0 && ctx.sh.raw && !ctx.sh.strict && of_git(here.sh, find_exe(here.sh, prog, here.cwd) ?? prog) { fail Skip { why: "$prog without a daemon" } } }
                 for name in own.gone { if value(own, name) is .None { env.push(name.clone()) } }
                 for name in own.shared {
                     let raw = value(own, name) ?? continue
@@ -1497,7 +1502,12 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 p.steps[k].real = true
                 continue
             }
-        } else if k == 0 { run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)? } else {
+            // An archive command that writes changed things, so nothing may run again after a failure.
+            if s.words.len() > 0 && is_archive(fixed(s.words[0]) ?? "") && !archive_readonly(s.words) { g.wrote = true }
+        } else if k == 0 {
+            run_act(here, s, mut own, mut input, false, "$tag-$k", mut made)?
+            if s.words.len() > 0 && is_archive(fixed(s.words[0]) ?? "") && !archive_readonly(s.words) { g.wrote = true }
+        } else {
             let next = Input { data: move data, feed: .Pipe }
             run_act(here, s, mut own, mut next, false, "$tag-$k", mut made)?
         }
@@ -1627,7 +1637,7 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
 }
 
 /// Adds the programs to `run`, or fails before any of them starts.
-priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64, each: bool) needs { std.sys.Fs, Info } fails { Skip } {
+priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64, each: bool, mut g: Got) needs { std.sys.Fs, Info } fails { Skip } {
     let fast = ctx.sh.mode == "quick"
     for r in ran {
         let with = ctx.clone()
@@ -1635,8 +1645,9 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         let given: Vec<str> = []
         let size: u64 = 0
         let git = false
-        if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e) }
-        for a in r.args[1..] { if git { given.push(a.clone()); size += a.len() + 3; continue }; given.push(if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
+        let real = false
+        if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e); if of_bloody(ctx.sh, e) { g.bloody = true } }
+        for a in r.args[1..] { if git { given.push(a.clone()); size += a.len() + 3; continue }; if real { given.push(bloody_arg(with, a)); size += a.len() + 3; continue }; given.push(if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
         let exe = ""
         if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { exe = e } else {
             given = batch(with.sh, r.args[0], ctx.cwd, given) ?? fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" }
@@ -1677,7 +1688,7 @@ priv fn launch_far(ctx: Ctx, all: Vec<Start>, input: Input, file: str, to: str, 
     let run = Info.row(ctx.sh.client, std.bytes.of_str(from), std.bytes.of_str(to.replace("/", "\\")), std.bytes.of_str(says))
     if run == 0 { fail Skip {} }
     let code = std.buf.filled<u64>(1, 1)
-    try { line_up(ctx, run, ran, base, limit, st.tells && ran.len() > 1)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { late, lost, why } } }
+    try { line_up(ctx, run, ran, base, limit, st.tells && ran.len() > 1, mut g)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { late, lost, why } } }
     if Info.go(run, []) == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut code, 0, 1)); fail Skip { lost: true, why: "nobody waits for it" } }
     g.wrote = true
     if to == "|" { let _ = listen(ctx, run, stop, ctx.until, "$tag-s", mut made) }
@@ -1722,7 +1733,7 @@ priv fn launch_row(ctx: Ctx, ran: Vec<Start>, add: str, input: Input, piped: boo
     let run = Info.row(0, std.bytes.of_str(if input.feed is .None { "" } else { "|" }), std.bytes.of_str(if one_file { "$add$log.err" } else { "|" }), std.bytes.of_str("${if one_file { add } else { "=" }}$log.err"))
     if run == 0 { fail Skip {} }
     let left_code = std.buf.filled<u64>(ROW_MOST + 1, 1)
-    try { line_up(ctx, run, ran, ctx.sh.direct, 0, false)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { late, lost, why } } }
+    try { line_up(ctx, run, ran, ctx.sh.direct, 0, false, mut g)? } catch { Skip { late, lost, why } => { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { late, lost, why } } }
     let went = Info.go(run, input.data.view_of())
     if went == 0 { let _ = Info.close(run, 0, mut std.buf.slice_mut<u64>(mut left_code, 0, 1)); fail Skip { why: "it did not start" } }
     g.wrote = true
@@ -1761,9 +1772,11 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let given: Vec<str> = []
     let fast = ctx.sh.mode == "quick"
     let git = false
-    if find_exe(ctx.sh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e) }
+    let real = false
+    if find_exe(ctx.sh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
     for a in args[from + 1..] {
         if git { given.push(a.clone()); continue }
+        if real { given.push(bloody_arg(ctx, a)); continue }
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
     }
     let exe = ""
@@ -1771,6 +1784,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
         given = batch(ctx.sh, args[from], ctx.cwd, given) ?? fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" }
         exe = shell_of_windows(ctx.sh)
     }
+    if of_bloody(ctx.sh, exe) { g.bloody = true }
     if input.data.len() > FEED_MOST { fail Skip {} }
     let c = std.sys.command(exe)
     let size: u64 = 0

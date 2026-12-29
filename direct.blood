@@ -148,6 +148,20 @@ pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.F
 /// Our own shell takes them the same way.
 pub fn of_git(sh: Shell, exe: str) -> bool { exe.starts_with("${sh.unix}\\") || (sh.own != "" && exe == sh.own) }
 
+/// Whether this is a bundled Blood tool of ours (`tools` or `tools/bloody` beside bloodsh.exe), in
+/// `--bloody` mode where those folders come first in PATH. They are Windows programs: they take words as
+/// written (MSVC quoting), never the MSYS2 quoting Git's own programs take.
+pub fn of_bloody(sh: Shell, exe: str) -> bool {
+    if !sh.bloody || sh.tools == "" { return false }
+    let e = std.text.ascii_lower_str(exe.replace("\\", "/"))
+    let t = std.text.ascii_lower_str(sh.tools.replace("\\", "/"))
+    while t.ends_with("/") { t = t[..t.len() - 1].clone() }
+    e.starts_with("$t/bloody/") || e.starts_with("$t/")
+}
+
+/// A real program that may take over a step: Git's own, our nested shell, or a bundled Blood tool.
+pub fn of_real(sh: Shell, exe: str) -> bool { of_git(sh, exe) || of_bloody(sh, exe) }
+
 /// Those of them that may start here. Shells are no programs like others, `ps` and `tty` show who started them, and
 /// some start what is only for Bash.
 priv fn may_be_git(sh: Shell, name: str) -> bool {

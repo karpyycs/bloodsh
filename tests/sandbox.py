@@ -98,6 +98,10 @@ try:
                       ('mkdir -p d/e && cp f.txt d/e && ls d/e && rm -r d', (0, 'f.txt\n', '')), ("ls -l f.txt | awk '{print $3, $4, $5}'", (0, 'Me Us 6\n', ''))):
         got = run(a, cmd, {'LOCALAPPDATA': os.path.join(top, 'local')}); check(cmd, got == want, got)
     got = run(a, 'declare -A m; m[a]=1'); check('what needs Bash is refused', got[0] == 199 and 'associative arrays' in got[2], got)
+    got = run(a, 'tar -czf f.tgz f.txt && tar -tzf f.tgz && mkdir -p x && tar -xzf f.tgz -C x && cat x/f.txt', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar', got == (0, 'f.txt\nhi\nyo\n', ''), got)
+    got = run(a, 'gzip -k f.txt && ls && zcat f.txt.gz', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: gzip', got == (0, 'f.tgz\nf.txt\nf.txt.gz\ntmp\nx\nhi\nyo\n', ''), got)
+    got = run(a, "printf 'zz\\n' | zstd -c | zstdcat", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: zstd', got == (0, 'zz\n', ''), got)
+    got = run(a, 'tar --zstd -cf f.tar.zst f.txt && tar -tf f.tar.zst', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar --zstd', got == (0, 'f.txt\n', ''), got)
     out = os.path.join(top, 'out.txt')
     for cmd in (f"echo bad > '{slashes(out)}'", f"cp f.txt '{slashes(out)}'"):
         got = run(a, cmd); check('nothing is written outside: ' + cmd[:8], got[0] != 0 and not os.path.exists(out), got)

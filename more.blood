@@ -15,7 +15,7 @@ pub fn more_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
         "base64" => base64(ctx, args, input)?,
         "cmp" | "diff" => alike(ctx, args)?,
         "paste" => paste(ctx, args, input)?,
-        "md5sum" | "sha1sum" | "sha256sum" => sums(ctx, args, input)?,
+        "md5sum" | "sha1sum" | "sha256sum" | "sha512sum" => sums(ctx, args, input)?,
         "date" => date(ctx, args),
         "stat" => stat_as(ctx, args)?,
         "du" => du(ctx, args)?,
@@ -23,6 +23,7 @@ pub fn more_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
         "which" => which(ctx, args),
         "command" => if args.len() > 2 && args[1] == "-v" { which(ctx, args) } else { fail Skip {} },
         "sleep" => sleep(ctx, args)?,
+        "tar" | "gzip" | "gunzip" | "zcat" | "zstd" | "unzstd" | "zstdcat" => archive_tools(ctx, args, input)?,
         _ => .None,
     }
 }
@@ -230,12 +231,12 @@ priv fn base64(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> 
     good(move out)
 }
 
-/// `cmp` and `diff` of two files that are the same, and `cmp -s` of any two. How they differ is for the real ones.
-priv fn alike(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
+/// `cmp` of two files, and `cmp -s` of any two. How they differ beyond the first byte is the real one's.
+priv fn cmp_in(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
     let hush = false
     let files: Vec<str> = []
     for a in args[1..] {
-        if a == "-s" && args[0] == "cmp" { hush = true } else if a.starts_with("-") { if args[0] == "cmp" || (a != "-u" && a != "-q" && a != "-r" && a != "-w" && a != "-b") { return .None } } else { files.push(a.clone()) }
+        if a == "-s" { hush = true } else if a.starts_with("-") { return .None } else { files.push(a.clone()) }
     }
     if files.len() != 2 { return .None }
     for f in files { if f == "-" || what_is(ctx, f)? != "" { return .None } }
@@ -248,12 +249,167 @@ priv fn alike(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fail
         let i: u64 = 0
         while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
         // How it says that one ends first is for the real one.
-        if args[0] != "cmp" || args.len() != 3 || i >= x.len() || i >= y.len() { return .None }
+        if args.len() != 3 || i >= x.len() || i >= y.len() { return .None }
         let out = std.bytes.Bytes.new()
         out.push_str("${files[0]} ${files[1]} differ: char ${i + 1}, line ${std.bytes.count_byte(x[..i], '\n') + 1}\n")
         return .Some(Out { data: move out, code: 1 })
     }
     .Some(Out { data: std.bytes.Bytes.new(), code: if same { 0 } else { 1 } })
+}
+
+priv fn diff_num(s: str) -> Option<u64> {
+    if s.len() == 0 { return .None }
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) {
+        if c < '0' || c > '9' { return .None }
+        if n <= 10_000_000 { n = n * 10 + (c - '0').to_u64() }
+    }
+    .Some(n)
+}
+
+/// The file for a `diff` operand, or empty for `/dev/null`.
+priv fn diff_read(ctx: Ctx, f: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { Skip } {
+    if f == "/dev/null" { return std.bytes.Bytes.new() }
+    read(ctx, f)?
+}
+
+/// One side's `---`/`+++` label: the `--label`, or the name as written with the time GNU diff writes
+/// after it (the file's own time; the <(...) temp files have this second as theirs).
+priv fn diff_label(ctx: Ctx, name: str, given: Option<str>) -> str needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+    if given is .Some(x) { return x.clone() }
+    let when = std.sys.Clock.wall()
+    if fd_file(ctx, name) is .None && name != "/dev/null" {
+        let s = std.sys.Fs.stat(winpath(ctx, name)?) catch { _ => fail Skip {} }
+        if !(s.kind is .File) { fail Skip {} }
+        when = s.modified
+    } else {
+        when.ns = when.ns / 1_000_000_000 * 1_000_000_000
+    }
+    let off = std.sys.Clock.zone_offset(when) catch { _ => fail Skip {} }
+    let m = off.abs().to_u64() / 60
+    "$name\t${std.time.format_civil(std.time.at_offset(when, off), "%F %T.%N")} ${if off < 0 { "-" } else { "+" }}${two(m / 60)}${two(m % 60)}"
+}
+
+priv fn diff_range(mut out: std.bytes.Bytes, lo: u64, hi: u64) {
+    out.push_u64(if lo == hi { lo } else { lo + 1 })
+    if hi - lo > 1 {
+        out.push_byte(',')
+        out.push_u64(hi)
+    }
+}
+
+priv fn diff_normal(mut out: std.bytes.Bytes, a: [u8], b: [u8], c: diff.Comparison, h: diff.Section) {
+    diff_range(mut out, h.a0, h.a1)
+    out.push_byte(if h.a0 == h.a1 { 'a' } else if h.b0 == h.b1 { 'd' } else { 'c' })
+    diff_range(mut out, h.b0, h.b1)
+    out.push_byte('\n')
+    let w = diff.Rows.new()
+    let _ = w.push(mut out, a, c.left, h.a0, h.a1, "< ", .Removed, diff.Presentation {}, std.u64.MAX)
+    if h.a0 < h.a1 && h.b0 < h.b1 { out.push_str("---\n") }
+    let w2 = diff.Rows.new()
+    let _ = w2.push(mut out, b, c.right, h.b0, h.b1, "> ", .Added, diff.Presentation {}, std.u64.MAX)
+}
+
+/// `diff` in-process (pkg/diff): normal and unified output and `-q`, with `-i`/`-b`/`-w`/`-B`, `--label`
+/// and `-U N`. Anything pkg/diff would not write byte for byte as GNU diff does returns `.None`: the
+/// real diff (bdiff in `--bloody`, Git's otherwise) answers then, with the same exit codes.
+priv fn diff_in(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+    let unified = false
+    let brief = false
+    let icase = false
+    let change_space = false
+    let all_space = false
+    let blank = false
+    let context: u64 = 3
+    let labels: Vec<str> = []
+    let files: Vec<str> = []
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "--" {
+            while i < args.len() { files.push(args[i].clone()); i += 1 }
+            break
+        }
+        if !a.starts_with("-") || a == "-" { files.push(a); continue }
+        if a.starts_with("--") {
+            if a == "--brief" { brief = true } else if a == "--ignore-case" { icase = true } else if a == "--ignore-space-change" { change_space = true } else if a == "--ignore-all-space" { all_space = true } else if a == "--ignore-blank-lines" { blank = true } else if a == "--unified" { unified = true } else if a == "--label" {
+                if i >= args.len() { return .None }
+                labels.push(args[i].clone()); i += 1
+            } else if a.starts_with("--unified=") {
+                unified = true
+                context = diff_num(a[10..].clone()) ?? return .None
+            } else if a.starts_with("--label=") {
+                labels.push(a[8..].clone())
+            } else { return .None }
+            continue
+        }
+        let b = std.bytes.of_str(a)
+        let j: u64 = 1
+        while j < b.len() {
+            let c = b[j]
+            if c == 'q' { brief = true } else if c == 'i' { icase = true } else if c == 'b' { change_space = true } else if c == 'w' { all_space = true } else if c == 'B' { blank = true } else if c == 'u' { unified = true } else if c == 'U' {
+                unified = true
+                let rest = a[j + 1..].clone()
+                if rest.len() > 0 { context = diff_num(rest) ?? return .None; j = b.len() } else {
+                    if i >= args.len() { return .None }
+                    context = diff_num(args[i].clone()) ?? return .None
+                    i += 1
+                }
+            } else if c == 'L' {
+                let rest = a[j + 1..].clone()
+                if rest.len() > 0 { labels.push(rest); j = b.len() } else {
+                    if i >= args.len() { return .None }
+                    labels.push(args[i].clone()); i += 1
+                }
+            } else { return .None }
+            j += 1
+        }
+    }
+    if files.len() != 2 { return .None }
+    if labels.len() != 0 && labels.len() != 2 { return .None }
+    if labels.len() > 0 && !unified && !brief { return .None }
+    for f in files { if f == "-" { return .None }; if f != "/dev/null" && what_is(ctx, f)? != "" { return .None } }
+    let a = diff_read(ctx, files[0])?
+    let b = diff_read(ctx, files[1])?
+    if std.bytes.eq(a.view_of(), b.view_of()) { return .Some(Out { data: std.bytes.Bytes.new(), code: 0 }) }
+    // Binary files differ in words of their own: the real diff says them.
+    if diff.is_binary(a.view_of()) || diff.is_binary(b.view_of()) { return .None }
+    let opts = diff.Options { space: if all_space { .All } else if change_space { .Change } else { .Exact }, ignore_case: icase, ignore_blank: blank }
+    let c = diff.compare(a.view_of(), b.view_of(), opts, if unified { context } else { 0 })
+    if !c.changed(a.view_of(), b.view_of()) { return .Some(Out { data: std.bytes.Bytes.new(), code: 0 }) }
+    let out = std.bytes.Bytes.new()
+    if brief {
+        // With labels, GNU names the labels here too.
+        let n1 = if labels.len() == 2 { labels[0].clone() } else { files[0].clone() }
+        let n2 = if labels.len() == 2 { labels[1].clone() } else { files[1].clone() }
+        out.push_str("Files $n1 and $n2 differ\n")
+        return .Some(Out { data: move out, code: 1 })
+    }
+    if unified {
+        let la = diff_label(ctx, files[0], if labels.len() == 2 { .Some(labels[0].clone()) } else { .None })?
+        let lb = diff_label(ctx, files[1], if labels.len() == 2 { .Some(labels[1].clone()) } else { .None })?
+        let ba = std.bytes.Bytes.new()
+        ba.push_str(la)
+        let bb = std.bytes.Bytes.new()
+        bb.push_str(lb)
+        diff.push_title(mut out, "--- ", ba.view_of(), false)
+        diff.push_title(mut out, "+++ ", bb.view_of(), false)
+        let at: u64 = 0
+        while c.next(a.view_of(), b.view_of(), context, mut at) is .Some(h) {
+            let w = diff.Unified.new()
+            let _ = w.push(mut out, a.view_of(), b.view_of(), c, h, 0, diff.Presentation {}, std.u64.MAX)
+        }
+    } else {
+        let at: u64 = 0
+        while c.next(a.view_of(), b.view_of(), 0, mut at) is .Some(h) { diff_normal(mut out, a.view_of(), b.view_of(), c, h) }
+    }
+    .Some(Out { data: move out, code: 1 })
+}
+
+/// `cmp` and `diff` of two files.
+priv fn alike(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+    if args[0] == "cmp" { cmp_in(ctx, args)? } else { diff_in(ctx, args)? }
 }
 
 priv fn tac(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } fails { Skip } {
@@ -311,6 +467,7 @@ priv fn sums(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
         match args[0] {
             "md5sum" => for x in std.crypto.md5(b) { hex(x, mut s) },
             "sha1sum" => for x in std.crypto.sha1(b) { hex(x, mut s) },
+            "sha512sum" => for x in std.crypto.sha512(b) { hex(x, mut s) },
             _ => for x in std.crypto.sha256(b) { hex(x, mut s) },
         }
         s.push(" *$f\n")

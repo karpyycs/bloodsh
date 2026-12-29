@@ -1040,4 +1040,93 @@ echo $(echo ${qqx:?need it}); echo rc=$?
 echo ${qqx:?need it} | cat; echo rc=$?
 %%
 set -o pipefail; echo ${qqx:?need it} | cat; echo rc=$?
-
+%%
+unset qqx; echo "${qqx:=def}"; echo "$qqx"
+%%
+qqx=; echo "${qqx:=def}"; echo "<$qqx>"
+%%
+qqx=; echo "${qqx=def}"; echo "<$qqx>"
+%%
+qqx=v; echo "${qqx:=def} ${qqx=other}"; echo "$qqx"
+%%
+set -u; echo "${qqx:=zz}"; echo "$qqx"
+%%
+set -u; qqx=; echo "${qqx=zz}"; echo "<$qqx>"
+%%
+echo "${qqx:=a b}"; echo "$qqx"
+%%
+printf 'hi\n' | sha512sum
+%%
+sha512sum a.txt | cut -c1-16
+%%
+diff a.txt b.txt; echo $?
+%%
+diff a.txt a.txt; echo $?
+%%
+diff -q a.txt b.txt; echo $?
+%%
+diff -q a.txt a.txt; echo $?
+%%
+diff --brief a.txt b.txt; echo $?
+%%
+diff --label=A --label=B -u a.txt b.txt; echo $?
+%%
+diff -U1 --label=A --label=B a.txt b.txt; echo $?
+%%
+diff -U0 --label=A --label=B a.txt b.txt; echo $?
+%%
+diff --unified=2 --label=A --label=B a.txt b.txt; echo $?
+%%
+diff -u --label=A --label=B <(printf 'x\ny\n') <(printf 'x\nz\n'); echo $?
+%%
+diff <(printf 'x\ny\n') <(printf 'x\nz\n'); echo $?
+%%
+diff -q <(printf 'x\n') <(printf 'y\n'); echo $?
+%%
+diff <(echo a) <(echo a); echo $?
+%%
+printf '' > e1; printf 'x\n' > e2; diff e1 e2; echo $?
+%%
+printf '' > e1; printf 'x\n' > e2; diff -u --label=E1 --label=E2 e1 e2; echo $?
+%%
+printf '' > e1; printf '' > e2; diff e1 e2; echo $?
+%%
+printf 'x' > e1; printf 'x\n' > e2; diff e1 e2; echo $?
+%%
+printf 'x' > e1; printf 'x\n' > e2; diff -u --label=E1 --label=E2 e1 e2; echo $?
+%%
+printf 'X\n' > e1; printf 'x\n' > e2; diff -i e1 e2; echo $?
+%%
+printf 'X\n' > e1; printf 'x\n' > e2; diff -i -u --label=E1 --label=E2 e1 e2; echo $?
+%%
+printf 'x  y\n' > e1; printf 'x y\n' > e2; diff -b e1 e2; echo $?
+%%
+printf 'x  y\n' > e1; printf 'x y\n' > e2; diff -w e1 e2; echo $?
+%%
+printf 'x  y\nz\n' > e1; printf 'x y\nz\n' > e2; diff -b -u --label=E1 --label=E2 e1 e2; echo $?
+%%
+printf 'x  y\nz\n' > e1; printf 'x y\nz\n' > e2; diff -w -u --label=E1 --label=E2 e1 e2; echo $?
+%%
+printf 'a\n\nb\n' > e1; printf 'a\nb\n' > e2; diff -B e1 e2; echo $?
+%%
+printf 'a\n\nb\n' > e1; printf 'a\nb\n' > e2; diff e1 e2; echo $?
+%%
+diff /dev/null a.txt; echo $?
+%%
+diff a.txt /dev/null; echo $?
+%%
+diff -u --label=A --label=B /dev/null a.txt; echo $?
+%%
+printf 'a\nZ\nb\nc\nd\ne\nf\n' > e1; printf 'a\nz\nb\nc\nd\nE\nf\n' > e2; diff -i -U1 --label=E1 --label=E2 e1 e2; echo $?
+%%
+diff -qu --label=A --label=B a.txt b.txt; echo $?
+%%
+diff -iu --label=A --label=B a.txt b.txt; echo $?
+%%
+cmp a.txt b.txt; echo $?
+%%
+cmp -s a.txt b.txt; echo $?
+%%
+printf 'x\n' | gzip -c | gunzip -c; echo $?
+%%
+printf 'x\n' | gzip -c | zcat; echo $?

@@ -40,6 +40,8 @@ pub struct Out {
     cwd: str = ""
     /// It changed something, so it must not run again.
     wrote: bool = false
+    /// A bundled Blood tool ran for it (`--bloody`), for the stats.
+    bloody: bool = false
     /// Why Bash has to go on.
     why: str = ""
     /// The words after `$0` by now, for Bash too.
@@ -71,6 +73,8 @@ struct State {
     /// `set -e`, `-u` and `-o pipefail`. While `calm` a failure ends nothing: in an `if`, or before `&&`.
     exits: bool = false
     sure: bool = false
+    /// A step of this line ran via a bundled Blood tool.
+    bloody_used: bool = false
     whole_pipe: bool = false
     calm: u64 = 0
     /// How many loops we are in, and why it does not go on here: 1 `break`, 2 `continue`, 3 `exit`, 4 `return`.
@@ -179,7 +183,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
             let fine = try { run_list(ctx, list, mut st, mut input, "", mut out)?; true } catch { Skip { late: l, .. } => { if l { late = true }; l } }
             if fine {
                 flush_early(mut st, mut out)
-                return Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, apart: st.errs.clone(), why: because, args: st.args.clone() }
+                return Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, bloody: st.bloody_used, apart: st.errs.clone(), why: because, args: st.args.clone() }
             }
             input = again
             st = before
@@ -198,7 +202,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
         } else if l { late = true } else { fail Skip { why } }
     } }
     flush_early(mut st, mut out)
-    Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, apart: st.errs.clone(), why: because, args: st.args.clone() }
+    Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, bloody: st.bloody_used, apart: st.errs.clone(), why: because, args: st.args.clone() }
 }
 
 pub fn nothing() -> Input { Input { data: std.bytes.Bytes.new(), feed: .None } }
@@ -249,7 +253,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
-                } else { known(name) }
+                } else if is_archive(name) { archive_readonly(s.words) } else { known(name) }
             } else { false },
             .Group { body, .. } => all_known(body),
             .For { words, body, .. } => { let fine = all_known(body); for w in words { if !known_bits(w.bits) { fine = false } }; fine },
@@ -334,7 +338,7 @@ priv fn uses_bits(bits: Vec<Bit>, mut reads: Vec<str>, mut sets: Vec<str>) {
             .Text { .. } => {},
             .Var { name, .. } => reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }),
             .Size { name } => uses_name(name, mut reads, mut sets),
-            .Cut { name, op, text, to, .. } => { uses_name(name, mut reads, mut sets); if op == ":" { uses_sum(text, mut reads, mut sets); uses_sum(to, mut reads, mut sets) } },
+            .Cut { name, op, text, to, .. } => { uses_name(name, mut reads, mut sets); if op == ":=" || op == "=" { let k = std.bytes.find_byte(std.bytes.of_str(name), 0, name.len(), '['); sets.push(name[..k].clone()) }; if op == ":" { uses_sum(text, mut reads, mut sets); uses_sum(to, mut reads, mut sets) } },
             .Run { list, .. } => uses(list, mut reads, mut sets),
             .All { .. } => {},
             .Item { name, index, .. } => { reads.push(if name == "PIPESTATUS" { "?" } else { name.clone() }); uses_sum(index, mut reads, mut sets) },
@@ -413,6 +417,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
 
 /// Takes over what a part that ran beside others has set.
 priv fn keep_set(mut st: State, from: State) {
+    if from.bloody_used { st.bloody_used = true }
     for n in from.dirty { if raw_value(from, n) is .Some(v) { set_raw(mut st, n, v) } }
     for n in from.shared { if !has(st.shared, n) { st.shared.push(n.clone()) } }
     st.errs.push(from.errs)
@@ -613,6 +618,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             each.push(own.code)
             if st.tells && data.len() > SURELY_READ && k + 1 < p.steps.len() && may_stop(p, k) { fail Skip { why: "PIPESTATUS of what may not be read to its end" } }
             if own.code != 0 { worst = own.code }
+            if own.bloody_used { st.bloody_used = true }
             if k + 1 == p.steps.len() { st.each = each.clone(); st.code = if st.whole_pipe { worst } else { own.code } }
         }
         if !last || p.flip { st.calm -= 1 }
@@ -640,7 +646,7 @@ pub fn reads_all(p: Pipe) -> bool {
         let words: u64 = 0
         for x in a[1..] { if !x.starts_with("-") || x == "-" { words += 1 } }
         let ok = match a[0] {
-            "cat" | "sort" | "wc" | "uniq" | "nl" | "tac" | "tail" | "cut" | "base64" | "md5sum" | "sha256sum" => words == 0,
+            "cat" | "sort" | "wc" | "uniq" | "nl" | "tac" | "tail" | "cut" | "base64" | "md5sum" | "sha256sum" | "sha512sum" => words == 0,
             "tr" | "tee" => true,
             "sed" => words == 1 && !a[a.len() - 1].contains("q"),
             "awk" => words == 1 && !a[a.len() - 1].contains("exit"),
@@ -727,6 +733,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
                 own.loops = 0
                 own.apart = true
                 run_list(ctx, body, mut own, mut input, tag, mut out)?
+                if own.bloody_used { st.bloody_used = true }
                 st.code = own.code
                 st.errs = own.errs.clone()
             } else { run_list(ctx, body, mut st, mut input, tag, mut out)? }
@@ -1326,6 +1333,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         if !own_files(ctx, args) { if ctx.sh.nobash { none.push_bytes(input.data.view_of()[input.pos..]); input.pos = input.data.len() } else { fail Skip {} } } else { feed = .None }
     }
     let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
+    if o.bloody { st.bloody_used = true }
     if o.err != "" && !s.quiet {
         if st.strict { fail Skip {} }
         if s.silent { if st.piped && !s.merge { st.errs.push(o.err) } else { out.push_str(o.err) } } else if st.piped && !s.merge { st.errs.push(o.err); out.push_bytes(o.data.view_of()) } else { out.push_str(o.mix) }
@@ -1398,7 +1406,7 @@ priv fn own_files(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs } {
     if (args[0] == "head" || args[0] == "tail") && (before == "-n" || before == "-c") { return false }
     let plain: u64 = 0
     for a in args[1..] { if a == "-" { return false }; if !a.starts_with("-") { plain += 1 } }
-    let need: u64 = match args[0] { "sed" | "awk" | "gawk" => 2, "wc" | "cat" | "head" | "tail" | "sort" | "od" | "stat" | "md5sum" | "sha1sum" | "sha256sum" | "nl" | "ls" => 1, _ => return false }
+    let need: u64 = match args[0] { "sed" | "awk" | "gawk" => 2, "wc" | "cat" | "head" | "tail" | "sort" | "od" | "stat" | "md5sum" | "sha1sum" | "sha256sum" | "sha512sum" | "nl" | "ls" => 1, _ => return false }
     if plain < need { return false }
     let path = winpath(ctx, args[args.len() - 1]) catch { _ => return false }
     std.sys.Fs.exists(path) catch { _ => false }
@@ -1640,6 +1648,16 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
                     fail Skip { why: "$name, which is null or not set: $msg" }
                 }
                 return had ?? ""
+            }
+            if op == ":=" || op == "=" {
+                // Assign the word (plain text, as every other `Cut` here) when unset, or for `:=` when empty,
+                // and say the value: Bash's `${name:=word}`. Special and positional names cannot be assigned
+                // this way, and an array item's assignment is Bash's to do: both punt.
+                if name.contains("[") || name == "?" || name == "#" || name == "*" || name == "@" || name == "-" || name == "$" || name == "!" || name == "0" || (name.len() == 1 && name.byte(0) >= '0' && name.byte(0) <= '9') { fail Skip { why: "assigning $name" } }
+                let need = had is .None || (op == ":=" && (had ?? "").len() == 0)
+                if !need { return had ?? "" }
+                set(mut st, name, text.clone())
+                return text.clone()
             }
             if op == "-" { return if had is .Some(v) { v.clone() } else { text.clone() } }
             if op == "+" { return if had is .Some(_) { text.clone() } else { "" } }

@@ -8,11 +8,11 @@ mkdir -p tools/bloody
 patch=$PWD/tools/awk.patch
 [ -f tools/awk.exe ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && { git apply --reverse --check "$patch" 2>/dev/null || git apply "$patch"; })
 # Every Blood app that builds on Windows, beside bloodsh.exe in tools/: `jq` is always there at the
-# end of PATH, and the rest are what --bloody prefers. bsort keeps its own name: as sort.exe it would
-# stand in PATH where the write path starts its programs, and it will not start there; `sort` stays
-# bloodsh's own and Git's. bterm (a terminal), bdev and blood-tools are not PATH tools.
+# end of PATH, and the rest are what --bloody prefers. bsort ships as `bloody/sort.exe`: in --bloody
+# mode the write path starts it as a Windows program of ours (of_bloody), with words as written.
+# bterm (a terminal), bdev and blood-tools are not PATH tools.
 # Each entry is the app folder, its entry, and the name it ships under.
-bloody_tools="bgrep:bgrep.main:rg bawk2:bawk2.main:awk bjq:bjq.main:jq bsed:bsed.main:bloody/sed bdiff:bdiff.main:bloody/diff bwc:bwc.main:bloody/wc bdu:bdu.main:bloody/du bfd:bfd.main:bloody/fd bbat:bbat.main:bloody/bat bcsv:bcsv.main:bloody/bcsv btoml:btoml.main:bloody/btoml bsqlite:bsqlitecli.main:bloody/sqlite3 blood-sd:blood_sd.main:bloody/sd blood-loc:blood_loc.main:bloody/loc bfzf:bfzf.main:bloody/fzf bmd:bmd.main:bloody/bmd bbench:bbench.main:bloody/bbench bproto:bproto.main:bloody/bproto bpm:bpm.main:bloody/bpm bhash:bhash.main:bloody/bhash bsort:bsort.main:bloody/bsort"
+bloody_tools="bgrep:bgrep.main:rg bawk2:bawk2.main:awk bjq:bjq.main:jq bsed:bsed.main:bloody/sed bdiff:bdiff.main:bloody/diff bwc:bwc.main:bloody/wc bdu:bdu.main:bloody/du bfd:bfd.main:bloody/fd bbat:bbat.main:bloody/bat bcsv:bcsv.main:bloody/bcsv btoml:btoml.main:bloody/btoml bsqlite:bsqlitecli.main:bloody/sqlite3 blood-sd:blood_sd.main:bloody/sd blood-loc:blood_loc.main:bloody/loc bfzf:bfzf.main:bloody/fzf bmd:bmd.main:bloody/bmd bbench:bbench.main:bloody/bbench bproto:bproto.main:bloody/bproto bpm:bpm.main:bloody/bpm bhash:bhash.main:bloody/bhash bsort:bsort.main:bloody/sort"
 for t in $bloody_tools; do
   entry=${t#*:}; entry=${entry%%:*}
   out=$(cygpath -m "$PWD/tools/${t##*:}.exe")

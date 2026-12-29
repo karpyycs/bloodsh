@@ -88,7 +88,7 @@ def stats():
         list(pool.map(lambda i: apps[i % 2].call('run', cmd='echo hi', cwd='C:\\Windows'), range(200)))
     apps[0].call('run_batch', cmds=['seq 1 20000', 'false', 'awk "BEGIN{print 1}" | bash -c cat'], cwd='C:\\Windows')
     lines = ['\t'.join(r) for r in stats_rows(path, 201)]
-    check('one whole line per call', len(lines) == 201 and all(len(x.split('\t')) == 11 for x in lines), lines[-2:])
+    check('one whole line per call', len(lines) == 201 and all(len(x.split('\t')) == 12 for x in lines), lines[-2:])
     check('no commands in it', not re.search('echo|seq|awk', open(path).read()))
     out = show()
     check('stats page', all(x in out for x in ('203 commands in 201 calls (2 turns avoided, 1 batches', '1 failed, 0 out of time, 1 long outputs cut', 'opencode', 'antigravity', 'Windows', 'smaller')), out)

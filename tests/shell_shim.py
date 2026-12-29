@@ -227,7 +227,7 @@ def strict():
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     # Our own shell stands for Bash there.
-    OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
+    OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'trap "echo bye" EXIT': 'trap', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', './s.sh': './s.sh: ',
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
           '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
@@ -643,7 +643,7 @@ def bloody():
     """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
     # Every bundled tool is there and answers `--version` itself.
     put('b.txt', b'foo bar\nfoo\n')
-    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'bsort')]
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort')]
     for name, sub in named:
         x = os.path.join(ROOT, 'tools', sub)
         check(f'bloody: {name} is bundled', os.path.isfile(x), x)
@@ -667,16 +667,21 @@ def bloody():
     # `jq` needs no flag: it is at the end of PATH for everyone.
     # PATH is this folder alone, so a jq from elsewhere on the machine's PATH (Chocolatey's, which prints CRLF) cannot win over the bundled tools/jq.exe this is testing.
     r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"], env={'PATH': r'C:\Windows\System32'}); check('bloody: jq without it', r == (0, b'7\n', b''), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'sort --version']); check('bloody: sort is bsort', r[0] == 0 and r[1].startswith(b'bsort '), r)
+    r = run(SH, ['--strict-nobash', '-c', 'sort --version']); check('bloody: without it, sort is Git', r[0] == 0 and r[1].startswith(b'sort (GNU'), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', "printf 'b\\na\\n' | sort -o sout.txt; cat sout.txt; sort -k2,2n b.txt"]); check('bloody: sort writes and keys', r == (0, b'a\nb\nfoo\nfoo bar\n', b''), r)
     # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
-        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', "printf 'b\na\n' | bsort", 'sort --version | head -1'):
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
     check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     # Without it, the tools only Git has are not there: parity is the default.
-    r = run(SH, ['--strict-nobash', '-c', 'fd --version']); check('bloody: no fd without it', r[0] == 127, r)
-    r = run(SH, ['--strict-nobash', '-c', 'bat --version']); check('bloody: no bat without it', r[0] == 127, r)
+    # PATH is this folder alone, as for jq above: a machine whose PATH already has the bundled tools
+    # (an install with bloody on) must not make them appear without the flag.
+    r = run(SH, ['--strict-nobash', '-c', 'fd --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no fd without it', r[0] == 127, r)
+    r = run(SH, ['--strict-nobash', '-c', 'bat --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no bat without it', r[0] == 127, r)
 
 def win_argv():
     """`bloodsh-sh.exe` reads its command line as Windows wrote it, not as MSYS2 rewrites it.
@@ -730,7 +735,102 @@ def win_argv():
     stop_host(NAME + '-winrm')
 
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv)
+def diffs():
+    """`diff` in-process (pkg/diff): normal, unified, `-q` and the ignore flags byte for byte as Git's, and no Bash in strict mode."""
+    put('da.txt', b'one\ntwo\nthree\nfour\nfive\nsix\nseven\n'); put('db.txt', b'one\nTWO\nthree\nfour\nfive\nSIX\nseven\neight\n')
+    put('dc.txt', b'one\ntwo\nthree'); put('dd.txt', b'one\ntwo\nthree\n'); put('de.txt', b'')
+    put('dw1.txt', b'x  y\n'); put('dw2.txt', b'x y\n'); put('di1.txt', b'X\n'); put('di2.txt', b'x\n')
+    C = ['diff da.txt db.txt; echo $?', 'diff -u da.txt db.txt; echo $?', 'diff -U1 da.txt db.txt; echo $?', 'diff -U0 --label=A --label=B da.txt db.txt; echo $?',
+         'diff -q da.txt db.txt; echo $?', 'diff -q da.txt da.txt; echo $?', 'diff -u dc.txt dd.txt; echo $?', 'diff dc.txt dd.txt; echo $?',
+         'diff -u de.txt dd.txt; echo $?', 'diff de.txt dd.txt; echo $?', 'diff -i da.txt db.txt; echo $?', 'diff -b dw1.txt dw2.txt; echo $?',
+         'diff -w dw1.txt dw2.txt; echo $?', 'diff -b -u --label=A --label=B dw1.txt dw2.txt; echo $?', 'diff -i di1.txt di2.txt; echo $?',
+         'diff -i -u di1.txt di2.txt; echo $?', 'diff <(head -3 da.txt) <(head -4 da.txt); echo $?', 'diff -u --label=A --label=B <(head -3 da.txt) <(head -4 da.txt); echo $?',
+         'diff -q <(head -3 da.txt) <(head -4 da.txt); echo $?', 'diff da.txt /dev/null; echo $?', 'diff -u --label=A --label=B da.txt /dev/null; echo $?']
+    for c in C: same(['-c', c])
+    want = [run(BASH, ['-c', c]) for c in C]
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c, b in zip(C, want):
+            r = run(SH, ['--strict-nobash', '-c', c])
+            check(f'diff strict: {c}', r == b, (b, r))
+    check('diff strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+
+def archives():
+    """`tar`/`gzip`/`zstd` in-process: bloodsh archives read by Git's tar and the other way round, in strict mode with no Bash."""
+    put('adir/a.txt', b'hello\nworld\n'); put('adir/sub/b.txt', b'sub file\n'); put('atop.txt', b'top\n')
+    want_names = b'adir/\nadir/a.txt\nadir/sub/\nadir/sub/b.txt\natop.txt\n'
+    for arch, mk, lst in (('a1.tar', 'tar -cf a1.tar adir atop.txt', 'tar -tf a1.tar'),
+                          ('a2.tgz', 'tar -czf a2.tgz adir atop.txt', 'tar -tzf a2.tgz'),
+                          ('a3.tar.zst', 'tar --zstd -cf a3.tar.zst adir atop.txt', 'tar -tf a3.tar.zst')):
+        r = run(SH, ['--strict-nobash', '-c', mk]); check(f'archive: {mk}', r == (0, b'', b''), r)
+        if not arch.endswith('.zst') or shutil.which('zstd'):
+            r = run(BASH, ['-c', lst]); check(f'archive: Git lists {arch}', r == (0, want_names, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', lst]); check(f'archive: ours lists {arch}', r == (0, want_names, b''), r)
+        out = arch.replace('.tar.zst', '').replace('.tgz', '').replace('.tar', '') + 'out'
+        x = ('tar -xf ' if arch.endswith('.tar') else 'tar -xzf ') + arch + f' -C {out}' if not arch.endswith('.zst') else f'tar -xf {arch} -C {out}'
+        r = run(SH, ['--strict-nobash', '-c', f'mkdir -p {out}; {x}'])
+        check(f'archive: extract {arch}', r == (0, b'', b'') and open(os.path.join(d, out, 'adir', 'a.txt'), 'rb').read() == b'hello\nworld\n', r)
+        if not arch.endswith('.zst') or shutil.which('zstd'):
+            r = run(BASH, ['-c', f'mkdir -p {out}g; tar -xf {arch} -C {out}g']); check(f'archive: Git extracts {arch}', r[0] == 0 and open(os.path.join(d, out + 'g', 'atop.txt'), 'rb').read() == b'top\n', r)
+    # The other way round: Git's archives in ours, and a verbose listing byte for byte.
+    r = run(BASH, ['-c', 'tar -czf g1.tgz adir atop.txt']); check('archive: Git made g1.tgz', r[0] == 0, r)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -tzf g1.tgz']); check('archive: ours lists Git gz', r == (0, want_names, b''), r)
+    same(['-c', 'tar -tvf g1.tgz'])
+    # A long owner (18 chars, as on GitHub's runner): GNU's running width, not a fixed size column.
+    import io as _io2, tarfile as _tf2
+    with _tf2.open(os.path.join(d, 'longowner.tar'), 'w') as tf:
+        for name, size in (('zero.txt', 0), ('twelve.txt', 12), ('big.txt', 123456)):
+            info = _tf2.TarInfo(name); info.size = size; info.uname = 'runneradmin'; info.gname = '197121'; info.mtime = 1700000000
+            tf.addfile(info, _io2.BytesIO(b'x' * size) if size else None)
+    same(['-c', 'tar -tvf longowner.tar'])
+    same(['-c', 'tar -cvf a4.tar adir | head -2'])
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p sg; tar -xzf g1.tgz -C sg --strip-components=1; cat sg/a.txt'])
+    check('archive: strip components', r == (0, b'hello\nworld\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -C adir -cf a5.tar a.txt sub; tar -tf a5.tar'])
+    check('archive: -C create', r == (0, b'a.txt\nsub/\nsub/b.txt\n', b''), r)
+    # gzip and zstd round trips, both directions, byte-frames from the other side decompressed here.
+    for c in ("printf 'round trip\\n' | gzip -c | gunzip -c", "printf 'round trip\\n' | gzip -9 -c | zcat", 'gzip -c atop.txt | gunzip -c'):
+        same(['-c', c])
+    # zstdcat/unzstd are ours alone: Git Bash has no such commands to compare with.
+    for c in ("printf 'round trip\\n' | zstd -c | zstdcat", "printf 'round trip\\n' | zstd -19 -c | unzstd -c"):
+        r = run(SH, ['--strict-nobash', '-c', c]); check(f'archive: {c}', r == (0, b'round trip\n', b''), r)
+    r = run(BASH, ['-c', "printf 'from git\\n' > gm.txt; gzip gm.txt; printf 'zgit\\n' > zg.txt; zstd -q -f zg.txt"])
+    if shutil.which('zstd'):
+        check('archive: Git made gm/zg', r[0] == 0, r)
+        r = run(SH, ['--strict-nobash', '-c', 'zcat gm.txt.gz; zstdcat zg.txt.zst; gzip -t gm.txt.gz; echo t=$?; zstd -t zg.txt.zst; echo tz=$?'])
+        check('archive: ours reads Git frames', r == (0, b'from git\nzgit\nt=0\ntz=0\n', b''), r)
+    else:
+        r = run(SH, ['--strict-nobash', '-c', 'zcat gm.txt.gz; gzip -t gm.txt.gz; echo t=$?'])
+        check('archive: ours reads Git gzip frame', r == (0, b'from git\nt=0\n', b''), r)
+    # In-place forms.
+    put('gp.txt', b'gzip me\n')
+    r = run(SH, ['--strict-nobash', '-c', 'gzip gp.txt; echo rc=$?; ls gp*'])
+    check('archive: gzip in place', r == (0, b'rc=0\ngp.txt.gz\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'gunzip gp.txt.gz; echo rc=$?; ls gp*; cat gp.txt'])
+    check('archive: gunzip in place', r == (0, b'rc=0\ngp.txt\ngzip me\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'zstd gp.txt; echo rc=$?; ls gp*'])
+    check('archive: zstd keeps source', r == (0, b'rc=0\ngp.txt\ngp.txt.zst\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'zstd -d gp.txt.zst -o gp2.txt; echo rc=$?; cat gp2.txt'])
+    check('archive: zstd -o decompress', r == (0, b'rc=0\ngzip me\n', b''), r)
+    # What tries to leave the folder is refused and changes nothing.
+    import io as _io, tarfile as _tf
+    evil = os.path.join(d, 'evil.tar')
+    with _tf.open(evil, 'w') as tf:
+        data = b'evil\n'; info = _tf.TarInfo('../evil.txt'); info.size = len(data); tf.addfile(info, _io.BytesIO(data))
+        info = _tf.TarInfo('/tmp/abs-evil.txt'); info.size = len(data); tf.addfile(info, _io.BytesIO(data))
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evout; tar -xf evil.tar -C evout; echo rc=$?'])
+    check('archive: traversal refused', r[0] == 0 and r[1].startswith(b'rc=') and r[1] not in (b'rc=0\n',) and not os.path.exists(os.path.join(d, 'evil.txt')), r)
+    # None of the strict archive work above started Bash.
+    want = run(BASH, ['-c', 'tar -tzf a2.tgz'])
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
+    with Watch(os.getpid(), host()) as seen:
+        for c in ('tar -tzf a2.tgz', 'zcat a2.tgz | tar -tf - | head -2', 'gzip -c atop.txt | gunzip -c', "printf 'x\n' | zstd -c | zstdcat", 'tar -cf a6.tar adir; tar -tf a6.tar'):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'archive strict: {c}', r[0] == 0 and r[2] == b'', r)
+        time.sleep(1.5)
+    check('archive strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    check('archive: strict list is Git list', run(SH, ['--strict-nobash', '-c', 'tar -tzf a2.tgz']) == want, want)
+
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:

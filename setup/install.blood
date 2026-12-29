@@ -10,16 +10,38 @@ pub struct Oops { why: str }
 pub struct Pack { files: Vec<(str, Vec<u8>)> }
 
 const MARK: str = "BLOODSH1"
+const MARK2: str = "BLOODSH2"
 
 /// The end of the exe is the files, a list of "size name" lines, how long that list is in 16 digits, and `MARK`.
+/// Since BLOODSH2 the files themselves are one gzip member before the list, and its length in 16 digits
+/// stands between the list's length and the mark: decompressed here, the rest is the same.
 pub fn open_pack() -> Pack needs { std.sys.Process, std.sys.Fs } fails { Oops } {
     let broken = Oops { why: "This download is incomplete. Get bloodsh-setup.exe again." }
     let all = { let me = std.sys.Process.self_path()?; std.sys.Fs.read(me)? } catch { _ => fail broken }
     let n = all.len()
-    if n < 24 || text_of(all[n - 8..n]) != MARK { fail broken }
-    let list_len = number(text_of(all[n - 24..n - 8])) ?? 0
-    if list_len == 0 || list_len > n - 24 { fail broken }
-    let list = text_of(all[n - 24 - list_len..n - 24])
+    if n < 24 { fail broken }
+    let (payload, list): (Vec<u8>, str) = if text_of(all[n - 8..n]) == MARK2 {
+        if n < 40 { fail broken }
+        let list_len = number(text_of(all[n - 40..n - 24])) ?? 0
+        let blob_len = number(text_of(all[n - 24..n - 8])) ?? 0
+        if list_len == 0 || blob_len == 0 || list_len + blob_len > n - 40 { fail broken }
+        let blob = all[n - 40 - list_len - blob_len..n - 40 - list_len].to_vec()
+        let plain: Vec<u8> = try { std.compress.gzip.decompress(blob.view_of(), std.u64.MAX)? } catch { _ => fail broken }
+        (plain, text_of(all[n - 40 - list_len..n - 40]))
+    } else if text_of(all[n - 8..n]) == MARK {
+        let list_len = number(text_of(all[n - 24..n - 8])) ?? 0
+        if list_len == 0 || list_len > n - 24 { fail broken }
+        let total0: u64 = 0
+        for line in text_of(all[n - 24 - list_len..n - 24]).split("\n") {
+            if line == "" { continue }
+            let at0 = line.find(" ") catch { _ => fail broken }
+            let .Some(size0) = number(line[0..at0]) else { fail broken }
+            total0 += size0
+            if total0 > n { fail broken }
+        }
+        if total0 > n - 24 - list_len { fail broken }
+        (all[n - 24 - list_len - total0..n - 24 - list_len].to_vec(), text_of(all[n - 24 - list_len..n - 24]))
+    } else { fail broken }
     let names: Vec<(u64, str)> = []
     let total: u64 = 0
     for line in list.split("\n") {
@@ -27,13 +49,12 @@ pub fn open_pack() -> Pack needs { std.sys.Process, std.sys.Fs } fails { Oops } 
         let at = line.find(" ") catch { _ => fail broken }
         let .Some(size) = number(line[0..at]) else { fail broken }
         total += size
-        if total > n { fail broken }
         names.push((size, line[at + 1..line.len()].clone()))
     }
-    if total > n - 24 - list_len { fail broken }
-    let at = n - 24 - list_len - total
+    if total != payload.len() { fail broken }
     let files: Vec<(str, Vec<u8>)> = []
-    for x in names { files.push((x.1.clone(), all[at..at + x.0].to_vec())); at += x.0 }
+    let at: u64 = 0
+    for x in names { files.push((x.1.clone(), payload[at..at + x.0].to_vec())); at += x.0 }
     Pack { files }
 }
 

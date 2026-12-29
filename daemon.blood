@@ -302,7 +302,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             r.out.push_str(short)
         }
     }
-    let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 }, raw: trimmed }
+    let note = Note { client: "shell", project: project(cwd), jobs: 1, quick: if r.todo is .Nothing || r.todo is .Program { 1 } else { 0 }, raw: trimmed, bloody: if r.bloody { 1 } else { 0 } }
     if !asked(c, ASK_NO_STATS) { let _ = all.with { mut s => s.notes.push(Pending { client: c.client, note, stats: stats_for(text) }) } }
     if r.out.len() > 0 { Door.say(c.client, SAY_OUT, r.out.view_of()) }
     if r.err != "" { Door.say(c.client, SAY_ERR, std.bytes.of_str(r.err)) }
