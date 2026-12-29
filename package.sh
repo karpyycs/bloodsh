@@ -24,12 +24,21 @@ files="bloodsh.exe bloodsh-sh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE
 python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done) dsh/index.js=agent/dsh/index.js dsh/package.json=agent/dsh/package.json
 blood test
 if command -v node >/dev/null; then node --test tests/dsh.mjs; else echo "no node: DSH's plugin is not tested"; fi
-python tests/setup.py
-python tests/e2e.py
-python tests/shell_shim.py
-python tests/sandbox.py
-# Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
+# Waits for all that was started, then fails if one of them did.
+all_done() { bad=0; for p in $pids; do wait $p || bad=1; done; pids=; [ $bad = 0 ]; }
 pids=
+# These measure time, and mostly wait themselves: together, but not beside those that fill the PC.
+python tests/setup.py & pids="$pids $!"
+python tests/e2e.py & pids="$pids $!"
+python tests/sandbox.py & pids="$pids $!"
+python tests/shell_shim.py life stdin command_lines with_mcp & pids="$pids $!"
+all_done
+python tests/shell_shim.py natively & pids="$pids $!"
+python tests/shell_shim.py variables & pids="$pids $!"
+python tests/shell_shim.py sudden_end & pids="$pids $!"
+python tests/shell_shim.py not life stdin command_lines with_mcp natively variables sudden_end & pids="$pids $!"
+all_done
+# Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 python tests/direct.py & pids="$pids $!"
 python tests/args.py & pids="$pids $!"
 python tests/grep_same.py & pids="$pids $!"
@@ -38,7 +47,7 @@ python tests/changed.py & pids="$pids $!"
 python tests/write_same.py & pids="$pids $!"
 python tests/awk_same.py & pids="$pids $!"
 for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; done
-for p in $pids; do wait $p; done
+all_done
 d=dist/bloodsh-$v
 rm -rf "$d"
 mkdir -p "$d/tools" "$d/sh"
