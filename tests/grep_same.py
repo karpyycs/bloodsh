@@ -1,7 +1,7 @@
 """Checks that grep inside bloodsh finds what the real grep finds."""
 import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, temp_dir
+from mcp_client import Baselines, Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 d = temp_dir('bloodsh-grep-')
@@ -55,26 +55,30 @@ def norm(s):
     return sorted(out)
 
 m = Mcp(EXE)
-bad, ran = [], [0]
+bad, ran, base = [], [0], Baselines('grep_same', temp=d)
 def check(cwd, cs):
     # Four independent groups at a time, three greps each, so the PC stays usable.
     with ThreadPoolExecutor(4) as ex:
         for f in [ex.submit(group, cwd, cs[i:i + 3], f'g{i}-') for i in range(0, len(cs), 3)]: f.result()
 def group(cwd, part, tag):
-    cmds, d_out = [], out.replace('\\', '/')
-    for c in part:
-        f0, f1 = f'{d_out}/{tag}{len(cmds)}', f'{d_out}/{tag}{len(cmds) + 1}'
-        cmds += [f'BLOODSH_RG= ; {{ {c} ; }} > {f0} 2>&1; echo rc $? >> {f0}',
-                 f'{{ {c} ; }} > {f1} 2>&1; echo rc $? >> {f1}']
-    m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
+    file = lambda k, j: f'{out}/{tag}{2 * k + j}'.replace('\\', '/')
+    def cmd(k, j): return f'{"BLOODSH_RG= ; " * (not j)}{{ {part[k]} ; }} > {file(k, j)} 2>&1; echo rc $? >> {file(k, j)}'
+    def batch(cmds): m.call('run_batch', t=90, cmds=cmds, cwd=cwd, timeout_ms=60000)
+    def said(k, j):
+        s = open(file(k, j), encoding='utf-8', errors='replace').read(); os.remove(file(k, j))
+        if j: ran[0] += '\nrc ' in '\n' + s
+        return norm(s)
+    def real(k):
+        # Not in the batch when its answer was cached: then it is wanted after all.
+        if not os.path.exists(file(k, 0)): batch([cmd(k, 0)])
+        return said(k, 0)
+    batch([cmd(k, j) for k, c in enumerate(part) for j in (0, 1) if j or c not in base])
     for k, c in enumerate(part):
-        a, b = (open(f'{out}/{tag}{2 * k + j}', encoding='utf-8', errors='replace').read() for j in (0, 1))
-        os.remove(f'{out}/{tag}{2 * k}'); os.remove(f'{out}/{tag}{2 * k + 1}'); ran[0] += '\nrc ' in '\n' + b
-        a, b = norm(a), norm(b)
-        if a != b: bad.append((c, sorted(set(a) ^ set(b))[:4], len(a), len(b)))
+        r = base.check(c, lambda: real(k), lambda: said(k, 1), lambda a, b: a != b and (c, sorted(set(a) ^ set(b))[:4], len(a), len(b)))
+        if r: bad.append(r)
 sys.stdout.reconfigure(encoding='utf-8')
 check(d, cases)
 n = len(cases)
 for b in bad[:40]: print('DIFFERENT', *b, sep='\n    ')
-print(f'{n - len(bad)}/{n} the same, {ran[0]} ran')
+print(f'{n - len(bad)}/{n} the same, {ran[0]} ran {base.done()}')
 sys.exit(bool(bad) or ran[0] != n)

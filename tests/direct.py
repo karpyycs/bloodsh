@@ -1,7 +1,7 @@
 """Programs started without Bash must get the same words, folder and settings, and answer the same."""
 import json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -21,20 +21,21 @@ C += [f'python code.py {n}' for n in (0, 1, 2, 3, 127, 255)]  # Bash calls 256 a
 C += ['python say.py 2>&1', 'python say.py 2>/dev/null', 'python say.py >/dev/null', 'python say.py > /dev/null 2>&1', 'python in.py', 'python nope.py', 'python -c "print(1)"', "python -c 'import sys; print(sys.version_info[0]); print(2 * 3)'", 'python -c "\nimport os\nprint(os.sep, 7 // 2)\n"',
       'cd "sub dir" && python say.py', 'cd nope && python say.py', 'cd "sub dir"; python say.py', 'cd .. && python say.py', 'python say.py && echo x', 'python say.py | head -1', 'python say.py; echo $?', '! python code.py 0', 'X=1 python say.py', 'python -m unittest discover tests 2>&1 | grep OK', 'python -c "import os; print(sorted(k for k in os.environ if k.upper() in (\'HOME\', \'PATH\', \'TEMP\', \'USERPROFILE\', \'MSYSTEM\')))"', 'python -c "import os; print(os.path.normcase(os.environ[\'HOME\']))"', 'python -c "import shutil; print(shutil.which(\'git\'), shutil.which(\'sed\'))"', 'python3 say.py a', 'py -c "print(1)"',
       'git log --oneline --format=%s', 'git show HEAD:say.py', 'git nope', 'git add say.py', 'git commit -m "none"', 'git config user.name', 'git checkout -b x/y', 'git branch', 'git diff --stat', 'git rev-parse --show-toplevel', 'git config --global --list | wc -l', 'cargo --version', 'node -v', 'git stash', 'nosuchprogram a']
-bad = []
-def pair(c, i):
-    stats = os.path.join(d, '.git', f'stats{i}')
-    out = [m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90) for m in (off, on)]
-    if out[0] != out[1]: bad.append((c, *out))
+bad = []; base = Baselines('direct', temp=d)
+def pair(c):
+    run = lambda m: lambda: m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
+    # Those of git see and change the one folder both share, so Bash always has its turn there.
+    r = base.check(c, run(off), run(on), lambda a, b: a != b and (c, a, b), keep=c not in turn)
+    if r: bad.append(r)
 STATS = os.path.join(d, '.git', 'stats.txt')
-os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE])
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'})
 os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''})
 # Those that change the repo run in order, the others side by side.
 turn = [c for c in C if c.startswith('git')]
-with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(lambda x: pair(x[1], x[0]), enumerate(c for c in C if c not in turn)))
+with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(pair, (c for c in C if c not in turn)))
 subprocess.run(['git', 'branch', '-f', 'main2'], cwd=d)
-for i, c in enumerate(turn):
-    pair(c, f'g{i}')
+for c in turn:
+    pair(c)
     if 'checkout' in c: bad = [b for b in bad if b[0] != c]  # the second finds the branch there
 off.close(); on.close()
 rows = stats_rows(STATS)
@@ -46,5 +47,5 @@ for c in ('python say.py a', 'python -m unittest discover tests', 'cd "sub dir" 
     m = Mcp([EXE], env={'BLOODSH_STATS': one}); m.call('run', cmd=c, cwd=d); rows = stats_rows(one); m.close()
     if not rows or rows[0][4] != '1': bad.append((c, 'should not need Bash', ''))
 for c, a, b in bad: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash  ', json.dumps(a, ensure_ascii=False)[:400], '\n   direct', json.dumps(b, ensure_ascii=False)[:400])
-print(f'{len(C) - len(bad)}/{len(C)} programs the same, {without} without Bash')
+print(f'{len(C) - len(bad)}/{len(C)} programs the same, {without} without Bash {base.done()}')
 sys.exit(bool(bad))

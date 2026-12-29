@@ -1,7 +1,7 @@
 """Commands that change files must leave the same files and say the same with and without Bash."""
 import json, os, re, stat, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, remove, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, remove, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -67,8 +67,8 @@ C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'native.txt'), encoding='utf-8').read().split('\n%%\n') if 'inc.sh' not in c]
 FILES['crlf.py'] = 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n'
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
-bad = []
-os.environ['BLOODSH_QUICK'] = 'off'; off = Mcp([EXE])
+bad = []; base = Baselines('write_same', ['compound.txt', 'inner.txt', 'native.txt'], top)
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'})
 STATS = os.path.join(top, 'stats.txt')
 os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''})
 def tidy(s, d):
@@ -79,17 +79,18 @@ def tidy(s, d):
     s = re.sub(r'(?m)^(real|user|sys)\t\d+m[\d.]+s$', r'\1\tTIME', s)
     return s
 def one(x):
-    i, c = x; got = []
-    # The two take turns, for the commands that use the same file elsewhere.
-    for side, m in (('p', off), ('q', on)):
+    i, c = x
+    def run(side, m):
         d = os.path.join(top, side, str(i), 'w'); make(d)
         out = m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
         # `curl ... &d`: which of the two speaks first is chance, in Bash as well, and one may do so in the middle of the other's line.
         if c.endswith('a?b=c&d'): out = ' '.join(sorted(re.sub(r'/usr/bin/bash: line \d+: |(?m:^bash: line \d+: )', '', re.sub(r'after \d+ ms:', 'after N ms:', out)).split()))
         # When a program notices that `head` has gone is chance too: what it says then goes last. The rest stays in order.
         if 'loop.py' in c and '|' in c and '2>&1' not in c and 'closed' in out: out = re.sub(r'closed\r?\n?', '', out, count=1).rstrip('\n') + '\nclosed'
-        got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
-    if got[0] != got[1]: bad.append((c, *got))
+        return [tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0]
+    # The two take turns, for the commands that use the same file elsewhere.
+    r = base.check(c, lambda: run('p', off), lambda: run('q', on), lambda a, b: a != b and (c, a, b))
+    if r: bad.append(r)
     for side in 'pq': remove(os.path.join(top, side, str(i)))
 with ThreadPoolExecutor(8) as ex: list(ex.map(one, enumerate(C)))
 off.close(); on.close()
@@ -98,5 +99,5 @@ for c, a, b in bad:
     print('DIFFERENT', json.dumps(c, ensure_ascii=False))
     if a[0] != b[0]: print('   bash ', json.dumps(a[0], ensure_ascii=False)[:250], '\n   ours ', json.dumps(b[0], ensure_ascii=False)[:250])
     if a[1] != b[1]: print('   files', {k: (a[1].get(k), b[1].get(k)) for k in a[1].keys() | b[1].keys() if a[1].get(k) != b[1].get(k)})
-print(f'{len(C) - len(bad)}/{len(C)} commands that write the same, {sum(int(r[4]) for r in rows)} without Bash')
+print(f'{len(C) - len(bad)}/{len(C)} commands that write the same, {sum(int(r[4]) for r in rows)} without Bash {base.done()}')
 sys.exit(bool(bad))

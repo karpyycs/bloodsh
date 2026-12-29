@@ -1,4 +1,4 @@
-import atexit,json,os,queue,shutil,stat,subprocess,tempfile,threading,time
+import atexit,hashlib,json,os,queue,shutil,stat,subprocess,sys,tempfile,threading,time
 def stats_rows(path,least=1):
     """The whole lines of a stats file. A line is written just after its answer, so give it a moment."""
     end=time.time()+10
@@ -42,3 +42,55 @@ class Mcp:
         r=s.req('tools/call',{'name':name,'arguments':a},t)
         return r['result']['content'][0]['text'] if 'result' in r else r
     def close(s): s.p.stdin.close();s.p.wait(5)
+class Later:
+    """A server that starts when it is first asked something: with every baseline cached, Bash's never does."""
+    def __init__(s,argv,env={}): s.a=argv,env;s.m=None;s.l=threading.Lock()
+    def call(s,*a,**k):
+        with s.l: s.m=s.m or Mcp(s.a[0],env=s.a[1])
+        return s.m.call(*a,**k)
+    def close(s):
+        if s.m: s.m.close()
+# Taken out, so that no command that prints its environment shows it.
+CACHE=os.environ.pop('BLOODSH_BASELINE_CACHE','')
+class Baselines:
+    """What the real Bash (or gawk) answers, kept between runs in $BLOODSH_BASELINE_CACHE/<suite>.json. Without that
+    variable everything runs live. A kept answer can only ever say "the same": before anything counts as different, the
+    real one is asked again. `reads`: the files beside the script its commands are from. `temp`: the folder it runs them
+    in, whose name is another one each time. `skip(key, answer)`: what is not worth keeping, like today's date."""
+    def __init__(s,suite,reads=(),temp='',skip=lambda k,a:False):
+        s.suite=suite;s.skip=skip;s.temp=os.path.basename(temp);s.old={};s.new={};s.n=[0,0];s.stale=[];s.l=threading.Lock()
+        s.file=CACHE and os.path.join(os.path.abspath(CACHE),suite+'.json')
+        if not s.file: return
+        here=os.path.dirname(os.path.abspath(__file__));h=hashlib.sha256()
+        for f in (os.path.abspath(sys.argv[0]),__file__,*(os.path.join(here,x) for x in reads)): h.update(open(f,'rb').read()+b'\0')
+        said=lambda *a: subprocess.run(a,capture_output=True,text=True).stdout.split('\n')[0]
+        s.meta={'git':said('git','--version'),'gawk':said(r'C:\Program Files\Git\usr\bin\gawk.exe','--version'),'python':said('python','--version'),
+                **{k:os.environ.get(k) for k in ('LANG','LC_ALL','LC_COLLATE','LC_CTYPE')},'sha256':h.hexdigest()}
+        try:
+            t=open(s.file,encoding='utf-8').read();j=json.loads(t.replace('@TEMPDIR@',s.temp) if s.temp else t)
+            if j['meta']==s.meta: s.old=dict(j['answers'])
+        except (OSError,ValueError,KeyError,TypeError): pass  # none yet, or damaged: made again
+    def __contains__(s,key): return key in s.old
+    def check(s,key,live,ours,differ,keep=True):
+        """What `differ(theirs, ours)` says: nothing when they are the same."""
+        hit=keep and key in s.old
+        a=s.old[key] if hit else live()
+        b=ours();r=differ(a,b)
+        if r and hit:
+            a=live();r=differ(a,b)
+            if not r: s.stale.append(key)
+        with s.l:
+            s.n[hit]+=1
+            if s.file and keep and not s.skip(key,a): s.new[key]=a
+        return r
+    def done(s):
+        """Keeps the answers. Returns what to print about them."""
+        for k in s.stale[:10]: print('stale baseline, the real one agrees with us:',ascii(k)[:200])
+        if s.file and any(s.old.get(k,s)!=a for k,a in s.new.items()):
+            tmp=f'{s.file}.{os.getpid()}.tmp';t=json.dumps({'meta':s.meta,'answers':{**s.old,**s.new}})
+            try:
+                os.makedirs(os.path.dirname(s.file),exist_ok=True)
+                with open(tmp,'w',encoding='utf-8') as f: f.write(t.replace(s.temp,'@TEMPDIR@') if s.temp else t)
+                os.replace(tmp,s.file)
+            except OSError as e: print('baselines not kept:',e)
+        return f'(cached baselines: {s.n[1]}, live: {s.n[0]}, stale: {len(s.stale)})' if s.old else '(live Bash)'
