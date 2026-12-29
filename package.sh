@@ -1,17 +1,15 @@
 #!/bin/sh
-# Builds dist/bloodsh-setup.exe and dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood v0.0.21, for rg and awk.
+# Builds dist/bloodsh-setup.exe and dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood at BLOOD_COMMIT (see .github/workflows/release.yml), for rg and awk.
 set -e
 . ./crt.sh
 sh build.sh
 mkdir -p tools
 # Our awk loops over arrays in GNU awk's order when asked to: tools/awk.patch.
-# tools/awk.profdata shows the compiler which parts real scripts spend their time in: 15-20% faster.
 patch=$PWD/tools/awk.patch
 [ -f tools/awk.exe ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && { git apply --reverse --check "$patch" 2>/dev/null || git apply "$patch"; })
 for t in rg:bgrep awk:bawk2; do
   out=$(cygpath -m "$PWD/tools/${t%:*}.exe")
-  pgo=; [ ${t%:*} = awk ] && pgo="--pgo use=$(cygpath -m "$PWD/tools/awk.profdata")"
-  [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build ${t#*:}.main $pgo -o "$out")
+  [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && blood build ${t#*:}.main -o "$out")
 done
 rm -f bloodsh-setup.exe
 # A new PC has none of the window library yet.

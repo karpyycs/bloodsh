@@ -405,7 +405,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     }
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
-    done.text = if problem.len() > 0 { problem } else {
+    done.text = if problem.len() > 0 { problem.clone() } else {
         read_log(log, job.cmd, budget, 0, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
     }
     done.text = tidy(done.text)
