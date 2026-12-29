@@ -15,7 +15,7 @@ pub fn more_tools(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
         "base64" => base64(ctx, args, input)?,
         "cmp" | "diff" => alike(ctx, args)?,
         "paste" => paste(ctx, args, input)?,
-        "md5sum" | "sha1sum" | "sha256sum" => sums(ctx, args, input)?,
+        "md5sum" | "sha1sum" | "sha256sum" | "sha512sum" => sums(ctx, args, input)?,
         "date" => date(ctx, args),
         "stat" => stat_as(ctx, args)?,
         "du" => du(ctx, args)?,
@@ -311,6 +311,7 @@ priv fn sums(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> ne
         match args[0] {
             "md5sum" => for x in std.crypto.md5(b) { hex(x, mut s) },
             "sha1sum" => for x in std.crypto.sha1(b) { hex(x, mut s) },
+            "sha512sum" => for x in std.crypto.sha512(b) { hex(x, mut s) },
             _ => for x in std.crypto.sha256(b) { hex(x, mut s) },
         }
         s.push(" *$f\n")

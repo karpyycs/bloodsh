@@ -227,7 +227,7 @@ def strict():
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     # Our own shell stands for Bash there.
-    OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
+    OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'declare -A m=([a]=1)': 'associative arrays', 'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'trap "echo bye" EXIT': 'trap', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'echo a 3>&1': 'fd redirect 3>', './s.sh': './s.sh: ',
           'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
           '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
@@ -643,7 +643,7 @@ def bloody():
     """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
     # Every bundled tool is there and answers `--version` itself.
     put('b.txt', b'foo bar\nfoo\n')
-    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'bsort')]
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort')]
     for name, sub in named:
         x = os.path.join(ROOT, 'tools', sub)
         check(f'bloody: {name} is bundled', os.path.isfile(x), x)
@@ -667,16 +667,21 @@ def bloody():
     # `jq` needs no flag: it is at the end of PATH for everyone.
     # PATH is this folder alone, so a jq from elsewhere on the machine's PATH (Chocolatey's, which prints CRLF) cannot win over the bundled tools/jq.exe this is testing.
     r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"], env={'PATH': r'C:\Windows\System32'}); check('bloody: jq without it', r == (0, b'7\n', b''), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'sort --version']); check('bloody: sort is bsort', r[0] == 0 and r[1].startswith(b'bsort '), r)
+    r = run(SH, ['--strict-nobash', '-c', 'sort --version']); check('bloody: without it, sort is Git', r[0] == 0 and r[1].startswith(b'sort (GNU'), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', "printf 'b\\na\\n' | sort -o sout.txt; cat sout.txt; sort -k2,2n b.txt"]); check('bloody: sort writes and keys', r == (0, b'a\nb\nfoo\nfoo bar\n', b''), r)
     # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
-        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', "printf 'b\na\n' | bsort", 'sort --version | head -1'):
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
     check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     # Without it, the tools only Git has are not there: parity is the default.
-    r = run(SH, ['--strict-nobash', '-c', 'fd --version']); check('bloody: no fd without it', r[0] == 127, r)
-    r = run(SH, ['--strict-nobash', '-c', 'bat --version']); check('bloody: no bat without it', r[0] == 127, r)
+    # PATH is this folder alone, as for jq above: a machine whose PATH already has the bundled tools
+    # (an install with bloody on) must not make them appear without the flag.
+    r = run(SH, ['--strict-nobash', '-c', 'fd --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no fd without it', r[0] == 127, r)
+    r = run(SH, ['--strict-nobash', '-c', 'bat --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no bat without it', r[0] == 127, r)
 
 def win_argv():
     """`bloodsh-sh.exe` reads its command line as Windows wrote it, not as MSYS2 rewrites it.

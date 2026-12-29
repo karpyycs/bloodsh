@@ -1040,4 +1040,21 @@ echo $(echo ${qqx:?need it}); echo rc=$?
 echo ${qqx:?need it} | cat; echo rc=$?
 %%
 set -o pipefail; echo ${qqx:?need it} | cat; echo rc=$?
-
+%%
+unset qqx; echo "${qqx:=def}"; echo "$qqx"
+%%
+qqx=; echo "${qqx:=def}"; echo "<$qqx>"
+%%
+qqx=; echo "${qqx=def}"; echo "<$qqx>"
+%%
+qqx=v; echo "${qqx:=def} ${qqx=other}"; echo "$qqx"
+%%
+set -u; echo "${qqx:=zz}"; echo "$qqx"
+%%
+set -u; qqx=; echo "${qqx=zz}"; echo "<$qqx>"
+%%
+echo "${qqx:=a b}"; echo "$qqx"
+%%
+printf 'hi\n' | sha512sum
+%%
+sha512sum a.txt | cut -c1-16

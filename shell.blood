@@ -85,6 +85,7 @@ pub struct Done {
     /// For the stats: bytes it printed, that it ran without Bash, that `text` misses a part.
     pub raw: u64 = 0
     pub quick: bool = false
+    pub bloody: bool = false
     pub cut: bool = false
     /// Where a kept command still writes.
     pub log: str = ""
@@ -344,7 +345,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
             because = o.why.clone()
             raw = o.data.len()
             text = show_bytes(sh, job, o.data, budget, mut whole) ?? "bloodsh could not save the output\n"
-            if !half { return Done { raw, quick: true, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
+            if !half { return Done { raw, quick: true, bloody: o.bloody, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
         }
         let why = strict_why(job.cmd, because)
         code = code_for(why)
@@ -359,7 +360,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     if move fast is .Some(o) {
         let whole = true
         if !half {
-            if show_bytes(sh, job, o.data, budget, mut whole) is .Some(text) { return Done { raw: o.data.len(), quick: true, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
+            if show_bytes(sh, job, o.data, budget, mut whole) is .Some(text) { return Done { raw: o.data.len(), quick: true, bloody: o.bloody, cut: !whole, text: tidy(text), code: if o.late { 124 } else { o.code }, ms: (std.sys.Clock.now() - begun) / MS, timed_out: o.late } }
         }
         if half || o.wrote {
             half = true

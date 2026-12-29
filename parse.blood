@@ -1263,12 +1263,12 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
 /// The rest of `${name...}` from its operator on. Plain text only, with `*` and `?` in a pattern.
 priv fn cut_of(b: [u8], mut p: Pos, name: str, live: bool) -> Bit fails { Skip } {
     let op = ""
-    for o in [":-", ":+", ":?", "%%", "##", "//", "%", "#", "/", "-", "+", "?"] {
+    for o in [":=", "=", ":-", ":+", ":?", "%%", "##", "//", "%", "#", "/", "-", "+", "?"] {
         let t = std.bytes.of_str(o)
         if op.len() == 0 && p.i + 2 < b.len() && std.bytes.eq(b[p.i..p.i + t.len()], t) { op = o.clone() }
     }
     // `${v-}`
-    if op.len() == 0 && (byte(b, p.i) == '-' || byte(b, p.i) == '+' || byte(b, p.i) == '?') && byte(b, p.i + 1) == '}' { op = std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => "" } }
+    if op.len() == 0 && (byte(b, p.i) == '-' || byte(b, p.i) == '+' || byte(b, p.i) == '?' || byte(b, p.i) == '=') && byte(b, p.i + 1) == '}' { op = std.bytes.to_str(b[p.i..p.i + 1]) catch { _ => "" } }
     if op.len() == 0 && byte(b, p.i) == ':' && byte(b, p.i + 1) != '=' && byte(b, p.i + 1) != '?' {
         // `${name:from}` and `${name:from:count}`
         let (from, count) = piece_of(b, mut p)?
