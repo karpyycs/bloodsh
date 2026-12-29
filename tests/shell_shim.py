@@ -763,17 +763,26 @@ def archives():
                           ('a2.tgz', 'tar -czf a2.tgz adir atop.txt', 'tar -tzf a2.tgz'),
                           ('a3.tar.zst', 'tar --zstd -cf a3.tar.zst adir atop.txt', 'tar -tf a3.tar.zst')):
         r = run(SH, ['--strict-nobash', '-c', mk]); check(f'archive: {mk}', r == (0, b'', b''), r)
-        r = run(BASH, ['-c', lst]); check(f'archive: Git lists {arch}', r == (0, want_names, b''), r)
+        if not arch.endswith('.zst') or shutil.which('zstd'):
+            r = run(BASH, ['-c', lst]); check(f'archive: Git lists {arch}', r == (0, want_names, b''), r)
         r = run(SH, ['--strict-nobash', '-c', lst]); check(f'archive: ours lists {arch}', r == (0, want_names, b''), r)
         out = arch.replace('.tar.zst', '').replace('.tgz', '').replace('.tar', '') + 'out'
         x = ('tar -xf ' if arch.endswith('.tar') else 'tar -xzf ') + arch + f' -C {out}' if not arch.endswith('.zst') else f'tar -xf {arch} -C {out}'
         r = run(SH, ['--strict-nobash', '-c', f'mkdir -p {out}; {x}'])
         check(f'archive: extract {arch}', r == (0, b'', b'') and open(os.path.join(d, out, 'adir', 'a.txt'), 'rb').read() == b'hello\nworld\n', r)
-        r = run(BASH, ['-c', f'mkdir -p {out}g; tar -xf {arch} -C {out}g']); check(f'archive: Git extracts {arch}', r[0] == 0 and open(os.path.join(d, out + 'g', 'atop.txt'), 'rb').read() == b'top\n', r)
+        if not arch.endswith('.zst') or shutil.which('zstd'):
+            r = run(BASH, ['-c', f'mkdir -p {out}g; tar -xf {arch} -C {out}g']); check(f'archive: Git extracts {arch}', r[0] == 0 and open(os.path.join(d, out + 'g', 'atop.txt'), 'rb').read() == b'top\n', r)
     # The other way round: Git's archives in ours, and a verbose listing byte for byte.
     r = run(BASH, ['-c', 'tar -czf g1.tgz adir atop.txt']); check('archive: Git made g1.tgz', r[0] == 0, r)
     r = run(SH, ['--strict-nobash', '-c', 'tar -tzf g1.tgz']); check('archive: ours lists Git gz', r == (0, want_names, b''), r)
     same(['-c', 'tar -tvf g1.tgz'])
+    # A long owner (18 chars, as on GitHub's runner): GNU's running width, not a fixed size column.
+    import io as _io2, tarfile as _tf2
+    with _tf2.open(os.path.join(d, 'longowner.tar'), 'w') as tf:
+        for name, size in (('zero.txt', 0), ('twelve.txt', 12), ('big.txt', 123456)):
+            info = _tf2.TarInfo(name); info.size = size; info.uname = 'runneradmin'; info.gname = '197121'; info.mtime = 1700000000
+            tf.addfile(info, _io2.BytesIO(b'x' * size) if size else None)
+    same(['-c', 'tar -tvf longowner.tar'])
     same(['-c', 'tar -cvf a4.tar adir | head -2'])
     r = run(SH, ['--strict-nobash', '-c', 'mkdir -p sg; tar -xzf g1.tgz -C sg --strip-components=1; cat sg/a.txt'])
     check('archive: strip components', r == (0, b'hello\nworld\n', b''), r)

@@ -46,6 +46,13 @@ pub fn archive_readonly(words: Vec<Word>) -> bool {
         }
         return mode == "t"
     }
+    // `-o` writes to its file even beside `-c`-looking clusters are not how zstd reads it: -o wins.
+    for a in args {
+        if a == "-o" || a == "--output" || a.starts_with("--output=") { return false }
+        if a.starts_with("-") && !a.starts_with("--") {
+            for c in std.bytes.of_str(a) { if c == 'o' { return false } }
+        }
+    }
     for a in args {
         if a == "--stdout" || a == "-c" || a == "--test" || a == "-t" { return true }
         if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") {
@@ -373,13 +380,13 @@ priv fn tar_owner(g: ArchGot) -> str {
     "$owner/$group"
 }
 
-priv fn tar_line(g: ArchGot, width: u64) -> str needs { std.sys.Clock } {
-    let og = tar_owner(g)
-    let padded = og.clone()
-    while padded.len() < width { padded.push(" ") }
+/// GNU tar's `simple_print_header` keeps a running width (starting at 19) for owner/group plus size:
+/// each entry widens it to fit `og + ' ' + size` when that is wider, and the size field takes what is
+/// left. `sw` is that remainder for this entry, computed by the caller in listing order.
+priv fn tar_line(g: ArchGot, og: str, sw: u64) -> str needs { std.sys.Clock } {
     let when = std.time.Timestamp { ns: if g.mtime < 0 { 0 } else { g.mtime * 1_000_000_000 } }
-    let off = std.sys.Clock.zone_offset(when) catch { _ => return "${tar_mode_text(g)} $padded ${g.size} ${g.path}\n" }
-    "${tar_mode_text(g)} $padded ${right("${g.size}", 7)} ${std.time.format_civil(std.time.at_offset(when, off), "%F %H:%M")} ${g.path}${if g.kind is .Symlink && g.link != "" { " -> ${g.link}" } else { "" }}\n"
+    let off = std.sys.Clock.zone_offset(when) catch { _ => return "${tar_mode_text(g)} $og ${g.size} ${g.path}\n" }
+    "${tar_mode_text(g)} $og ${right("${g.size}", sw)} ${std.time.format_civil(std.time.at_offset(when, off), "%F %H:%M")} ${g.path}${if g.kind is .Symlink && g.link != "" { " -> ${g.link}" } else { "" }}\n"
 }
 
 priv fn tar_stripped(path: str, strip: u64) -> str {
@@ -506,9 +513,16 @@ priv fn tar_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> 
     if mode == 't' {
         let got = tar_read_all(plain.view_of(), false) ?? return .None
         let out = std.bytes.Bytes.new()
-        let width: u64 = 0
-        if verbose { for g in got { let n = tar_owner(g).len(); if n > width { width = n } } }
-        for g in got { out.push_str(if verbose { tar_line(g, width) } else { "${g.path}\n" }) }
+        let ugswidth: u64 = 19
+        for g in got {
+            if verbose {
+                let og = tar_owner(g)
+                let sz = "${g.size}"
+                let pad = og.len() + 1 + sz.len()
+                if pad > ugswidth { ugswidth = pad }
+                out.push_str(tar_line(g, og.clone(), ugswidth - og.len() - 1))
+            } else { out.push_str("${g.path}\n") }
+        }
         return .Some(Out { data: move out, code: 0 })
     }
     // Extract: the reader with extract options has already refused `..`, absolute paths and links
