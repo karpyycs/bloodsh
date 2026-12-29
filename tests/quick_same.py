@@ -5,7 +5,8 @@ from mcp_client import Baselines, Later, Mcp, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
-d = temp_dir('bloodsh-quick-')
+# One folder further down: `ls -la` shows the time of `..` too, and any program may change that of the shared one.
+top = temp_dir('bloodsh-quick-'); d = os.path.join(top, os.path.basename(top)); os.mkdir(d)
 def put(p, b):
     p = os.path.join(d, p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b)
 r = random.Random(5)

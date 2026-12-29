@@ -1,4 +1,5 @@
-"""`bloodsh-sh.exe` must do what Git's `bash.exe` does, byte for byte, and leave nothing running."""
+"""`bloodsh-sh.exe` must do what Git's `bash.exe` does, byte for byte, and leave nothing running.
+Usage: python tests/shell_shim.py [part ...], or `not part ...` for all the others. Parts may run at the same time."""
 import ctypes, json, os, re, shutil, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as w
@@ -426,10 +427,12 @@ def variables():
             r = run(SH, ['-c', c], env={'SHELL': s}); check(f'SHELL={s}: {c}', r[0] == 0 and r[1].endswith(b'ok\n') and b'bloodsh' not in r[1] and r[2] == b'', r)
         r = run(SH, '-e -c "echo $SHELL"', env={'SHELL': s}); check('SHELL for Bash alone', b'bloodsh' not in r[1] and b'bash' in r[1], r)
     put('script2.sh', b'echo "$0 $1 $#"; exit 6\n')
+    # Made first: it changes the time of `..`, which all of these show.
+    own = os.path.join(top, 'own'); os.mkdir(own)
     r = run(SH, ['-c', 'ls -la'], env={'BLOODSH_COMPACT': '1'}); full = run(SH, ['-c', 'ls -la'])
     check('BLOODSH_COMPACT', r[0] == 0 and 0 < len(r[1]) < len(full[1]) and full == run(BASH, ['-c', 'ls -la']), (r, full))
     # `--compact` and a file beside the program say the same, and BLOODSH_COMPACT=0 beats them.
-    short = r[1]; own = os.path.join(top, 'own'); os.mkdir(own)
+    short = r[1]
     for x in (SH, EXE): shutil.copy(x, own)
     for x in (SH, EXE):
         for a in ('--compact -c', '--compact --compact -c'): r = run(x, a + ' "ls -la"'); check(f'{a} {x}', r == (0, short, b''), r)
@@ -551,15 +554,16 @@ def life():
 
 def sudden_end():
     """A bloodsh that ends, or is ended, while it starts Bash leaves none behind."""
-    def orphans(all): return {i for i, p in all.items() if p['Name'] == 'bash.exe' and '__bloodsh_e' in (p['CommandLine'] or '') and 'printf W' in p['CommandLine'] and p['ParentProcessId'] not in all}
-    old = orphans(processes())
+    # Only of those started here: other tests may be ending theirs at this moment.
+    mine = set()
+    def orphans(all): return {i for i, p in all.items() if p['Name'] == 'bash.exe' and '__bloodsh_e' in (p['CommandLine'] or '') and 'printf W' in p['CommandLine'] and p['ParentProcessId'] in mine and p['ParentProcessId'] not in all}
     def one(i):
-        m = Mcp([EXE], env={'BLOODSH_PIPE': 'off'}); m.call('run', cmd='echo'); time.sleep(i % 40 / 1000)
+        m = Mcp([EXE], env={'BLOODSH_PIPE': 'off'}); mine.add(m.p.pid); m.call('run', cmd='echo'); time.sleep(i % 40 / 1000)
         if i % 2: m.p.kill()
         else: m.p.stdin.close()
         m.p.wait(10)
     with ThreadPoolExecutor(6) as ex: list(ex.map(one, range(120)))
-    time.sleep(1); left = orphans(processes()) - old; check('no Bash without a bloodsh', not left, left)
+    time.sleep(1); left = orphans(processes()); check('no Bash without a bloodsh', not left, left)
 
 def with_mcp():
     """An MCP server answers shells as well: one process, one memory."""
@@ -596,16 +600,18 @@ def with_mcp():
         m.close()
 
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp)
+others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
+if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:
     put('a.txt', b'foo one\nbar two\nfoo three\n\nbaz\n'); put('n.csv', b'a,1\nb,2\nc,3\n'); put('crlf.txt', b'a\r\nb\r\n'); put('bin.dat', b'foo\0bar\nfoo\n'); put('bad.txt', b'foo \xff\n'); put('uni.txt', 'caf\u00e9 foo\n\u65e5\u672c\n'.encode())
     put('src/m.py', b'import os\n# foo\n'); put('src/deep/z.py', b'foo = 1\n'); put('sp ace/f g.txt', b'sp foo\n'); put('caf\u00e9/x.txt', b'x\n')
     put('say.py', b'import sys\nprint("out")\nprint("err", file=sys.stderr)\n')
     put('loop.py', b'import os, sys\ni = 0\ntry:\n    while True: print("line", i); i += 1\nexcept OSError: os._exit(3)\n')
-    want = sys.argv[1:]
-    for f in (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp):
-        if want and f.__name__ not in want: continue
+    for f in PARTS:
+        if want and (f.__name__ in want) == others: continue
         t = time.time(); f(); print(f'  {f.__name__}: {time.time() - t:.0f} s', flush=True)
 finally:
     for n in ('', '-none', '-idle', '-mcp', '-mcp2', '-own'): stop_host(NAME + n)
-print(f'{checks[0] - len(bad)}/{checks[0]} checks of the shell passed, {time.time() - began:.0f} s')
+print(f'{checks[0] - len(bad)}/{checks[0]} checks of the shell passed ({" ".join(sys.argv[1:]) or "all"}), {time.time() - began:.0f} s')
 sys.exit(bool(bad))
