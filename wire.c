@@ -17,7 +17,10 @@ int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high) {
         LocalFree(text);
     }
     if (ok) ok = GetTokenInformation(token, TokenIntegrityLevel, &t, sizeof t, &n);
-    if (ok) *high = *GetSidSubAuthority(t.l.Label.Sid, (DWORD)*GetSidSubAuthorityCount(t.l.Label.Sid) - 1) >= SECURITY_MANDATORY_HIGH_RID;
+    if (ok) {
+        DWORD level = *GetSidSubAuthority(t.l.Label.Sid, (DWORD)*GetSidSubAuthorityCount(t.l.Label.Sid) - 1);
+        *high = level >= SECURITY_MANDATORY_HIGH_RID ? 1 : level < SECURITY_MANDATORY_MEDIUM_RID ? -1 : 0;
+    }
     CloseHandle(token);
     return ok;
 }
@@ -29,7 +32,7 @@ int pipe_name(wchar_t *name, size_t room) {
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_PIPE", given, 200);
     if (n >= 200 || !wcscmp(given, L"off")) return 0;
     if (n) return swprintf(name, room, L"%ls%ls", wcsncmp(given, L"\\\\.\\pipe\\", 9) ? L"\\\\.\\pipe\\" : L"", given) > 0;
-    return user_sid(GetCurrentProcess(), sid, 200, &high) && swprintf(name, room, L"\\\\.\\pipe\\bloodsh-v2-%ls%ls", sid, high ? L"-admin" : L"") > 0;
+    return user_sid(GetCurrentProcess(), sid, 200, &high) && swprintf(name, room, L"\\\\.\\pipe\\bloodsh-v2-%ls%ls", sid, high > 0 ? L"-admin" : high ? L"-low" : L"") > 0;
 }
 
 // Keeps the last LOG_MOST entries. They are written beside it first, so nobody ever sees half a file.

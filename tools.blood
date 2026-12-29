@@ -351,14 +351,19 @@ pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed
     if now >= ctx.until { fail Skip { late: true } }
     c.timeout_ns = ctx.until - now
     if feed is .None {
-        let r = std.sys.run_bytes(c, 0) catch { std.sys.IoError { kind, .. } => fail Skip { late: kind is .TimedOut } }
-        if r.truncated || (r.stderr.len() > 0 && !quiet) { fail Skip {} }
-        return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), noise: r.stderr.len() > 0 }
+        let had = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; .None } }
+        if had is .Some(r) {
+            if r.truncated || (r.stderr.len() > 0 && !quiet) { fail Skip {} }
+            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), noise: r.stderr.len() > 0 }
+        }
     }
     // Output goes to a file so that writing the input can never wait on it.
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
     defer { std.sys.Fs.remove("$log.out") catch { _ => {} }; std.sys.Fs.remove("$log.err") catch { _ => {} } }
-    let code = fed(c, log, input) catch { std.sys.IoError { kind, .. } => fail Skip { late: kind is .TimedOut } }
+    let code: u64 = 0
+    if feed is .None { code = boxed(ctx, c, log, input, false)? } else {
+        code = fed(c, log, input) catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; boxed(ctx, c, log, input, true)? } }
+    }
     let out = std.bytes.Bytes.new()
     let err = std.bytes.Bytes.new()
     try {
@@ -367,6 +372,21 @@ pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed
     } catch { _ => fail Skip {} }
     if err.len() > 0 && !quiet { fail Skip {} }
     Out { data: move out, code, noise: err.len() > 0 }
+}
+
+/// The same in a sandbox. Nobody there can open the pipes that Blood makes, so nothing has run yet; ours have no name.
+priv fn boxed(ctx: Ctx, c: std.sys.Command, log: str, input: std.bytes.Bytes, feeds: bool) -> u64 needs { std.sys.Clock, Info } fails { Skip } {
+    let run = Info.row(0, std.bytes.of_str(if feeds { "|" } else { "" }), std.bytes.of_str("=$log.out"), std.bytes.of_str("=$log.err"))
+    if run == 0 { fail Skip {} }
+    let line = if c.raw_win_args is .Some(l) { "\"${c.program}\" $l" } else { std.sys.win_build_command_line(c.program, c.args) }
+    Info.add(run, std.bytes.of_str(c.program), std.bytes.of_str(line), std.bytes.of_str(ctx.cwd.replace("/", "\\")), std.sys.win_build_env_block(ctx.sh.direct), 0)
+    let code = std.buf.filled<u64>(1, 1)
+    let on = Info.go(run, input.view_of()) != 0
+    let now = std.sys.Clock.now()
+    let left: u64 = if on && ctx.until > now { (ctx.until - now) / 1_000_000 } else { 0 }
+    let how = Info.close(run, left, mut std.buf.slice_mut<u64>(mut code, 0, 1))
+    if !on || how != 0 { fail Skip { late: how == 1 } }
+    exit_code(std.sys.win_exit_code_to_exit(code[0].to_u32()))
 }
 
 priv fn fed(c: std.sys.Command, log: str, input: std.bytes.Bytes) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {

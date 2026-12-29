@@ -21,11 +21,13 @@ for f in bloodsh.exe bloodsh-setup.exe bloodsh-sh.exe tools/rg.exe tools/awk.exe
   if grep -qai vcruntime140 $f; then echo "$f needs a DLL that a new Windows does not have"; exit 1; fi
 done
 files="bloodsh.exe bloodsh-sh.exe tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
-python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done)
+python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done) dsh/index.js=agent/dsh/index.js dsh/package.json=agent/dsh/package.json
 blood test
+if command -v node >/dev/null; then node --test tests/dsh.mjs; else echo "no node: DSH's plugin is not tested"; fi
 python tests/setup.py
 python tests/e2e.py
 python tests/shell_shim.py
+python tests/sandbox.py
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 pids=
 python tests/direct.py & pids="$pids $!"
@@ -44,6 +46,8 @@ cp bloodsh-setup.exe dist/
 cp -r bloodsh.exe bloodsh-sh.exe LICENSE agent "$d/"
 # The same program under the only name some apps take.
 cp bloodsh-sh.exe "$d/sh/bash.exe"
+# DSH's plugin looks for that one beside its own folder.
+mv "$d/agent/dsh" "$d/dsh"
 cp tools/rg.exe tools/awk.exe tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
 ls -la dist

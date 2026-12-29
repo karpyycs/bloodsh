@@ -80,7 +80,10 @@ pub fn has_git() -> bool needs { std.sys.Env, std.sys.Fs } {
 
 /// The folder of the app's settings.
 fn App.folder(a: App) -> str needs { std.sys.Env, std.sys.Fs } {
-    if a.env != "" && std.sys.Env.var(a.env) is .Some(p) { return full(p) }
+    if a.env != "" && std.sys.Env.var(a.env) is .Some(p) {
+        // A blank one is none, as DSH has it. `~` is home only in front: it is also in short names like `RUNNER~1`.
+        if p.trim() != "" { return if p.starts_with("~") { full(p) } else { p } }
+    }
     // The Store version of Claude has a private AppData.
     let store = full("%LOCALAPPDATA%\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\Claude")
     if a.name == "Claude Desktop" && exists(store) { return store }
@@ -103,6 +106,12 @@ pub fn current(p: Pack) -> bool needs { std.sys.Env, std.sys.Fs } {
     for f in ["bloodsh.exe", "bloodsh-sh.exe", SHIM] {
         let now = std.sys.Fs.read("${target()}\\$f") catch { _ => [] }
         if now != p.get(if f == SHIM { "bloodsh-sh.exe" } else { f }) { return false }
+    }
+    if dsh_used() {
+        for f in DSH_FILES {
+            let now = std.sys.Fs.read(plugin_file(f)) catch { _ => [] }
+            if now != p.get(f) { return false }
+        }
     }
     true
 }
@@ -155,6 +164,7 @@ pub fn remove(a: App) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
 
 /// Takes the programs away when nothing uses them any more, neither as a server nor as a shell.
 fn clean_up() needs { Win, std.sys.Env, std.sys.Fs } {
+    if !dsh_used() { clear("${target()}\\dsh") }
     for other in apps() { let s = status(other, true); if s is .Installed || s is .Old { return } }
     if shell_used() { return }
     // It would hold its own file.
@@ -236,13 +246,25 @@ fn edit(a: App, file: str, add: bool) -> str needs { std.sys.Env, std.sys.Fs } f
         }
         .Yaml => yaml_map(without_block(old, HASH_BEGIN, HASH_END), if add { exe } else { "" }) ?? fail bad
         .Cordis => {
-            let rest = without_block(old, HASH_BEGIN, HASH_END)
-            if rest == "[]" { rest = "" }
-            if !add { return if rest == "" && old != "" { "[]\n" } else { line_end(rest) } }
-            for line in rest.split("\n") { if line != "" && !line.starts_with("#") && !line.starts_with("-") && !line.starts_with(" ") && !line.starts_with("\r") { fail bad } }
-            with_block(rest, HASH_BEGIN, HASH_END, "- insert:\n    - id: mcp-bloodsh\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: bloodsh\n        transport: stdio\n        command: $exe\n        args: []\n")
+            let row = "- insert:\n    - id: mcp-bloodsh\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: bloodsh\n        transport: stdio\n        command: $exe\n        args: []\n"
+            cordis(old, HASH_BEGIN, HASH_END, if add { row } else { "" }) ?? fail bad
         }
     }
+}
+
+/// A `cordis.patch.yml` with `body` between the marks, or without that part when it is empty. The file has to stay a list:
+/// a new one is a few comments and `[]`, and DSH doesn't start when neither that nor a row is left.
+fn cordis(old: str, begin: str, end: str, body: str) -> Option<str> {
+    let lines: Vec<str> = []
+    let rows = false
+    for line in without_block(old, begin, end).split("\n") {
+        if line.trim_end() == "[]" { continue }
+        if line.starts_with("-") { rows = true } else if line != "" && !line.starts_with("#") && !line.starts_with(" ") && !line.starts_with("\r") { return .None }
+        lines.push(line.clone())
+    }
+    let rest = std.text.join(lines, "\n")
+    if body != "" { return .Some(with_block(rest, begin, end, body)) }
+    .Some(if rows || old == "" { line_end(rest) } else { "${line_end(rest)}[]\n" })
 }
 
 /// The app's JSON settings, or what new ones start with.
@@ -390,7 +412,7 @@ fn put_files(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     all.push((SHIM, p.get("bloodsh-sh.exe")))
     let newer = false
     for f in all {
-        if f.0 == "version" || f.0.starts_with("agent/") { continue }
+        if f.0 == "version" || f.0.starts_with("agent/") || (f.0.starts_with("dsh/") && !dsh_used()) { continue }
         let path = "$to\\${f.0.replace("/", "\\")}"
         if exists(path) {
             let same = (std.sys.Fs.read(path) catch { _ => [] }) == f.1

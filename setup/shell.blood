@@ -24,8 +24,49 @@ pub fn shells() -> Vec<ShellApp> {
         if all[i].name == "opencode" { out.push(ShellApp { at: i, app: all[i].clone(), file: "opencode.json", key: "shell" }) }
         if all[i].name == "Claude Code" { out.push(ShellApp { at: i, app: all[i].clone(), file: "settings.json", key: "env.CLAUDE_CODE_GIT_BASH_PATH" }) }
         if all[i].name == "Pi" { out.push(ShellApp { at: i, app: all[i].clone(), file: "settings.json", key: "shellPath" }) }
+        // Its shell is a plugin. This file counts for all of its profiles; the MCP server is in those of each profile.
+        if all[i].name == "DSH" { out.push(ShellApp { at: i, app: all[i].clone(), file: "cordis.patch.yml", key: "" }) }
     }
     out
+}
+
+/// DSH's plugin, `agent/dsh`: only there while DSH uses it.
+const DSH_FILES: [str; 2] = ["dsh/index.js", "dsh/package.json"]
+const DSH_PLUGIN: str = ".bloodsh/dsh/index.js"
+/// Not the marks of the MCP server: each goes in and out without the other.
+const DSH_BEGIN: str = "# bloodsh shell:start"
+const DSH_END: str = "# bloodsh shell:end"
+
+fn plugin_file(name: str) -> str needs { std.sys.Env } { "${target()}\\${name.replace("/", "\\")}" }
+fn dsh_used() -> bool needs { std.sys.Env, std.sys.Fs } { named([DSH_PLUGIN]) }
+fn ShellApp.plugin(s: ShellApp) -> bool { s.app.name == "DSH" }
+fn ShellApp.plugged(s: ShellApp) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let text = read_text(s.path()) catch { _ => return false }
+    s.plugin() && text.contains(DSH_BEGIN)
+}
+
+/// Its settings with our plugin in or out. The rows of its shell tools stay as they are: the plugin gives `bash` to those
+/// agents that had PowerShell, and to no other.
+fn dsh_edit(s: ShellApp, add: bool) -> str needs { std.sys.Env, std.sys.Fs } fails { Oops } {
+    let path = s.path()
+    let old = if exists(path) { read_text(path)? } else { "" }
+    let file = std.json.encode<str>(plugin_file("dsh/index.js").replace("\\", "/"))
+    let row = "- insert:\n    - id: bloodsh-shell\n      name: $file\n- id: pwsh-sandbox\n  disabled: true\n"
+    let new = cordis(old, DSH_BEGIN, DSH_END, if add { row } else { "" }) ?? fail Oops { why: "DSH's settings are written in a way this can't change safely, so nothing was changed: $path" }
+    // There was no such file before.
+    if new == "[]\n" && field_at(kept_text()?, [kept_key(path), "absent"]) is .Some(_) { "" } else { new }
+}
+
+fn dsh_install(s: ShellApp, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
+    let path = s.path()
+    let new = dsh_edit(s, true)?
+    let kept = if s.plugged() { "" } else { with_kept(path, if exists(path) { "{\"key\":\"plugin\"}" } else { "{\"key\":\"plugin\",\"absent\":true}" })? }
+    put_files(p)?
+    // Before the row: DSH doesn't start with one for a file that isn't there.
+    for f in DSH_FILES { write(plugin_file(f), p.get(f))? }
+    on_path(true)
+    if kept != "" { write(kept_file(), std.bytes.of_str(kept))? }
+    save(path, new)?
 }
 
 pub fn shell_exe() -> str needs { std.sys.Env } { "${target()}\\$SHIM" }
@@ -53,11 +94,13 @@ fn is_file(value: str, file: str) -> bool {
 }
 
 pub fn shell_status(s: ShellApp, fresh: bool) -> Status needs { std.sys.Env, std.sys.Fs } {
+    if s.plugged() { return if fresh { .Installed } else { .Old } }
     if s.now() is .Some(v) { if is_ours(v) { return if fresh && is_new(v) { .Installed } else { .Old } } }
     if s.app.here() || exists(parent(s.path())) { .Ready } else { .Missing }
 }
 
 pub fn shell_install(s: ShellApp, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
+    if s.plugin() { return dsh_install(s, p)? }
     // First what can go wrong without having changed anything.
     let path = s.path()
     let new = shell_edit(s, std.json.encode<str>(shell_exe()))?
@@ -77,6 +120,7 @@ pub fn shell_remove(s: ShellApp) needs { Win, std.sys.Env, std.sys.Fs } fails { 
     let left = with_kept(path, "")?
     // You may have picked another shell since: that one stays.
     let ours = if s.now() is .Some(v) { is_ours(v) } else { false }
+    if s.plugged() { save(path, dsh_edit(s, false)?)? }
     if ours { save(path, shell_edit(s, field_at(kept_text()?, [kept_key(path), "was"]) ?? "")?)? }
     if exists(kept_file()) {
         if left == "{}\n" { std.sys.Fs.remove(kept_file()) catch { _ => {} } } else { write(kept_file(), std.bytes.of_str(left))? }
@@ -118,6 +162,12 @@ fn with_kept(path: str, entry: str) -> str needs { std.sys.Env, std.sys.Fs } fai
 
 /// Whether some app still starts our shell. Settings that we can't read, but that name it, count too.
 fn shell_used() -> bool needs { std.sys.Env, std.sys.Fs } {
+    // Its path was copied for an app that is not in the list, and nobody can say if that still has it.
+    is_on(MANUAL) || named([".bloodsh/bloodsh-sh.exe", ".bloodsh/sh/bash.exe", DSH_PLUGIN])
+}
+
+/// Whether the settings of some app name one of these files.
+fn named(what: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
     let files: Vec<str> = []
     for s in shells() { files.push(s.path()); files.push("${s.path()}c") }
     // A folder may have been moved with a variable since.
@@ -127,12 +177,10 @@ fn shell_used() -> bool needs { std.sys.Env, std.sys.Fs } {
         let c = std.json.Cursor.new(b)
         while c.next_field()? is .Some(f) { files.push(text_of(f.key_raw)); let _ = f.value.raw()? }
     } catch { _ => return true }
-    // Its path was copied for an app that is not in the list, and nobody can say if that still has it.
-    if is_on(MANUAL) { return true }
     for f in files {
         let text = read_text(f) catch { _ => continue }
         let t = std.text.ascii_lower_str(text.replace("\\\\", "/").replace("\\", "/"))
-        if t.contains(".bloodsh/bloodsh-sh.exe") || t.contains(".bloodsh/sh/bash.exe") { return true }
+        for w in what { if t.contains(w) { return true } }
     }
     false
 }

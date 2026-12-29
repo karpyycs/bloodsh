@@ -45,7 +45,7 @@ You'll need 64-bit Windows and [Git for Windows](https://git-scm.com/download/wi
 2. Hit Install next to the apps you want it in.
 3. Restart the app. opencode keeps running in the background, so use the Restart opencode button or run `opencode service restart`.
 
-The MCP tab gives your agent a new tool. The Shell tab makes bloodsh the shell that opencode, Claude Code or Pi starts by itself. They work alone or together. The Settings tab has the switches for both.
+The MCP tab gives your agent a new tool. The Shell tab makes bloodsh the shell that opencode, Claude Code, DSH or Pi starts by itself. They work alone or together. The Settings tab has the switches for both.
 
 Open it again to update or remove it. Every app has its own Uninstall button.
 
@@ -62,6 +62,9 @@ Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to your app. 
 | opencode | `"shell"` in `opencode.json` |
 | Claude Code | `CLAUDE_CODE_GIT_BASH_PATH` under `"env"` in `~/.claude/settings.json` |
 | Pi | `"shellPath"` in its `settings.json` |
+| DSH (DeepSeek Harness) | two rows in `~/.dsh/cordis.patch.yml` (or `$DSH_HOME`), for all of its profiles |
+
+DSH has no setting for its shell, so it gets a small plugin, `~/.bloodsh/dsh`. Each agent that had the `pwsh` tool has `bash` instead, and those without a shell still have none. Restart DSH after installing or removing it. DSH's sandbox stays on, and Git Bash can't start inside it. What bloodsh can't do by itself is refused there, and DSH offers to ask you for a run without the sandbox. That includes Git's own `tar` and `perl`. Agents with DSH's persistent terminal, like its Minimal preset, keep PowerShell.
 
 They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell.
 

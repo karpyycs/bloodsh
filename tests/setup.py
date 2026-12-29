@@ -18,7 +18,7 @@ def path(*new):
         except FileNotFoundError: return None
 def home():
     h = temp_dir('bloodsh-setup-')
-    env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|BLOODSH', k)}
+    env = {k: v for k, v in os.environ.items() if not re.search(r'CLAUDE|CODEX|HERMES|OPENCLAW|COPILOT|KIMI|MINIMAX|QODER|CODEBUDDY|STRATA|ATOMCODE|CRUSH|PI_CODING|DSH|BLOODSH', k)}
     return h, {**env, 'USERPROFILE': h, 'APPDATA': h + r'\AppData\Roaming', 'LOCALAPPDATA': h + r'\AppData\Local', 'BLOODSH_SETUP_KEY': KEY, 'BLOODSH_PIPE': PIPE}
 def put(p, s):
     os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -280,6 +280,59 @@ run(env, '--shell-install', 'opencode'); code, out = run(env, '--shell-clear-man
 run(env, '--shell-remove', 'opencode'); check('shell: then it goes', not os.path.exists(at('.bloodsh')))
 run(env, '--shell-path'); code, out = run(env, '--shell-clear-manual'); check('shell: and at once when nobody has it', code == 0 and not os.path.exists(at('.bloodsh')), out)
 check('shell: nothing to clear', run(env, '--shell-clear-manual')[0] == 0)
+
+# DSH: its shell is a plugin of ours, in the settings for all of its profiles. The MCP server is in those of each.
+h, env = home()
+D, WEB, KEPT, PLUG = at(r'.dsh\cordis.patch.yml'), at(r'.dsh\profiles\web\cordis.patch.yml'), at(r'.bloodsh\shell-backup.json'), at(r'.bloodsh\dsh')
+NEW = '# Your patch layer:\n# a list.\n[]\n'  # as DSH writes it
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'agent', 'dsh')
+raw = lambda p: open(p, 'rb').read() if os.path.exists(p) else None
+synced = lambda: all(raw(os.path.join(PLUG, n)) == raw(os.path.join(SRC, n)) for n in ('index.js', 'package.json'))
+ROWS = [{'insert': [{'id': 'bloodsh-shell', 'name': PLUG.replace('\\', '/') + '/index.js'}]}, {'id': 'pwsh-sandbox', 'disabled': True}]
+def has_shell(p, before=[]):
+    t = get(p) or ''
+    return t.count('# bloodsh shell:start') == t.count('# bloodsh shell:end') == t.count('id: bloodsh-shell') == 1 and (not yaml or yaml.safe_load(t) == before + ROWS)
+check('DSH: not here, no line', run(env, '--shell-list') == (0, ''))
+put(WEB, NEW)
+check('DSH: ready', run(env, '--shell-list') == (0, 'DSH: ready\n'), run(env, '--shell-list'))
+for turn in ('install', 'again'):
+    code, out = run(env, '--shell-install', 'dsh'); check(f'DSH: {turn}', (code, out) == (0, 'DSH: installed\n') and has_shell(D), (out, get(D)))
+check('DSH: the plugin is there, and what it starts', synced() and os.path.exists(at(r'.bloodsh\sh\bash.exe')))
+check('DSH: no MCP server came with it', get(WEB) == NEW and run(env, '--list')[1] == 'DSH: ready\n' and run(env, '--shell-list')[1] == 'DSH: installed\n')
+code, out = run(env, '--shell-remove', 'dsh'); check('DSH: all as it was', (code, out) == (0, 'DSH: removed\n') and not os.path.exists(D) and get(WEB) == NEW and not os.path.exists(at('.bloodsh')), (out, get(D)))
+check('DSH: twice does nothing', run(env, '--shell-remove', 'dsh') == (0, 'DSH: not installed\n'))
+# Both, in and out in each order, beside rows of yours.
+MINE = [{'insert': [{'id': 'other', 'name': 'x'}]}]
+for first, second in (('--install', '--shell-install'), ('--shell-install', '--install')):
+    for out1, out2 in (('--uninstall', '--shell-remove'), ('--shell-remove', '--uninstall')):
+        for text, rows in ((CORDIS, MINE), (NEW, [])):
+            what = f'DSH: {first} {second} {out1} {out2} {len(rows)}'
+            put(D, text); put(WEB, text); run(env, first, 'dsh'); run(env, second, 'dsh')
+            check(what + ': both in', has_shell(D, rows) and get(WEB).count('serverName: bloodsh') == 1 and 'bloodsh shell' not in get(WEB) and 'serverName' not in get(D) and synced(), (get(D), get(WEB)))
+            run(env, out1, 'dsh'); shell = out1 == '--uninstall'
+            check(what + ': one out', has_shell(D, rows) == shell and ('serverName: bloodsh' in get(WEB)) != shell and get(WEB if shell else D) == text and os.path.exists(PLUG) == shell and os.path.exists(at(r'.bloodsh\bloodsh.exe')), (get(D), get(WEB)))
+            run(env, out2, 'dsh'); check(what + ': none left', get(D) == get(WEB) == text and not os.path.exists(at('.bloodsh')), (get(D), get(WEB)))
+# Even with both in one file each knows its own.
+put(D, CORDIS); run(env, '--shell-install', 'dsh'); block = '# bloodsh:start\n- insert:\n    - id: mcp-bloodsh\n      name: y\n# bloodsh:end\n'
+put(D, get(D) + block); run(env, '--shell-remove', 'dsh'); check('DSH: the block of the server stays', get(D) == CORDIS + block, get(D))
+# Rows you add later stay, also in a file that was not there.
+os.remove(D); run(env, '--shell-install', 'dsh'); put(D, get(D) + CORDIS); run(env, '--shell-remove', 'dsh'); check('DSH: later rows stay', get(D) == CORDIS, get(D))
+# What it must not change.
+put(D, 'a: map\n'); code, out = run(env, '--shell-install', 'dsh'); check('DSH: no list', code == 1 and "can't change safely" in out and get(D) == 'a: map\n' and not os.path.exists(at('.bloodsh')), out)
+# An update brings a new plugin, also when it is one of another app.
+put(D, NEW); run(env, '--shell-install', 'dsh'); put(os.path.join(PLUG, 'index.js'), 'old')
+check('DSH: sees an old one', run(env, '--shell-list')[1] == 'DSH: old\n'); run(env, '--install', 'dsh'); check('DSH: updated', synced() and run(env, '--shell-list')[1] == 'DSH: installed\n')
+run(env, '--uninstall'); run(env, '--shell-remove'); check('DSH: and all gone', not os.path.exists(at('.bloodsh')) and get(D) == get(WEB) == NEW)
+# Another app's shell does not need the plugin.
+put(at(r'.pi\agent\settings.json'), '{"a": 1}'); run(env, '--shell-install'); run(env, '--shell-remove', 'dsh'); check('DSH: only the plugin goes', not os.path.exists(PLUG) and os.path.exists(at(r'.bloodsh\sh\bash.exe')))
+run(env, '--shell-remove', 'pi'); check('DSH: then the rest', not os.path.exists(at('.bloodsh')))
+# DSH_HOME, for both. A blank one is none.
+far = at(r'far off~1\dsh'); moved = {**env, 'DSH_HOME': far}; put(far + r'\profiles\web\cordis.patch.yml', NEW)
+run(moved, '--shell-install', 'dsh'); run(moved, '--install', 'dsh')
+check('DSH: elsewhere', has_shell(far + r'\cordis.patch.yml') and 'serverName: bloodsh' in get(far + r'\profiles\web\cordis.patch.yml') and 'bloodsh' in (get(far + r'\AGENTS.md') or '') and get(D) == get(WEB) == NEW)
+run(moved, '--uninstall', 'dsh'); run(env, '--install', 'dsh'); run(env, '--uninstall', 'dsh'); check('DSH: the moved one keeps its plugin', synced())
+run(moved, '--shell-remove', 'dsh'); check('DSH: back there too', not os.path.exists(far + r'\cordis.patch.yml') and get(far + r'\profiles\web\cordis.patch.yml') == NEW and not os.path.exists(at('.bloodsh')))
+blank = {**env, 'DSH_HOME': ' '}; run(blank, '--shell-install', 'dsh'); check('DSH: a blank DSH_HOME', has_shell(D)); run(blank, '--shell-remove', 'dsh'); check('DSH: and out', get(D) == NEW)
 
 # The window, drawn without showing it. A PC without a graphics card may not be able to.
 os.makedirs(at('.cursor'), exist_ok=True)

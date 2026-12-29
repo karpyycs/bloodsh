@@ -1,7 +1,7 @@
 """Commands that change files must leave the same files and say the same with and without Bash."""
-import json, os, re, shutil, stat, sys
+import json, os, re, stat, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Mcp, stats_rows, temp_dir
+from mcp_client import Mcp, remove, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -90,7 +90,7 @@ def one(x):
         if 'loop.py' in c and '|' in c and '2>&1' not in c and 'closed' in out: out = re.sub(r'closed\r?\n?', '', out, count=1).rstrip('\n') + '\nclosed'
         got.append((tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0))
     if got[0] != got[1]: bad.append((c, *got))
-    for side in 'pq': shutil.rmtree(os.path.join(top, side, str(i)), onerror=lambda f, p, e: (os.chmod(p, stat.S_IWRITE), f(p)))
+    for side in 'pq': remove(os.path.join(top, side, str(i)))
 with ThreadPoolExecutor(8) as ex: list(ex.map(one, enumerate(C)))
 off.close(); on.close()
 rows = stats_rows(STATS)

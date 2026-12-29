@@ -1,0 +1,9 @@
+{
+  "name": "bloodsh-dsh-shell",
+  "version": "0.9.1",
+  "description": "bloodsh as the shell of DSH on Windows",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT"
+}
