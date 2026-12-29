@@ -157,13 +157,15 @@ priv fn may_be_git(sh: Shell, name: str) -> bool {
     sh.strict || !has(["ps", "tty", "stty", "kill", "pldd", "strace", "mount", "umount", "locale", "getconf"], w)
 }
 
-/// The words for `Shell.own`, which knows its flags only without quotes.
+/// The words for `Shell.own`, which knows its flags only without quotes. They are quoted as Windows quotes
+/// them (and as `bloodsh-sh.exe` reads them by default), not as Git's programs are quoted: doubling every
+/// backslash would give the nested shell a different command than the one written here.
 pub fn own_args(given: Vec<str>) -> str {
     let all: Vec<str> = []
     for a in given {
         let bare = a.len() > 1 && a.starts_with("-")
         for c in std.bytes.of_str(a) { if !letter(c) && c != '-' { bare = false } }
-        all.push(if bare { a.clone() } else { unix_args([a.clone()]) })
+        all.push(if bare { a.clone() } else { std.sys.win_quote_arg(a.clone()) })
     }
     std.text.join(all, " ")
 }

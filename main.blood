@@ -44,6 +44,8 @@ Variables:
                          and `off` has Git Bash do everything
   BLOODSH_COMPACT=1      as --compact; 0 beats the flag and the file `compact`
   BLOODSH_BLOODY=1       as --bloody; 0 beats the flag and the file `bloody`
+  BLOODSH_MSYS_ARGV=1    bloodsh-sh reads its command line as Git Bash does (halving
+                         backslashes in quotes); unset, they stand as written
   BLOODSH_GIT            the folder of Git for Windows, if it isn't found
   BLOODSH_STATS          a file for the numbers, or `off`
   BLOODSH_REFUSED_LOG    a file for what --strict-nobash refused, or `off`

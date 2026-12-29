@@ -333,7 +333,7 @@ fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env,
         { if what == "--shell-path" { std.sys.Stdio.write_out("${manual_path(pack)?}\n") catch { _ => {} } } else { clear_manual()? } } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
         return 0
     }
-    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, --shell-path for the path to give any other app, --shell-clear-manual once that app has another shell, or --shell-quick, --shell-compact or --shell-nobash with on or off."); return 2 }
+    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, --shell-path for the path to give any other app, --shell-clear-manual once that app has another shell, or --shell-quick, --shell-compact, --shell-nobash or --shell-bloody with on or off."); return 2 }
     let code: u8 = 0
     let fresh = current(pack)
     for x in shells() {

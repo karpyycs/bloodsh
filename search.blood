@@ -353,6 +353,9 @@ priv fn grep_known(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
                         }
                         while at < lines.len() { let rest = lines[at].clone(); bin_mix.push("$rest\n"); at += 1 }
                     }
+                } else if !g.list && !g.hush {
+                    // No binary file here: this folder's lines still belong in the merged stream, or a later folder's binary word would replace (and drop) them.
+                    bin_mix.push(seg.to_str() catch { _ => return .None })
                 }
             }
             o.data.push_bytes(seg.view_of())

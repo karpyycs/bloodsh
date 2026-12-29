@@ -128,6 +128,7 @@ Good to know:
 - The first command starts a small background program, `bloodsh.exe --daemon`, unless an MCP bloodsh is running that can do the job. Only your own Windows user can talk to it, and it closes after 30 minutes without a command (`BLOODSH_IDLE_MS` changes that). [You can start and stop it yourself.](#starting-and-stopping-it)
 - opencode ends everything a failed command started. If that command had just started the background program, commands running at that moment lose it: most are run again by themselves, but one that may have changed something ends with `lost the connection` and exit code 255. Run that one again if it's safe to.
 - `bloodsh -c "command"` does the same, just a little slower to start.
+- `bloodsh-sh.exe` reads the command line it is given as Windows wrote it, with standard quoting: a backslash stands unless it runs up to a quote, so `C:\path` and `python -c "print('C:\')"` keep their backslashes, exactly as a command through MCP mode does. Git Bash, through MSYS2, halves every `\\` in quotes before Bash sees it; set `BLOODSH_MSYS_ARGV=1` for that older reading, if a script of yours relies on it.
 
 ## Starting and stopping it
 
@@ -252,6 +253,7 @@ Variables:
 | `BLOODSH_STATS` | a file for the numbers, or `off` |
 | `BLOODSH_REFUSED_LOG` | a file for what `--strict-nobash` refused, or `off` |
 | `BLOODSH_PLAIN` | `1` leaves MCP output as it is instead of making it shorter |
+| `BLOODSH_MSYS_ARGV` | `1` has `bloodsh-sh.exe` read its command line as Git Bash does, halving `\\` in quotes; unset (the default) is standard Windows quoting, so backslashes in paths survive |
 | `BLOOD_THREADS` | how many threads it may use; the installer sets 16 |
 
 ### Stats

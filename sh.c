@@ -97,12 +97,51 @@ static const wchar_t *tail_of(const wchar_t *p) {
     return skip(p);
 }
 
-// Reads the word at `*p` into `to` as Git's Bash reads it: inside "..." a backslash counts before another one and
+// Whether to read the command line as Git Bash's MSYS2 runtime rewrites it (`BLOODSH_MSYS_ARGV=1`), which halves
+// every `\\` inside "..." before Bash sees it. The apps that start a shell write standard Windows quoting
+// (CommandLineToArgvW), where a backslash is literal unless it runs up to a quote, and that is the default:
+// `C:\\path` and `python -c "print('C:\\')"` then keep their backslashes, as they do through MCP mode.
+static int msys_argv(void) {
+    wchar_t v[8];
+    DWORD n = GetEnvironmentVariableW(L"BLOODSH_MSYS_ARGV", v, 8);
+    return n && n < 8 && !wcscmp(v, L"1");
+}
+
+// Reads the word at `*p` into `to`. By default that is exactly the word Windows wrote (above). With
+// BLOODSH_MSYS_ARGV=1 it is as Git's Bash reads it: inside "..." a backslash counts before another one and
 // before a quote. Returns its length, or -1 if it may mean something else there.
 static int word_of(const wchar_t **from, wchar_t *to, int is_path) {
     const wchar_t *p = *from;
     wchar_t *at = to;
-    if (*p == '"') {
+    if (!msys_argv()) {
+        // CommandLineToArgvW rules, written out: half of every run of backslashes before a quote stands, an
+        // odd one quotes the quote, and `""` inside a quoted part is one literal quote. Outside quotes a
+        // blank ends the word; the signs a Bash word may not carry unquoted are still refused, as before.
+        int in_quotes = 0;
+        while (*p) {
+            if (*p == '\\') {
+                if (!in_quotes && !is_path) return -1;
+                const wchar_t *run = p;
+                while (*p == '\\') p++;
+                size_t bs = (size_t)(p - run);
+                if (*p != '"') { while (bs--) *at++ = '\\'; continue; }
+                while (bs >= 2) { *at++ = '\\'; bs -= 2; }
+                if (bs) { *at++ = '"'; p++; }
+                else if (in_quotes && p[1] == '"') { *at++ = '"'; p += 2; }
+                else in_quotes = !in_quotes, p++;
+                continue;
+            }
+            if (*p == '"') {
+                if (in_quotes && p[1] == '"') { *at++ = '"'; p += 2; }
+                else in_quotes = !in_quotes, p++;
+                continue;
+            }
+            if (!in_quotes && blank(*p)) break;
+            if (!in_quotes && wcschr(L"'?*[](){}~", *p)) return -1;
+            *at++ = *p++;
+        }
+        if (in_quotes) return -1;
+    } else if (*p == '"') {
         for (p++; *p && (*p != '"' || p[1] == '"'); p++) {
             if ((*p == '\\' && (p[1] == '"' || p[1] == '\\')) || *p == '"') p++;
             *at++ = *p;
@@ -114,7 +153,7 @@ static int word_of(const wchar_t **from, wchar_t *to, int is_path) {
         *at++ = *p;
     }
     *at = 0;
-    if ((*p && !blank(*p)) || *to == '@') return -1;
+    if ((*p && !blank(*p)) || (msys_argv() && *to == '@')) return -1;
     // Half of a character can't be sent as text.
     for (const wchar_t *q = to; *q; q++) {
         if (*q >= 0xD800 && *q < 0xDC00 && q[1] >= 0xDC00 && q[1] < 0xE000) q++;
@@ -444,20 +483,48 @@ static int is_us(const wchar_t *v) {
 
 // `$SHELL` in a script means Bash, or it would come back here for ever. And our `rg` is there as it is for the commands that bloodsh runs.
 static void set_vars(void) {
-    static wchar_t v[32767], dir[600];
+    static wchar_t v[32767], dir[600], ahead[32767];
     DWORD n = GetEnvironmentVariableW(L"SHELL", v, 32767);
     if (n && n < 32767) {
         _wcslwr(v);
         if (is_us(v)) SetEnvironmentVariableW(L"SHELL", L"/usr/bin/bash");
     }
     n = GetEnvironmentVariableW(L"PATH", v, 32767);
-    if (n && root_folder(dir, 580) && n + wcslen(dir) + 8 < 32767) {
-        wcscat(v, L";"), wcscat(v, dir), wcscat(v, L"tools");
-        SetEnvironmentVariableW(L"PATH", v);
+    if (n && root_folder(dir, 580)) {
+        // In bloody mode the bundled tools come first here too, so even a command handed to Git Bash finds them there.
+        int bloody = bloody_on(asked_bloody);
+        size_t need = (size_t)n + wcslen(dir) + 8 + (bloody ? wcslen(dir) + 14 : 0);
+        if (need < 32767) {
+            if (bloody) wcscpy(ahead, dir), wcscat(ahead, L"tools\\bloody;"), wcscat(ahead, v), wcscpy(v, ahead);
+            wcscat(v, L";"), wcscat(v, dir), wcscat(v, L"tools");
+            SetEnvironmentVariableW(L"PATH", v);
+        }
     }
 }
 
-static int with_bash(const wchar_t *tail) {
+// `cmd` written so MSYS2's runtime hands Git Bash exactly it: inside "..." it halves `\\` and `\"`, so a backslash
+// in front of a backslash, a quote, or the closing quote is doubled, and every quote is escaped.
+static wchar_t *msys_cmd(const wchar_t *cmd, int login) {
+    wchar_t *s = malloc((wcslen(cmd) * 2 + 16) * sizeof *s);
+    if (!s) return NULL;
+    wchar_t *at = s;
+    const wchar_t *head = login ? L"-l -c \"" : L"-c \"";
+    while (*head) *at++ = *head++;
+    for (size_t i = 0; cmd[i]; i++) {
+        if (cmd[i] == '"') *at++ = '\\', *at++ = '"';
+        else if (cmd[i] == '\\') {
+            *at++ = '\\';
+            if (!cmd[i + 1] || cmd[i + 1] == '\\' || cmd[i + 1] == '"') *at++ = '\\';
+        } else *at++ = cmd[i];
+    }
+    *at++ = '"', *at = 0;
+    return s;
+}
+
+// `tail` is what followed our name. When we read it as Windows wrote it and could read a plain `-c` command in
+// it, hand Git Bash that command quoted for MSYS2 instead (above), or it would get a different one. What we
+// could not read that way (a script, `-x -c`, stdin) goes as it came.
+static int with_bash(const wchar_t *tail, const wchar_t *cmd, int login) {
     if (strict) return refuse(199);
     static wchar_t path[1300];
     DWORD code = 127;
@@ -465,9 +532,12 @@ static int with_bash(const wchar_t *tail) {
         fputs("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.\n", stderr);
         return 127;
     }
-    wchar_t *line = malloc((wcslen(path) + wcslen(tail) + 4) * sizeof *line);
-    if (!line) return 127;
-    wcscpy(line, L"\""), wcscat(line, path), wcscat(line, L"\" "), wcscat(line, tail);
+    wchar_t *again = !msys_argv() && cmd ? msys_cmd(cmd, login) : NULL;
+    const wchar_t *send = again ? again : tail;
+    wchar_t *line = malloc((wcslen(path) + wcslen(send) + 4) * sizeof *line);
+    if (!line) { free(again); return 127; }
+    wcscpy(line, L"\""), wcscat(line, path), wcscat(line, L"\" "), wcscat(line, send);
+    free(again);
     set_vars();
     if (!run(path, line, NULL, NULL, 0, &code)) { fputs("bloodsh: could not start Git Bash.\n", stderr); return 126; }
     if (tell) put(tell, &code, 4);
@@ -800,7 +870,7 @@ int32_t bloodsh_sh(void) {
     // For someone who looks at it, programs use colours and ask questions.
     int plain = out && err && out != INVALID_HANDLE_VALUE && err != INVALID_HANDLE_VALUE && !is_console(out) && !is_console(err);
     int code = ready && (plain || strict) ? ask(&task, login && cmd, flag, set[2]) : -1;
-    return code >= 0 ? code : with_bash(tail);
+    return code >= 0 ? code : with_bash(tail, cmd, login);
 }
 
 static void line_of(const char *how, ...) {

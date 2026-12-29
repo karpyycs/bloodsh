@@ -268,24 +268,24 @@ def _props(schema):
 
 def _first(props, keys): return next((k for k in keys if k in props), None)
 
-def shell_args(tool, command):
+def shell_args(tool, command, cwd=ROOT):
     props = _props(tool['schema']); a = {}
     k = _first(props, ('command', 'cmd', 'script', 'input')) or 'command'
     a[k] = command
     for ck in ('cwd', 'workdir', 'working_directory', 'directory'):
-        if ck in props: a[ck] = ROOT
+        if ck in props: a[ck] = cwd
     if 'description' in props: a['description'] = 'bench check'
     return a
 
-def run_args(tool, cmd):
+def run_args(tool, cmd, cwd=ROOT):
     props = _props(tool['schema']); a = {}
     k = _first(props, ('cmd', 'command', 'script', 'input')) or 'cmd'
     a[k] = cmd
     for ck in ('cwd', 'workdir', 'working_directory', 'path'):
-        if ck in props: a[ck] = ROOT
+        if ck in props: a[ck] = cwd
     return a
 
-def batch_args(tool, cmds):
+def batch_args(tool, cmds, cwd=ROOT):
     props = _props(tool['schema']); a = {}
     key = _first(props, ('cmds', 'calls', 'commands')) or 'cmds'
     items = (props.get(key) or {}).get('items') or {}
@@ -295,12 +295,12 @@ def batch_args(tool, cmds):
         for c in cmds:
             it = {ck: c}
             for wk in ('cwd', 'workdir', 'path'):
-                if wk in ip: it[wk] = ROOT
+                if wk in ip: it[wk] = cwd
             a[key].append(it)
     else:
         a[key] = list(cmds)
     for wk in ('cwd', 'workdir', 'path'):
-        if wk in props: a[wk] = ROOT
+        if wk in props: a[wk] = cwd
     return a
 
 def codemode_args(tool):
@@ -316,12 +316,13 @@ def codemode_args(tool):
 class Mock:
     """Scripted brain: counts tool results already in the conversation and answers the next step."""
     def __init__(self):
-        self.lock = threading.Lock(); self.mode = 'sequential'; self.dialect = 'bash'
+        self.lock = threading.Lock(); self.mode = 'sequential'; self.dialect = 'bash'; self.cwd = ROOT
         self.turns = 0; self.tool_bytes = 0; self.final = False; self.calls = 0
         self.capture = os.environ.get('BENCH_CAPTURE', '')
-    def reset(self, mode, dialect='bash'):
+    def reset(self, mode, dialect='bash', cwd=ROOT):
         with self.lock:
             self.mode, self.dialect, self.turns, self.tool_bytes, self.final = mode, dialect, 0, 0, False
+            self.cwd = cwd
     def decide(self, tools, n_results, res_bytes, detail=None):
         with self.lock:
             self.calls += 1; call = self.calls
@@ -342,11 +343,11 @@ class Mock:
             got = final
         elif mode == 'sequential':
             script = SCRIPT_PS if (shell and shell['name'].lower() == 'pwsh') else SCRIPT_BASH
-            got = ('tool', shell, shell_args(shell, script[min(n_results, 5)])) if n_results < 6 and shell else final
+            got = ('tool', shell, shell_args(shell, script[min(n_results, 5)], self.cwd)) if n_results < 6 and shell else final
         elif mode == 'single':
-            got = ('tool', mcp_run, run_args(mcp_run, SCRIPT_BASH[min(n_results, 5)])) if n_results < 6 and mcp_run else final
+            got = ('tool', mcp_run, run_args(mcp_run, SCRIPT_BASH[min(n_results, 5)], self.cwd)) if n_results < 6 and mcp_run else final
         elif mode == 'batch':
-            got = ('tool', mcp_batch, batch_args(mcp_batch, SCRIPT_BASH)) if n_results < 1 and mcp_batch else final
+            got = ('tool', mcp_batch, batch_args(mcp_batch, SCRIPT_BASH, self.cwd)) if n_results < 1 and mcp_batch else final
         elif mode == 'codemode':
             got = ('tool', code_tool, codemode_args(code_tool)) if n_results < 1 and code_tool else final
         if got[0] == 'text':
@@ -495,13 +496,13 @@ class GitBashWatch:
 
 WATCH = GitBashWatch()
 
-def run_harness(name, argv, env, mode, dialect='bash', timeout=240, runs=3):
+def run_harness(name, argv, env, mode, dialect='bash', timeout=240, runs=3, cwd=ROOT):
     times = []
     for _ in range(runs):
-        MOCK.reset(mode, dialect); base = WATCH.baseline()
+        MOCK.reset(mode, dialect, cwd); base = WATCH.baseline()
         t = time.perf_counter()
         try:
-            r = subprocess.run(argv, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+            r = subprocess.run(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
             tail = r.stdout.decode('utf-8', 'replace')[-600:]
             rc = r.returncode
@@ -634,6 +635,28 @@ def dsh_command(binary, *a):
             return [exe, '--expose-internals', cli, *a], {'ELECTRON_RUN_AS_NODE': '1'}
     return [binary, *a], {}
 
+def dsh_repo():
+    """A throwaway copy of this repo, for DSH to work in.
+
+    DSH's workspace-write sandbox stamps its workspace folder with a Low mandatory integrity label and never
+    takes it off, so running DSH here poisoned every program built in the repo afterwards (MSYS2 could not
+    start at all: `NtCreateDirectoryObject ... 0xC0000022`). The copy takes the stamp instead and is thrown away.
+    """
+    repo = temp_dir('bench-dsh-repo-')
+    r = subprocess.run(['git', 'clone', '--quiet', '--no-hardlinks', ROOT, repo], capture_output=True, timeout=600)
+    if r.returncode == 0 and os.path.isdir(os.path.join(repo, '.git')): return repo
+    # No git, or it would not clone: copy the tree by hand, without build leftovers or programs.
+    skip = {'.blood', 'dist', '__pycache__', '_b'}
+    shutil.rmtree(repo, ignore_errors=True); os.makedirs(repo)
+    def ignore(dirpath, names):
+        out = []
+        for n in names:
+            if n in skip or n.endswith('.exe') or n.endswith('.moved') or '.moved-' in n: out.append(n)
+            elif n == 'bloody' and os.path.basename(dirpath) == 'tools': out.append(n)
+        return out
+    shutil.copytree(ROOT, repo, ignore=ignore, dirs_exist_ok=True)
+    return repo
+
 def dsh(home, port, runs=3):
     binary = find_binary(('dsh', 'dsh.exe', 'dsh.cmd'),
                          (r'~/AppData/Local/Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd',))
@@ -643,10 +666,11 @@ def dsh(home, port, runs=3):
     ver = version_of(_argv, env={**os.environ, **_extra})
     out(f'DSH ({ver}) against the local mock LLM, median of {runs}:')
     base = temp_dir('bench-dsh-base-')
+    repo = dsh_repo()
     try:
         argv0, extra0 = dsh_command(binary, 'bench', '--from-default-profile', 'headless', '--help')
         env0 = clean_env({'DSH_HOME': base, **extra0})
-        r = subprocess.run(argv0, env=env0, cwd=ROOT,
+        r = subprocess.run(argv0, env=env0, cwd=repo,
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         if r.returncode != 0 or not os.path.isdir(os.path.join(base, 'profiles', 'bench')):
             out('DSH: skipped (could not create a headless profile from the shipped template)')
@@ -678,12 +702,12 @@ def dsh(home, port, runs=3):
                 with open(patch, 'w', encoding='utf-8') as f: f.write(llm_patch + (mcp_row if with_mcp else ''))
                 argv, extra = dsh_command(binary, '--profile', 'bench', '--patch', patch, '--json', PROMPT)
                 env = clean_env({'DSH_HOME': dshhome, 'BENCH_API_KEY': 'bench', **extra})
-                rows.append((label, run_harness('dsh:' + label, argv, env, mode, dialect=dialect, runs=runs)))
+                rows.append((label, run_harness('dsh:' + label, argv, env, mode, dialect=dialect, runs=runs, cwd=repo)))
             finally:
                 remove(dshhome)
         print_harness(f'DSH ({ver})', rows)
     finally:
-        remove(base)
+        remove(base); remove(repo)
 
 # ---------------------------------------------------------------- main
 def main():

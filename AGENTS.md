@@ -74,6 +74,7 @@ Set these in the process environment before launching `bash`/`bloodsh` (not as i
 - `BLOODSH_QUICK=0|1|off` — disable quick (`0`), enable quick (`1`), or bypass bloodsh and send everything to Git Bash (`off`)
 - `BLOODSH_COMPACT=0|1` — disable (`0`) or enable (`1`) compact shell output
 - `BLOODSH_PLAIN=1` — disable MCP output compaction
+- `BLOODSH_MSYS_ARGV=1` — read `bloodsh-sh.exe`'s command line the MSYS2 way Git Bash does (halve `\\` in quotes); the default is standard Windows quoting, so backslashes in paths and `python -c "print('C:\')"` survive
 - `BLOODSH_STATS=off|<path>` — disable or redirect stats logging
 - `BLOODSH_REFUSED_LOG=off|<path>` — disable or redirect strict-mode refusal logging (default `~/.bloodsh/refused.log`)
 - `BLOODSH_GIT=<path>` — explicit Git for Windows folder if auto-detection fails

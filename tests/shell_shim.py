@@ -19,6 +19,10 @@ def check(name, ok, seen=''):
 def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     """`args` is the command line after the program: a list, or text as it is."""
     line = f'"{exe}" {args}' if isinstance(args, str) else [exe, *args]
+    # The Git-parity sections below run both shells with BLOODSH_MSYS_ARGV=1, the reading Git Bash itself
+    # gets (and the same variable in both environments, so full env dumps compare); the tests of the default
+    # Windows reading (win_argv) pass '0' explicitly for our shell alone.
+    if exe in (SH, EXE, BASH): env = {'BLOODSH_MSYS_ARGV': '1', **env}
     p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
@@ -87,6 +91,9 @@ def answers():
     with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c]), C))
     # In one stream the order counts too.
     with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [[.x.]]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
+    # Several folders in one merged stream: the folder with only text lines must not lose them to the folder with the binary file after it (or before it).
+    put('mixtext/a.txt', b'foo text\n'); put('mixbin/bin.dat', b'foo\x00bar\n')
+    for c in ('grep -rn foo mixtext mixbin 2>&1', 'grep -rn foo mixbin mixtext 2>&1'): same(['-c', c], merged=True)
     for cwd in (os.path.join(d, 'sp ace'), os.path.join(d, 'src'), os.path.join(d, 'caf\u00e9'), 'C:\\', os.environ['WINDIR']): same(['-c', 'pwd; ls | head -3'], cwd=cwd); same(['-c', 'case x in [[.x.]]) pwd;; esac'], cwd=cwd)
     # Files that change. Both sides start from the same.
     for c in ('echo a > new; echo b >> new; cat new', 'mkdir -p p/q && touch p/q/x && ls -R p', 'cp a.txt new && sed -i s/foo/bar/ new && cat new', 'echo a > new; nosuch; cat new', 'echo a > new\nnosuch\ncat new', 'mkdir x1; cd x1; echo y > z; python -c "print(open(\'z\').read())"', 'cat nope > new; cat new', 'cat nope 2> new; cat new', 'python say.py 2> new', 'python say.py 2>> a.txt', 'python say.py > new 2>&1', 'cd src 2> new && python ../say.py', 'rm -rf src/deep; find src'):
@@ -131,7 +138,7 @@ def inner():
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 # Where Bash still takes over in `native.txt`.
-NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|<<E \\\n|a \\$|trap|xe9|declare -A|BASH_SOURCE|export a;|a=\(false\)|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
+NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|<<E \\\n|trap|xe9|declare -A|BASH_SOURCE|export a;|a=\(false\)|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
 # These `<(...)` may run only once, or say something: Bash has them unless it may never start.
 STRICT_ONLY = re.compile(r'<\((nosuch|python|cat <\(|echo a >&2)')
 NEAR = {'inc.sh': 'echo x\nnosuch\n', 'crlf.txt': 'a\r\nb\r\n', 'crlf.py': 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n', 'count.py': 'open("runs.txt", "a").write("x")\nprint("k")\n'}
@@ -670,8 +677,59 @@ def bloody():
     r = run(SH, ['--strict-nobash', '-c', 'fd --version']); check('bloody: no fd without it', r[0] == 127, r)
     r = run(SH, ['--strict-nobash', '-c', 'bat --version']); check('bloody: no bat without it', r[0] == 127, r)
 
+def win_argv():
+    """`bloodsh-sh.exe` reads its command line as Windows wrote it, not as MSYS2 rewrites it.
+
+    Everything else in this file compares byte for byte with Git Bash under BLOODSH_MSYS_ARGV=1; here the
+    default reading is used, where the two differ on purpose: a backslash stands unless it runs up to a quote.
+    """
+    bs = chr(92)
+    E0 = {'BLOODSH_MSYS_ARGV': '0'}
+    want = ('C:' + bs + 'bloodsh\n').encode()
+    # Native, strict, and handed to Git Bash (which halved it in every path before this).
+    for label, args, env in (
+        ('native', ['-c', 'echo C:' + bs*2 + 'bloodsh'], E0),
+        ('strict', ['--strict-nobash', '-c', 'echo C:' + bs*2 + 'bloodsh'], E0),
+        ('to Git Bash', ['-c', 'trap : EXIT; echo C:' + bs*2 + 'bloodsh'], E0),
+        ('no pipe', ['-c', 'echo C:' + bs*2 + 'bloodsh'], {**E0, 'BLOODSH_PIPE': 'off'}),
+    ):
+        r = run(SH, args, env=env); check(f'win argv ({label})', r == (0, want, b''), r)
+    # Python gets its backslashes back, word for word.
+    for cmd, out in (('python -c "print(\'C:' + bs*4 + '\')"', ('C:' + bs + '\n').encode()),
+                     ('python -c "print(repr(\'C:' + bs*4 + '\'))"', ("'C:" + bs*2 + "'\n").encode())):
+        r = run(SH, ['-c', cmd], env=E0); check(f'win argv: {cmd}', (r[0], r[1].replace(b'\r\n', b'\n'), r[2]) == (0, out, b''), r)  # Python's text stdout ends lines CRLF here
+    # The Git reading is still there, byte for byte.
+    for c in ('echo a' + bs + 'b', 'echo C:' + bs*2 + 'x', 'C:' + bs + 'a' + bs + 'b'):
+        same(['-c', c], env={'BLOODSH_MSYS_ARGV': '1'})
+    # A lone backslash at the end is a literal one, as in Git Bash, strict included.
+    for args in (['-c', 'echo a ' + bs], ['--strict-nobash', '-c', 'echo a ' + bs], ['--strict-nobash', '-c', 'echo a' + bs]):
+        r = run(SH, args, env=E0); check(f'win argv: trailing backslash {args}', r[0] == 0 and r[2] == b'', r)
+    check("win argv: trailing backslash is Git's", run(SH, ['-c', 'echo a ' + bs], env=E0) == run(BASH, ['-c', 'echo a ' + bs]))
+    # Quoted script words with Windows paths round-trip, strict included.
+    put('win.sh', b'for a in "$@"; do echo "<$a>"; done\n')
+    for pre in ([], ['--strict-nobash']):
+        r = run(SH, [*pre, 'win.sh', 'C:' + bs + 'a b' + bs + 'c', 'C:' + bs + 'dir' + bs], env=E0)
+        check(f'win argv: script paths {pre}', r == (0, ('<C:' + bs + 'a b' + bs + 'c>\n<C:' + bs + 'dir' + bs + '>\n').encode(), b''), r)
+    # Nested `bash -c`, `rm -f`, and a quoted ${...:?}: none of it starts Git Bash.
+    put('a.tmp', b'x')
+    sub = os.path.join(top, 'winrm'); os.makedirs(sub)
+    shutil.copy(EXE, os.path.join(sub, 'bloodsh.exe')); shutil.copy(SH, os.path.join(sub, 'bloodsh-sh.exe'))
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'], env=E0)
+    with Watch(os.getpid(), host()) as seen:
+        for c, out in (("bash -c 'echo C:" + bs*2 + "bloodsh'", want),
+                       ('bash -c "printf \'%s' + bs + 'n\' \'a' + bs + 'b\'"', ('a' + bs + 'b\n').encode()),
+                       ("echo '${MISSING:?boom}'", b'${MISSING:?boom}\n')):
+            r = run(SH, ['--strict-nobash', '-c', c], env=E0); check(f'win argv strict: {c}', r == (0, out, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', 'rm -f a.tmp b.tmp'], env=E0)
+        check('win argv: rm -f, one there one not', r == (0, b'', b'') and not os.path.exists(os.path.join(d, 'a.tmp')), r)
+        # `rm -f` of the running shell and daemon themselves (what `sh build.sh` does): their names go, as Git's rm leaves them.
+        r = subprocess.run([os.path.join(sub, 'bloodsh-sh.exe'), '--strict-nobash', '-c', 'rm -f bloodsh.exe bloodsh-sh.exe'], cwd=sub, env={**BASE, **E0, 'BLOODSH_PIPE': NAME + '-winrm'}, stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        check('win argv: rm -f of the running exes', (r.returncode, r.stdout, r.stderr) == (0, b'', b'') and sorted(os.listdir(sub)) == ['bloodsh-sh.exe.moved', 'bloodsh.exe.moved'], (r.returncode, r.stdout, r.stderr, os.listdir(sub)))
+    check('win argv: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    stop_host(NAME + '-winrm')
+
 top = temp_dir('bloodsh-shell-'); d = os.path.join(top, 'w'); began = time.time()
-PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody)
+PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv)
 others, want = sys.argv[1:2] == ['not'], [a for a in sys.argv[1:] if a != 'not']
 if set(want) - {f.__name__ for f in PARTS}: sys.exit(f'no such part: {want}')
 try:
