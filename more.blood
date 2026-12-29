@@ -242,7 +242,17 @@ priv fn alike(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } fail
     let a = read(ctx, files[0])?
     let b = read(ctx, files[1])?
     let same = std.bytes.eq(a.view_of(), b.view_of())
-    if !same && !hush { return .None }
+    if !same && !hush {
+        let x = a.view_of()
+        let y = b.view_of()
+        let i: u64 = 0
+        while i < x.len() && i < y.len() && x[i] == y[i] { i += 1 }
+        // How it says that one ends first is for the real one.
+        if args[0] != "cmp" || args.len() != 3 || i >= x.len() || i >= y.len() { return .None }
+        let out = std.bytes.Bytes.new()
+        out.push_str("${files[0]} ${files[1]} differ: char ${i + 1}, line ${std.bytes.count_byte(x[..i], '\n') + 1}\n")
+        return .Some(Out { data: move out, code: 1 })
+    }
     .Some(Out { data: std.bytes.Bytes.new(), code: if same { 0 } else { 1 } })
 }
 

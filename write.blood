@@ -169,7 +169,9 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
         if inside && c.to == 0 { return "the text of a << in an odd place" }
         for p in c.pipes {
         for k in 0..p.steps.len() {
-            let s = p.steps[k]
+            let odd = files_here(ctx, p, k)
+            if odd != "" { return odd }
+            let s = as_filed(p.steps[k])
             let last = k + 1 == p.steps.len()
             if s.write.len() > 0 && !last { return "a redirect in the middle of a pipeline" }
             for w in s.errs { if !known_bits(w.bits) { return NESTED } }
@@ -212,6 +214,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             } else if tees(s) {
                 if (k == 0 && s.input.len() == 0) || s.to_err || may_stop(p, k) { return "tee in this place" }
             } else if starts(s) {
+                for w in s.words[..std.num.min(named_by(s), s.words.len())] { if ctx.sh.own == "" && is_shell(fixed(w) ?? "") { return "${fixed(w) ?? ""} started by the command" } }
                 if s.words.len() == 0 || (s.to_err && p.steps.len() > 1) { return "$name >&2" }
                 // Bash would stop a program that prints for ever once `head` has enough.
                 if in_row(p, k) == 1 && !finishes(s) && !(k == 0 && only_version(s)) && stop_after(p, k) is .None && may_stop(p, k) { return "$name before something that may stop early" }
@@ -234,10 +237,70 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
     ""
 }
 
+priv fn is_filed(w: Word) -> bool { for b in w.bits { if b is .Run { file, .. } { if file { return true } } }; false }
+
+/// A step as it is once its `<(...)` are files.
+priv fn as_filed(s: Step) -> Step {
+    let out = s.clone()
+    for i in 0..s.words.len() { if is_filed(s.words[i]) { out.words[i] = Word { bits: [.Text { s: "/dev/fd/63", live: false }] } } }
+    for i in 0..s.input.len() { if is_filed(s.input[i]) { out.input[i] = Word { bits: [.Text { s: "/dev/fd/63", live: false }] } } }
+    out
+}
+
+/// Why the `<(...)` of step `k` are not for here. They run to their end before the step begins.
+priv fn files_here(ctx: Ctx, p: Pipe, k: u64) -> str {
+    let s = p.steps[k]
+    let all: Vec<Word> = []
+    for w in s.words { if is_filed(w) { all.push(w.clone()) } }
+    if all.len() > 0 {
+        if s.call || in_place(s) { return FROM_LIST }
+        // Each of them counts its names from 63.
+        for q in p.steps[..k] { for w in q.words { if is_filed(w) { return FROM_LIST } } }
+    }
+    for w in s.input { if is_filed(w) { all.push(w.clone()) } }
+    for w in all { for b in w.bits { if b is .Run { list, .. } {
+        // Bash may still have to do the line, and then runs them again.
+        if !ctx.sh.strict && (is_hard(ctx, list) || loops(list)) { return FROM_LIST }
+        if endless(list) || (k > 0 && !reads_none(list)) { return FROM_LIST }
+        let why = not_here(ctx, list, true)
+        if why != "" { return why }
+    } } }
+    ""
+}
+
+/// What only ends when nobody reads it any more.
+priv fn endless(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes { for s in p.steps {
+        let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
+        if name == "yes" { return true }
+        if name == "tail" { for w in s.words[1..] { let a = fixed(w) ?? ""; if a.starts_with("-") && (a.contains("f") || a.contains("F")) { return true } } }
+    } } }
+    false
+}
+
+/// Whether nothing in there reads what the caller has for it, as far as the words tell.
+priv fn reads_none(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes {
+        let s = p.steps[0]
+        if s.input.len() > 0 || never_reads([Chain { pipes: [p.clone()] }]) { continue }
+        if !(s.act is .Plain) || s.call || s.words.len() == 0 { return false }
+        let name = fixed(s.words[0]) ?? ""
+        if has(["git", "find", "seq", "du", "stat", "uname", "whoami"], name) { continue }
+        if !takes_files(name) || s.words.len() < 2 { return false }
+        let n: u64 = 0
+        for w in s.words[1..] { let a = fixed(w) ?? "x"; if a == "-" { return false }; if !a.starts_with("-") { n += 1 } }
+        if n < (if has(["sed", "awk", "gawk", "grep"], name) { 2 } else { 1 }) || (fixed(s.words[s.words.len() - 1]) ?? "x").starts_with("-") { return false }
+        // `head -n 5`
+        let before = fixed(s.words[s.words.len() - 2]) ?? ""
+        for o in ["-n", "-c", "-k", "-t", "-d", "-f", "-F", "-e", "-v", "-m", "-s", "-w"] { if before == o && !(name == "sort" && o == "-n") { return false } }
+    } }
+    true
+}
+
 /// Whether a `$(...)` has to run before its command does, because it can't run twice.
 priv fn is_hard(ctx: Ctx, list: Vec<Chain>) -> bool { !all_known(list) || any_inner(list) || calls(list) || (ctx.sh.client != 0 && loops(list)) }
 
-priv fn hard_bits(ctx: Ctx, bits: Vec<Bit>) -> bool { for b in bits { if b is .Run { list, .. } { if is_hard(ctx, list) { return true } } }; false }
+priv fn hard_bits(ctx: Ctx, bits: Vec<Bit>) -> bool { for b in bits { if b is .Run { list, file, .. } { if file || is_hard(ctx, list) { return true } } }; false }
 priv fn hard_words(ctx: Ctx, words: Vec<Word>) -> bool { for w in words { if hard_bits(ctx, w.bits) { return true } }; false }
 
 /// Why a `$(...)` in a word is not one for here.
@@ -335,15 +398,30 @@ priv fn has_hard(ctx: Ctx, p: Pipe) -> bool {
 
 /// The same for some words of `s`. `cur` are the variables they see.
 priv fn ahead(ctx: Ctx, src: str, s: Step, mut words: Vec<Word>, cur: State, mut st: State, mut input: Input, mut g: Got, tag: str, mut out: std.bytes.Bytes) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let files: u64 = 0
     for i in 0..words.len() { for k in 0..words[i].bits.len() {
-        if words[i].bits[k] is .Run { list, live, at, to } {
+        if words[i].bits[k] is .Run { list, live, at, to, file } {
             let made = std.bytes.Bytes.new()
             let code: u64 = 0
             let why = ""
             let own = cur.clone()
             own.errs = ""
             let done = try { code = run_sub(ctx, src, list, mut own, mut input, mut g, "$tag-$i-$k", mut made)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
-            if !done { return if why == "" { "something in $$(...)" } else { why } }
+            if !done { return if why == "" { if file { FROM_LIST } else { "something in $$(...)" } } else { why } }
+            if file {
+                // Bash would run it again, and say it again.
+                if own.errs != "" && !ctx.sh.strict { return FROM_LIST }
+                if !st.deaf { speak(own.errs, mut st, mut out) }
+                g.made += 1
+                let path = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag-$i-$k.fd"
+                std.sys.Fs.write(path, made.view_of().to_vec()) catch { _ => fail Skip { lost: g.wrote, why: "no room for what a <(...) printed" } }
+                // The name of one behind a `<` never shows.
+                let name = if tag.contains("-r") { "/dev/fd/in${g.made}" } else { "/dev/fd/${63 - files}" }
+                files += 1
+                g.fds.push((name.clone(), path))
+                words[i].bits[k] = .Text { s: name, live: false }
+                continue
+            }
             if std.bytes.find_byte(made.view_of(), 0, made.len(), 0) < made.len() {
                 let kept = std.bytes.Bytes.new()
                 for c in made.view_of() { if c != 0 { kept.push_byte(c) } }
@@ -552,7 +630,7 @@ priv fn stops(s: Step) -> bool {
 /// `errs` is what stderr had at `mark`, if that is kept apart. `boxes` says how many loops around this one have their
 /// output kept for a file or for nobody, `each` the exit codes of the steps so far, `made` how many names were made up, and `ahead` how many lines stand before
 /// what is left for Bash. `slow` says that it is counted by `Info.slow`.
-struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0, boxes: u64 = 0, made: u64 = 0, files: u64 = 0, ahead: u64 = 0, why: str = "", hot: Vec<str> = [], slow: bool = false, begun: u64 = 0, swaps: Vec<Swap> = [], each: Vec<u64> = [] }
+struct Got { wrote: bool = false, errs: str = "", mark: u64 = 0, data: std.bytes.Bytes, next: u64 = 0, worst: u64 = 0, boxes: u64 = 0, made: u64 = 0, files: u64 = 0, ahead: u64 = 0, why: str = "", hot: Vec<str> = [], slow: bool = false, begun: u64 = 0, swaps: Vec<Swap> = [], each: Vec<u64> = [], fds: Vec<(str, str)> = [] }
 
 /// A `$(...)` of the line that has run already, and what stands for it when Bash takes over.
 struct Swap { at: u64, to: u64, text: str }
@@ -720,6 +798,9 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
         here.cwd = st.cwd.clone()
         here.sh.far = st.far
         show_now(ctx, mut st, mut g, mut out)?
+        let fds = g.fds.clone()
+        g.fds = []
+        defer { for f in g.fds.clone() { std.sys.Fs.remove(f.1) catch { _ => {} } }; g.fds = fds }
         let why = run_ahead(here, src, mut q, mut st, mut input, mut g, tag, mut out)?
         if why != "" {
             g.mark = out.len()
@@ -730,7 +811,9 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
             return r
         }
         let to = g.made
-        let r = write_pipe(ctx, src, list, q, mut st, mut input, mut g, tag, mut out)?
+        let there = ctx.clone()
+        for f in g.fds { there.fds.push(f.clone()) }
+        let r = write_pipe(there, src, list, q, mut st, mut input, mut g, tag, mut out)?
         g.swaps = swaps
         // When Bash goes on it needs them.
         if r == "" { st.codes = codes; for i in made..to { drop_var(mut st, "__bloodsh_${i + 1}") } }
@@ -1329,7 +1412,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                     let val = if git { v.clone() } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
                     env.push("${w.name}=$val")
                 }
-                let args = expand(here, q.words, mut own, "$tag-x$i")?
+                let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
                 if args.len() == 0 { fail Skip {} }
                 flush_early(mut own, mut made)
                 ran[i - k].args = args
@@ -1561,6 +1644,8 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         }
         if size > 25_000 { fail Skip { why: "more words than a program can take" } }
         let vars = with_vars(base, r.env)
+        // The shell in there is as strict as this one.
+        if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1"]) }
         if ctx.sh.client != 0 { vars = with_vars(vars, ["_=${as_shown(if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe })}"]) }
         if git {
             // They have the folder as Bash writes it.
@@ -1691,7 +1776,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let size: u64 = 0
     for a in given { size += a.len() + 3; c.args.push(a.clone()) }
     if size > 25_000 { fail Skip {} }
-    if git { c.args = []; c.raw_win_args = .Some(unix_args(given)) }
+    if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) }
     c.cwd = ctx.cwd.replace("/", "\\")
     let vars = with_vars(ctx.sh.direct, env)
     c.env = .Some(vars.clone())

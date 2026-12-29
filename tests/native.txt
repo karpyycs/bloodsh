@@ -828,3 +828,191 @@ echo $nosuchvar
 fi; echo b
 %%
 set -u; echo a | { read x; echo $nosuchvar; echo in; }; echo "b $?"; ! (echo $nosuchvar); echo "c $?"
+%%
+cat <(echo a) <(echo b)
+%%
+diff <(echo a) <(echo b)
+%%
+diff <(sort a.txt) <(sort b.txt); echo $?
+%%
+diff -q <(echo a) <(echo b)
+%%
+diff -s <(echo a) <(echo a)
+%%
+diff -y <(echo a) <(echo b)
+%%
+diff --label x --label y -u <(echo a) <(echo b)
+%%
+diff -r <(echo a) <(echo b)
+%%
+diff --unified=0 <(sort a.txt) <(sort b.txt) | grep "^[+-][^+-]"
+%%
+wc -l <(echo a) <(echo b)
+%%
+wc -l <(echo a)
+%%
+wc <(echo a b)
+%%
+wc -c a.txt <(echo a)
+%%
+grep a <(echo a) <(echo ba)
+%%
+grep -c a <(echo a)
+%%
+grep -n a <(echo a; echo b; echo ba)
+%%
+grep -f <(echo a) a.txt
+%%
+grep -vxFf <(echo a) a.txt
+%%
+grep -vf <(sort b.txt) a.txt
+%%
+grep -E "^(a|c)$" <(cat a.txt)
+%%
+grep zz <(echo a); echo $?
+%%
+cat < <(echo a)
+%%
+cat < <(echo a) <(echo b)
+%%
+cat - <(echo a) < a.txt
+%%
+while read l; do echo "[$l]"; done < <(printf "x\ny\n")
+%%
+while IFS= read -r l; do n=$((n+1)); echo "$n:$l"; done < <(sort a.txt); echo $n
+%%
+n=0; while read l; do for i in 1 2; do n=$((n+1)); done; cat <(echo "in $l"); done < <(cat a.txt); echo $n
+%%
+read a b < <(echo 1 2); echo $b $a
+%%
+head -1 <(printf "1\n2\n")
+%%
+head -1 <(echo a) <(echo b)
+%%
+tail -n 1 <(printf "1\n2\n")
+%%
+tail -n +2 <(printf "1\n2\n")
+%%
+cat <(nosuch)
+%%
+cat <(nosuch) <(echo b); echo $?
+%%
+echo hi | cat - <(echo b)
+%%
+printf "a\nb\n" | comm -12 - <(sort a.txt)
+%%
+printf "a\nb\n" | grep -vf <(head -n 1 a.txt)
+%%
+x=1; cat <(x=2; echo $x); echo $x
+%%
+false; cat <(echo $?); echo $?
+%%
+cat <(exit 3); echo $?
+%%
+cat <(cat <(echo a) <(echo b)) <(echo c); cat <(echo a)
+%%
+comm -12 <(sort a.txt) <(sort b.txt)
+%%
+comm <(sort a.txt) <(sort b.txt)
+%%
+comm -23 <(sort a.txt) <(sort b.txt) | wc -l
+%%
+comm -13 <(sort a.txt | uniq) <(sort b.txt | uniq)
+%%
+sort <(echo b) a.txt
+%%
+sort -u <(echo b) <(echo b)
+%%
+sort -m <(echo a) <(echo b)
+%%
+cat <(echo a) 2>&1 | cat
+%%
+awk 'NR==FNR{a[$1];next} $1 in a' <(printf "a\nc\n") a.txt
+%%
+awk '{print $1}' <(echo a b)
+%%
+awk 'FNR==NR{s[$1]=$2;next}{print $1,s[$1]}' <(printf "a 1\nb 2\n") <(sort a.txt)
+%%
+sed s/a/b/ <(echo a)
+%%
+sed -n 2p <(printf "1\n2\n")
+%%
+echo "<(echo a)"
+%%
+sort <(printf "a\r\nb\r\n") | od -c
+%%
+md5sum <(echo a)
+%%
+sha256sum <(echo a) | cut -c1-8
+%%
+cat <(echo a >&2)
+%%
+diff <(cat a.txt) a.txt
+%%
+diff a.txt <(sort a.txt)
+%%
+paste <(echo a) <(echo b) <(echo c)
+%%
+paste -d, <(sort a.txt) b.txt
+%%
+paste -sd, <(sort a.txt)
+%%
+cmp <(echo a) <(echo b)
+%%
+cmp -s <(echo a) <(echo b); echo $?
+%%
+cmp <(echo a) <(echo a); echo $?
+%%
+uniq -c <(printf "a\na\n")
+%%
+cut -c1 <(echo abc)
+%%
+cut -d: -f2 <(echo a:b)
+%%
+tac <(printf "1\n2\n")
+%%
+nl <(echo a)
+%%
+od -c <(echo a)
+%%
+for i in 1 2; do cat <(echo $i); done
+%%
+for i in 1 2; do diff <(echo $i) <(echo 1) && echo same; done
+%%
+f() { cat <(echo $1) <(echo $2); }; f a b; f c
+%%
+if diff <(echo a) <(echo a) >/dev/null; then echo same; fi
+%%
+if ! diff -q <(echo a) <(echo b) >/dev/null; then echo no; fi
+%%
+diff <(echo a) <(echo b) || echo differ
+%%
+x=$(diff <(echo a) <(echo b)); echo "$x $?"
+%%
+x=$(comm -12 <(sort a.txt) <(sort b.txt) | tr "\n" " "); echo "$x"
+%%
+set -e; diff <(echo a) <(echo b); echo no
+%%
+set -o pipefail; diff <(echo a) <(echo b) | cat; echo $?
+%%
+diff <(python -c "print(1)") <(echo 1); echo $?
+%%
+diff <(python -c "print(1)" | tr -d "\r") <(echo 1); echo $?
+%%
+cat <(for i in 1 2 3; do echo $i; done)
+%%
+( cat <(echo a) ); { cat <(echo b); }
+%%
+eval 'cat <(echo a)'
+%%
+cat <(echo a) && cat <(echo b) || echo c
+%%
+cat <(echo a; echo b) <(printf "%s\n" "x y")
+%%
+fold -w 2 <(echo abcd)
+%%
+expand <(printf "a\tb\n")
+%%
+cmp <(echo a) <(echo ab)
+%%
+grep -oE "[a-z]+" <(echo "a b")

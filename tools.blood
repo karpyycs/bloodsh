@@ -334,8 +334,71 @@ pub fn unix_args(args: [str]) -> str {
     s
 }
 
+/// The words for a real program, which can't open `/dev/fd/63`: it gets the file itself where no name shows.
+pub fn real_args(ctx: Ctx, args: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+    let any = false
+    for a in args { if fd_file(ctx, a) is .Some(_) { any = true } }
+    if !any { return args.clone() }
+    let names = plain_args(args)
+    let no = false
+    let shows = false
+    let labels: Vec<str> = []
+    for i in 1..args.len() {
+        let a = args[i]
+        let opt = a.starts_with("-") && a.len() > 1
+        let long = a.starts_with("--")
+        match args[0] {
+            "cat" | "comm" | "paste" | "cut" | "uniq" | "tac" | "nl" | "fold" | "expand" | "od" | "diff" => {},
+            "head" | "tail" => if names.len() > 1 || a == "-v" || long { no = true },
+            "sort" => if opt && (a.starts_with("-c") || a.starts_with("-C") || long || a.contains("o")) { no = true },
+            "grep" => {
+                let of_f = args[i - 1].starts_with("-") && !args[i - 1].starts_with("--") && args[i - 1].ends_with("f")
+                // Alone it has no name, but for `Binary file x matches`.
+                if fd_file(ctx, a) is .Some(_) { if !of_f && (names.len() > 2 || !as_text(read(ctx, a)?.view_of())) { no = true } } else if opt && (long || a.contains("H") || a.contains("l") || a.contains("L") || a.contains("r") || a.contains("R")) { shows = true }
+                if shows && names.len() > 1 { for n in names[1..] { if fd_file(ctx, n) is .Some(_) { no = true } } }
+            },
+            "rg" => if names.len() > 2 || a == "-H" || a == "--with-filename" { no = true },
+            "sed" => if a.contains("F") || a.contains("w") || a.starts_with("-i") { no = true },
+            "awk" | "gawk" => if a.contains("FILENAME") || a.contains("ARGV") || a.starts_with("-f") { no = true },
+            _ => no = true,
+        }
+    }
+    if args[0] == "diff" {
+        // Its names, and with `-u` the time that a pipe has: now.
+        let dated = false
+        let own = false
+        for a in args[1..] {
+            if a.starts_with("--label") || a == "-L" { own = true }
+            if a.starts_with("--unified") || (a.starts_with("-") && !a.starts_with("--") && (a.contains("u") || a.contains("U"))) { dated = true }
+            // That has the time in another form.
+            if a.starts_with("--context") || (a.starts_with("-") && !a.starts_with("--") && (a.contains("c") || a.contains("C"))) { no = true }
+        }
+        if own { names = [] } else if names.len() != 2 { no = true }
+        for n in names {
+            if n == "-" { no = true; break }
+            let when = std.sys.Clock.wall()
+            if fd_file(ctx, n) is .None {
+                let s = std.sys.Fs.stat(winpath(ctx, n)?) catch { _ => fail Skip {} }
+                if !(s.kind is .File) { fail Skip {} }
+                when = s.modified
+            } else { when.ns = when.ns / 1_000_000_000 * 1_000_000_000 }
+            labels.push("--label")
+            if !dated { labels.push(n.clone()); continue }
+            let off = std.sys.Clock.zone_offset(when) catch { _ => fail Skip {} }
+            let m = off.abs().to_u64() / 60
+            labels.push("$n\t${std.time.format_civil(std.time.at_offset(when, off), "%F %T.%N")} ${if off < 0 { "-" } else { "+" }}${two(m / 60)}${two(m % 60)}")
+        }
+    }
+    if no { fail Skip { why: "${args[0]} that may show the name of a <(...)" } }
+    let out: Vec<str> = [args[0].clone()]
+    for l in labels { out.push(l.clone()) }
+    for a in args[1..] { out.push(if fd_file(ctx, a) is .Some(f) { f.replace("\\", "/") } else { a.clone() }) }
+    out
+}
+
 /// Runs `path` with `args` (the first is its name). Anything it says on stderr sends the line to Bash.
-pub fn program(ctx: Ctx, path: str, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let args = real_args(ctx, given)?
     let c = std.sys.command(path)
     let size: u64 = 0
     for a in args[1..] { size += a.len() + 3; if !path.starts_with(ctx.sh.unix) { c.args.push(a.clone()) } }
@@ -671,6 +734,8 @@ priv fn wc(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed) -> Opti
         rows.push(r)
     }
     let width = if rows.len() == 1 && one { 1 } else if piped && !(feed is .File) { 7 } else { "${sum.2}".len() }
+    // A pipe has no size to go by.
+    if rows.len() > 1 || !one { for f in files { if fd_file(ctx, f) is .Some(_) { width = std.num.max(width, 7) } } }
     let out = std.bytes.Bytes.new()
     for i in 0..rows.len() + (if rows.len() > 1 { 1 } else { 0 }) {
         let r = if i < rows.len() { rows[i] } else { sum }
@@ -1030,3 +1095,6 @@ priv fn sed_range(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Ou
     out.push_bytes(rest[..if hi > b.len() { rest.len() } else { after_lines(rest, hi - lo + 1) }])
     good(move out)
 }
+
+/// Text, as grep sees it.
+priv fn as_text(b: [u8]) -> bool { std.bytes.find_byte(b, 0, b.len(), 0) >= b.len() && std.bytes.is_valid_utf8(b) }

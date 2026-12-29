@@ -53,6 +53,8 @@ pub struct Shell {
     pub old: str = ""
     /// Never Bash: `--strict-nobash`.
     pub strict: bool = false
+    /// `bloodsh-sh.exe`, which then runs what a command starts as `bash x.sh` or `sh -c "..."`. Empty when it isn't there.
+    pub own: str = ""
     /// Where refusals over MCP go, empty for nowhere, and the settings that are named there: see `refused.blood`.
     pub refused: str = ""
     pub settings: str = ""
@@ -225,6 +227,12 @@ pub fn is_ours(path: str) -> bool {
     let p = std.text.ascii_lower_str(path).replace("\\", "/")
     if p.ends_with(".exe") { p = p[..p.len() - 4].clone() }
     p == "bloodsh" || p == "bloodsh-sh" || p.ends_with("/bloodsh") || p.ends_with("/bloodsh-sh")
+}
+
+/// See `Shell.own`.
+pub fn own_shell() -> str needs { std.sys.Process, std.sys.Fs } {
+    let p = "${folder(std.sys.Process.self_path() catch { _ => return "" })}\\bloodsh-sh.exe"
+    if std.sys.Fs.exists(p) catch { _ => false } { p } else { "" }
 }
 
 /// `sh\bash.exe` below a folder with bloodsh.exe in it: that is `bloodsh-sh.exe` too.

@@ -120,7 +120,7 @@ It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with 
 - Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
 - Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`.
 - Tools that come with Git, like `tar`, `gzip`, `perl`, `diff` and `ssh`, are started directly.
-- Only real Bash can: associative arrays (`declare -A`), `trap`, `<(...)`, background jobs with `&`, `getopts`, and starting `bash` or `sh`. Regular expressions and `[...]` on text beyond ASCII need it too.
+- Only real Bash can: associative arrays (`declare -A`), `trap`, `>(...)`, background jobs with `&` and `getopts`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh` and `sh -c "..."` run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
 - Piped input can be any size when a program reads it, like `sed`, `awk`, `grep`, `sort` or `python`. For `read` and `$(...)` it's 4 MB at most.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
