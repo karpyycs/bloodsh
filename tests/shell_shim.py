@@ -362,8 +362,10 @@ def allowed():
         check('allowed: no Bash was started', not seen.seen, seen.seen)
         for (c, i), a, b in zip(J, want, ex.map(lambda j: run(SH, ['-c', j[0]], data=j[1], base=base), J)): check(f'allowed, with Bash: {c} {i}', shown(a) == shown(b), (a, b))
     # What stays Bash's.
-    for c in ('printf --', 'which -a git', "python env.py; sed '1e echo x'"):
+    for c in ('printf --', 'which -a git'):
         r = run(SH, ['--strict-nobash', '-c', c], data=b'in\n', base=base); check(f'still refused: {c}', r[0] == 199 and b'in\n' not in r[1], r)
+    # sed's `e` command runs the real sed, which starts sh itself: the same answer as Bash.
+    c = "python env.py; sed '1e echo x'"; want = run(BASH, ['-c', c], data=b'in\n', base=base); r = run(SH, ['--strict-nobash', '-c', c], data=b'in\n', base=base); check('sed 1e in strict: ' + c, r == want, (want, r))
 
 def refused():
     """`refused.log`: every refusal, from the daemon and from the client alone, and never a word of the command."""
@@ -563,7 +565,7 @@ def life():
     for c in ('cat a.txt | tee z | perl -pe 1', 'echo a > z; cat z | perl -pe 1', 'trap : EXIT; echo ' + 'x' * 9000): same(['-c', c]) if len(c) < 8000 else run(SH, ['-c', c])
     time.sleep(.5); left = [f for f in os.listdir(tmp) if f.startswith(f'{pid}-') and os.path.getmtime(os.path.join(tmp, f)) > began]; check('no files left', not left, left)  # An older one is from another program that had this number.
     # Who stops the caller stops the command, whoever runs it.
-    for i, c in enumerate(('/usr/bin/sleep 43.{}; touch after{}', 'case x in [[.x.]]) sleep 43.{}; touch after{};; esac', 'trap : EXIT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; /usr/bin/sleep 43.{0}; touch after{1}')):
+    for i, c in enumerate(('/usr/bin/sleep 43.{}; touch after{}', 'case x in [[.x.]]) sleep 43.{}; touch after{};; esac', 'trap : INT; sleep 43.{}; touch after{}', 'python -c "import time; time.sleep(43.{})" after{}', 'echo a > b{0}{1}; /usr/bin/sleep 43.{0}; touch after{1}')):
         c = c.format(f'{i}17', i); p = subprocess.Popen([SH, '-c', c], cwd=d, env=BASE, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         def there(): return [q for q in processes().values() if q['ProcessId'] != p.pid and f'43.{i}17' in (q['CommandLine'] or '') and 'powershell' not in q['Name']]
         end = time.time() + 8

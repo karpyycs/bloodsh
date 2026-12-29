@@ -655,8 +655,21 @@ priv fn sed_cmd(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     let exe0 = "${ctx.sh.unix}\\sed.exe"
     let exe = bloody_exe(ctx, exe0.clone())
     let o: Option<Out> = try { .Some(program(ctx, exe.clone(), args.clone(), input.clone(), feed, quiet, tag)?) } catch { _ => .None }
-    if o is .Some(v) { return v }
-    spawn_keep(ctx, exe, args, input, feed, tag)?
+    if o is .Some(v) { return fixed_sed_name(move v, exe.clone()) }
+    let got = spawn_keep(ctx, exe.clone(), args, input, feed, tag)?;
+    fixed_sed_name(move got, exe)
+}
+
+/// Git's sed names itself by the path it was started with (`/usr/bin/sed: ...`); Bash starts it as `sed`,
+/// so its errors say `sed:`. Ours is the bundled `bsed` only when `exe` is not Git's.
+priv fn fixed_sed_name(move v0: Out, exe: str) -> Out {
+    let v = move v0
+    if exe.ends_with("\\usr\\bin\\sed.exe") || exe.ends_with("/usr/bin/sed.exe") {
+        v.err = v.err.replace("/usr/bin/sed.exe:", "sed:").replace("/usr/bin/sed:", "sed:")
+        v.mix = v.mix.replace("/usr/bin/sed.exe:", "sed:").replace("/usr/bin/sed:", "sed:")
+        v.apart = v.apart.replace("/usr/bin/sed.exe:", "sed:").replace("/usr/bin/sed:", "sed:")
+    }
+    v
 }
 
 /// Whether `name` (a path with a `/` in it) is a shell script our own shell may run: there, text,

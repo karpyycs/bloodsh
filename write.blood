@@ -2164,8 +2164,8 @@ priv fn sed_in_place(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Proce
         g.wrote = true
         let exe0 = "${ctx.sh.unix}\\sed.exe"
         let exe = bloody_exe(ctx, exe0.clone())
-        let o = spawn_keep(ctx, exe, args.clone(), std.bytes.Bytes.new(), .None, "sed")?
-        if o.code != 0 || o.err != "" { fail Skip { why: o.err.clone() } }
+        let o = spawn_keep(ctx, exe.clone(), args.clone(), std.bytes.Bytes.new(), .None, "sed")?
+        if o.code != 0 || o.err != "" { fail Skip { why: fixed_sed_name(move o, exe).err } }
         return
     }
     let from: u64 = 1

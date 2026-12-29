@@ -14,19 +14,19 @@ These numbers are measured fresh by `python tests/bench.py` on Windows 11 Pro (I
 
 | command | Git Bash | PowerShell | bloodsh shell | bloodsh strict | bloodsh compact | bloodsh bloody | MCP `run` |
 |---|---|---|---|---|---|---|---|
-| `ls -la` | 62.7 | 163.9 | 4.3 | 3.9 | 3.9 | 3.8 | 0.6 |
-| `cat README.md \| head -20` | 63.5 | 114.7 | 3.6 | 3.5 | 3.7 | 3.6 | 0.3 |
-| `grep -rn "TODO" .` | 1013.4 | 6484.4 | 10.2 | 10.2 | 10.1 | 10.1 | 3.3 |
-| `find . -maxdepth 2 -type f \| sort` | 63.3 | 150.7 | 3.9 | 3.9 | 4.1 | 3.9 | 0.5 |
-| `awk '{print $1}' README.md \| sort \| uniq -c` | 94.7 | 158.5 | 3.7 | 3.8 | 3.8 | 3.7 | 0.3 |
-| `diff <(head -20 README.md) <(head -25 README.md)` | 79.3 | 140.1 | 5.3 | 5.3 | 5.3 | 5.3 | 1.8 |
-| `git status --short` | 47.4 | 106.1 | 25.6 | 25.6 | 25.6 | 25.7 | 22.6 |
-| `mkdir -p _b/x && touch _b/x/a && rm -rf _b` | 127.0 | 117.0 | 4.4 | 4.4 | 4.4 | 4.4 | 0.9 |
-| `printf 'hello world\n' \| sed 's/world/blood/'` | 63.3 | 93.9 | 3.4 | 3.5 | 3.6 | 3.5 | 0.1 |
-| `echo '{"a":7}' \| jq -c .a` | 94.9 | 126.6 | 9.7 | 9.7 | 9.4 | 9.7 | 10.3 |
-| all 10 once (sum of medians) | 1709.6 | 7656.0 | 74.3 | 73.8 | 74.0 | 73.7 | 40.7 |
+| `ls -la` | 63.6 | 157.2 | 4.5 | 4.2 | 4.1 | 4.1 | 1.0 |
+| `cat README.md \| head -20` | 62.8 | 101.6 | 3.4 | 3.5 | 3.5 | 3.5 | 0.3 |
+| `grep -rn "TODO" .` | 982.1 | 6110.4 | 7.4 | 7.2 | 7.2 | 7.3 | 3.9 |
+| `find . -maxdepth 2 -type f \| sort` | 63.5 | 143.2 | 3.7 | 3.7 | 3.8 | 3.7 | 0.5 |
+| `awk '{print $1}' README.md \| sort \| uniq -c` | 63.8 | 150.5 | 3.6 | 3.6 | 3.6 | 3.6 | 0.3 |
+| `diff <(head -20 README.md) <(head -25 README.md)` | 63.5 | 132.7 | 5.2 | 5.2 | 5.1 | 5.2 | 1.8 |
+| `git status --short` | 63.5 | 107.1 | 7.6 | 7.6 | 7.7 | 7.7 | 4.3 |
+| `mkdir -p _b/x && touch _b/x/a && rm -rf _b` | 110.8 | 103.6 | 4.1 | 4.3 | 4.2 | 4.2 | 0.9 |
+| `printf 'hello world\n' \| sed 's/world/blood/'` | 62.7 | 86.2 | 3.4 | 3.4 | 3.4 | 3.3 | 0.2 |
+| `echo '{"a":7}' \| jq -c .a` | 63.9 | 119.1 | 3.9 | 3.7 | 3.9 | 3.6 | 0.1 |
+| all 10 once (sum of medians) | 1600.2 | 7211.6 | 46.7 | 46.3 | 46.4 | 46.1 | 13.3 |
 
-8 independent commands at once (median wall time): Git Bash 1029.3 ms, PowerShell 6563.0 ms, bloodsh shell 36.0 ms, strict 36.5 ms, compact 36.3 ms, bloody 36.5 ms, MCP `run` in parallel 29.0 ms, and MCP `run_batch` (all 8 in one call) 32.5 ms. That one call sent 7185 bytes back instead of the 13463 bytes Git Bash printed for the same 8. Compact listings are smaller too: `ls -la` comes back as 1823 bytes instead of the raw 3750, and the `find` listing as 1452 instead of 1681.
+8 independent commands at once (median wall time): Git Bash 998.1 ms, PowerShell 6180.4 ms, bloodsh shell 12.7 ms, strict 12.9 ms, compact 12.6 ms, bloody 12.8 ms, MCP `run` in parallel 7.3 ms, and MCP `run_batch` (all 8 in one call) 10.9 ms. That one call sent 7219 bytes back instead of the 13518 bytes Git Bash printed for the same 8. Compact listings are smaller too: `ls -la` comes back as 1810 bytes instead of the raw 3804, and the `find` listing as 1398 instead of 1627.
 
 Two rows deserve a note. The recursive `grep` scans the whole checkout, binaries included, in every mode. The shell's own search (`scan.c`) keeps text files in memory and sieves binary ones, so after the first look it answers straight from there, binary matches included: it collects every matching binary file and says so in grep's own words instead of handing the search to Git's grep. MCP grep (ripgrep) takes 3.8 ms because it skips binary files outright. `diff` with `<(...)` runs in-process in every mode now (5.3 ms in the shell modes, 1.8 ms over MCP; it was 32.0 ms spawning Git's diff and 14.3 ms in bloody mode spawning `bdiff`), and `git status` is dominated by git itself, so every mode pays roughly the same there; what bloodsh saves is the shell start around them. The `jq` row is the bundled `tools/jq.exe` answering in the bloodsh columns; Git Bash and PowerShell have no `jq` here and pay only for saying so.
 
@@ -48,27 +48,27 @@ opencode v2.7.0:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 3355 | 7 | 11644 | yes |
-| bloodsh Shell only | 2145 | 7 | 11644 | yes |
-| Shell + `full_codemode` | 1588 | 2 | 12324 | yes |
-| bloodsh MCP only (`run_batch`) | 1439 | 2 | 9529 | yes |
-| Shell + MCP (`run` x6) | 1833 | 7 | 9348 | yes |
+| No bloodsh | 3139 | 7 | 11890 | yes |
+| bloodsh Shell only | 1911 | 7 | 11890 | yes |
+| Shell + `full_codemode` | 1376 | 2 | 12541 | yes |
+| bloodsh MCP only (`run_batch`) | 1204 | 2 | 9696 | yes |
+| Shell + MCP (`run` x6) | 1665 | 7 | 9514 | yes |
 
 Claude Code 2.1.358:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 1947 | 7 | 11638 | yes |
-| bloodsh Shell only | 2071 | 7 | 11638 | yes |
-| Shell + MCP (`run_batch`) | 308 | 2 | 9529 | yes |
+| No bloodsh | 1920 | 7 | 11892 | yes |
+| bloodsh Shell only | 585 | 7 | 11892 | yes |
+| Shell + MCP (`run_batch`) | 314 | 2 | 9696 | yes |
 
 DSH 0.4.0-rc.1:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh (pwsh) | 4351 | 7 | 14926 | no |
-| bloodsh Shell plugin | 3273 | 7 | 10911 | no |
-| Shell + MCP (`run_batch`) | 1403 | 2 | 7025 | yes |
+| No bloodsh (pwsh) | 4302 | 7 | 15428 | no |
+| bloodsh Shell plugin | 3158 | 7 | 11281 | no |
+| Shell + MCP (`run_batch`) | 1418 | 2 | 7129 | yes |
 
 How to read these: the scripted choices are one shell call at a time (7 turns), one Code Mode `execute` running all 6 checks in parallel with `Promise.all` (2 turns), one MCP `run_batch` (2 turns), and for opencode's Shell + MCP row, six single MCP `run` calls to show that path (a model may batch there too). Batching is what cuts turns from 7 to 2; MCP compacting is what cuts the bytes (11644 down to 9529 for opencode), while Code Mode's JSON-wrapped results make its bytes slightly higher (12324) even though it is faster. Wall time includes each harness starting up (about 1-2 s for opencode's standalone server), which compresses the differences next to the direct table; DSH, whose default is PowerShell, shows the plainest before/after. In opencode and Claude Code the shell-only wall time is about the same as no bloodsh on this PC, because startup dominates both. "Git Bash started?" only says a Git `bash.exe` process appeared during the run (harnesses snapshot their shell at startup, and bloodsh keeps a warm Git Bash pool for fallbacks); it does not mean the commands ran in Git Bash.
 
@@ -107,13 +107,13 @@ In milliseconds, in this repo (`python tests/bench.py --direct`, median of 7 aft
 
 | | Git's `bash.exe -c` | `bloodsh-sh.exe -c` |
 |---|---|---|
-| `ls -la` | 62.7 | 4.3 |
-| `cat README.md \| head -20` | 63.5 | 3.6 |
-| `grep -rn "TODO" .` | 1013.4 | 10.2 |
-| `find . -maxdepth 2 -type f \| sort` | 63.3 | 3.9 |
-| `awk '{print $1}' README.md \| sort \| uniq -c` | 94.7 | 3.7 |
-| `mkdir`, `touch` and `rm` in one go | 127.0 | 4.4 |
-| 8 different commands at once | 1029.3 | 36.0 |
+| `ls -la` | 63.6 | 4.5 |
+| `cat README.md \| head -20` | 62.8 | 3.4 |
+| `grep -rn "TODO" .` | 982.1 | 7.4 |
+| `find . -maxdepth 2 -type f \| sort` | 63.5 | 3.7 |
+| `awk '{print $1}' README.md \| sort \| uniq -c` | 63.8 | 3.6 |
+| `mkdir`, `touch` and `rm` in one go | 110.8 | 4.1 |
+| 8 different commands at once | 998.1 | 12.7 |
 
 The `grep` row scans the whole tree, binaries included, and the shell answers it from its own cached search (see the [Speed](#speed) notes).
 
@@ -150,15 +150,15 @@ The Settings tab has the same as Start and Stop buttons. Two times it helps:
 With `--strict-nobash` bloodsh never starts Git Bash. What it can't do itself ends with an error that says why, and exit code 199 (2 for a syntax error):
 
 ```
-bloodsh (--strict-nobash): associative arrays (set BLOODSH_NOBASH=0 to allow Git Bash)
+bloodsh (--strict-nobash): unsupported builtin: getopts (set BLOODSH_NOBASH=0 to allow Git Bash)
 ```
 
 It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Settings tab. `BLOODSH_NOBASH=0` beats all of them.
 
 - Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
-- Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`.
-- Tools that come with Git, like `perl` and `ssh`, are started directly. `tar`, `gzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below).
-- Only real Bash can: associative arrays (`declare -A`), `trap`, `>(...)`, background jobs with `&` and `getopts`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh` and `sh -c "..."` run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
+- Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`, associative arrays (`declare -A`, `${m[key]}`, `${!m[@]}`, `[[ -v m[key] ]]`) and `trap … EXIT`.
+- Tools that come with Git, like `perl` and `ssh`, are started directly. `tar`, `gzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below). Read-only `git` (`status`, `rev-parse`, `branch`, `log`, `ls-files`, `diff`) and the everyday `jq` subset run in-process too; anything they cannot do exactly goes to the real program.
+- Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&` and `getopts`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
 - Piped input can be any size when a program reads it, like `sed`, `awk`, `grep`, `sort` or `python`. For `read` and `$(...)` it's 4 MB at most.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
@@ -191,8 +191,8 @@ version:  0.8.0
 source:   shell
 settings: quick, nobash
 exit:     199
-reason:   associative arrays
-shape:    declare -A <var>=( <arg> ) ; echo <arg>
+reason:   unsupported builtin: getopts
+shape:    getopts <arg>
 ```
 
 It never holds your command, only its shape: common program names and Bash's own signs. Arguments, variables, paths, URLs and everything in quotes are left out, and a program that isn't a common one is `<cmd>`. It keeps the last 200, nothing leaves your PC by itself, and `BLOODSH_REFUSED_LOG=off` turns it off.
