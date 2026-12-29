@@ -3,7 +3,7 @@
 set -e
 . ./crt.sh
 sh build.sh
-mkdir -p tools
+mkdir -p tools/bloody
 # Our awk loops over arrays in GNU awk's order when asked to: tools/awk.patch.
 patch=$PWD/tools/awk.patch
 [ -f tools/awk.exe ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}" && { git apply --reverse --check "$patch" 2>/dev/null || git apply "$patch"; })

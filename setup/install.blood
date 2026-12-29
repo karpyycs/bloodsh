@@ -403,7 +403,7 @@ const SHIM: str = "sh\\bash.exe"
 /// The programs. One that runs can be renamed but not overwritten.
 fn put_files(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     let to = target()
-    for dir in [to.clone(), "$to\\tools", "$to\\sh"] {
+    for dir in [to.clone(), "$to\\tools", "$to\\tools\\bloody", "$to\\sh"] {
         for e in std.sys.Fs.list(dir) catch { _ => [] } {
             if e.name.ends_with(".old") { std.sys.Fs.remove("$dir\\${e.name}") catch { _ => {} } }
         }

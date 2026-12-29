@@ -64,6 +64,7 @@ jobs:
         with:
           path: |
             tools/*.exe
+            tools/bloody/*.exe
           key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh', 'package.sh') }}
       - name: Install Blood and LLVM
         run: |

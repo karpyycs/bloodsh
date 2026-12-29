@@ -204,7 +204,7 @@ r = SAY(); check('shell: and then there is none', r.returncode == 199 and r.stde
 r = SAY(BLOODSH_NOBASH='0'); check('shell: BLOODSH_NOBASH=0 beats the file', (r.returncode, r.stdout) == (0, b'2\n'), r)
 code, out = run(env, '--shell-nobash', 'off'); check('shell: no Bash off', code == 0 and not os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: Bash is back', (r.returncode, r.stdout) == (0, b'2\n'), r)
-check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-quick')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-what')[0] == 2)
+check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-quick')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-bloody')[0] == 2 and run(env, '--shell-what')[0] == 2)
 # MCP comes and goes without touching the shell, and the other way round.
 code, out = run(env, '--install'); both = load(OC)
 check('shell: MCP beside it', code == 0 and both['shell'] == SH and 'bloodsh' in both['mcp']['servers'], both)

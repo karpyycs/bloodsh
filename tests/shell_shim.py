@@ -87,6 +87,9 @@ def answers():
     with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c]), C))
     # In one stream the order counts too.
     with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [[.x.]]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
+    # Several folders in one merged stream: the folder with only text lines must not lose them to the folder with the binary file after it (or before it).
+    put('mixtext/a.txt', b'foo text\n'); put('mixbin/bin.dat', b'foo\x00bar\n')
+    for c in ('grep -rn foo mixtext mixbin 2>&1', 'grep -rn foo mixbin mixtext 2>&1'): same(['-c', c], merged=True)
     for cwd in (os.path.join(d, 'sp ace'), os.path.join(d, 'src'), os.path.join(d, 'caf\u00e9'), 'C:\\', os.environ['WINDIR']): same(['-c', 'pwd; ls | head -3'], cwd=cwd); same(['-c', 'case x in [[.x.]]) pwd;; esac'], cwd=cwd)
     # Files that change. Both sides start from the same.
     for c in ('echo a > new; echo b >> new; cat new', 'mkdir -p p/q && touch p/q/x && ls -R p', 'cp a.txt new && sed -i s/foo/bar/ new && cat new', 'echo a > new; nosuch; cat new', 'echo a > new\nnosuch\ncat new', 'mkdir x1; cd x1; echo y > z; python -c "print(open(\'z\').read())"', 'cat nope > new; cat new', 'cat nope 2> new; cat new', 'python say.py 2> new', 'python say.py 2>> a.txt', 'python say.py > new 2>&1', 'cd src 2> new && python ../say.py', 'rm -rf src/deep; find src'):
