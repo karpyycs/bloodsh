@@ -103,6 +103,8 @@ try:
     got = run(a, 'gzip -k f.txt && ls && zcat f.txt.gz', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: gzip', got == (0, 'f.tgz\nf.txt\nf.txt.gz\ntmp\nx\nhi\nyo\n', ''), got)
     got = run(a, "printf 'zz\\n' | zstd -c | zstdcat", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: zstd', got == (0, 'zz\n', ''), got)
     got = run(a, 'tar --zstd -cf f.tar.zst f.txt && tar -tf f.tar.zst', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar --zstd', got == (0, 'f.txt\n', ''), got)
+    got = run(a, 'zip -q -r f.zip f.txt && unzip -p f.zip f.txt && mkdir -p z && unzip -q -o -d z f.zip && cat z/f.txt', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('zip in the sandbox', got == (0, 'hi\nyo\nhi\nyo\n', ''), got)
+    got = run(a, 'tar -cJf f.tar.xz f.txt && tar -tJf f.tar.xz && mkdir -p j && tar -xJf f.tar.xz -C j && cat j/f.txt', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('tar -J in the sandbox', got == (0, 'f.txt\nhi\nyo\n', ''), got)
     head = subprocess.run(['git', '-C', a[0], 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout
     short = subprocess.run(['git', '-C', a[0], 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout
     br = subprocess.run(['git', '-C', a[0], 'branch', '--show-current'], capture_output=True, text=True).stdout

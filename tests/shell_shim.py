@@ -867,11 +867,48 @@ def archives():
         info = _tf.TarInfo('/tmp/abs-evil.txt'); info.size = len(data); tf.addfile(info, _io.BytesIO(data))
     r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evout; tar -xf evil.tar -C evout; echo rc=$?'])
     check('archive: traversal refused', r[0] == 0 and r[1].startswith(b'rc=') and r[1] not in (b'rc=0\n',) and not os.path.exists(os.path.join(d, 'evil.txt')), r)
-    # None of the strict archive work above started Bash.
+    # zip and xz in-process (pkg/zip, pkg/xz): round-trips with Python's zipfile/lzma and Git's tar/xz.
+    r = run(SH, ['--strict-nobash', '-c', 'zip -q -r z1.zip adir atop.txt; echo rc=$?'])
+    check('zip: create', r == (0, b'rc=0\n', b''), r)
+    import zipfile as _zf
+    names = _zf.ZipFile(os.path.join(d, 'z1.zip')).namelist()
+    check('zip: Python reads ours', names == ['adir/', 'adir/a.txt', 'adir/sub/', 'adir/sub/b.txt', 'atop.txt'] and _zf.ZipFile(os.path.join(d, 'z1.zip')).read('adir/a.txt') == b'hello\nworld\n', names)
+    with _zf.ZipFile(os.path.join(d, 'py.zip'), 'w', _zf.ZIP_DEFLATED) as zz:
+        zz.writestr('x.txt', 'ex contents\n'); zz.writestr('dir/y.txt', 'why contents\n')
+    r = run(SH, ['--strict-nobash', '-c', 'unzip -p py.zip x.txt; echo rc=$?'])
+    check('unzip: -p ours reads Python', r == (0, b'ex contents\nrc=0\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p zout; unzip -q -o -d zout py.zip; echo rc=$?; cat zout/x.txt zout/dir/y.txt'])
+    check('unzip: -d ours reads Python', r == (0, b'rc=0\nex contents\nwhy contents\n', b''), r)
+    r = run(SH, ['--strict-nobash', '-c', 'unzip -l z1.zip'])
+    check('unzip: -l lists ours', r[0] == 0 and r[1].startswith(b'Archive:  z1.zip\n') and b'adir/a.txt' in r[1] and r[1].endswith(b'5 files\n'), r)
+    r = run(SH, ['--strict-nobash', '-c', 'zip -q -j junk.zip adir/a.txt adir/sub/b.txt && zip -q -0 stored.zip atop.txt; echo rc=$?'])
+    check('zip: -j and -0', r == (0, b'rc=0\n', b'') and _zf.ZipFile(os.path.join(d, 'junk.zip')).namelist() == ['a.txt', 'b.txt'] and _zf.ZipFile(os.path.join(d, 'stored.zip')).infolist()[0].compress_type == 0, r)
+    import lzma as _lz
+    r = run(SH, ['--strict-nobash', '-c', "printf 'round trip\\n' | xz -c | xz -dc; echo rc=$?; printf 'ours xz\\n' | xz -c > ours.xz; xz -t ours.xz; echo t=$?"])
+    check('xz: round trip', r == (0, b'round trip\nrc=0\nt=0\n', b'') and _lz.decompress(open(os.path.join(d, 'ours.xz'), 'rb').read()) == b'ours xz\n', r)
+    open(os.path.join(d, 'pylz.txt.xz'), 'wb').write(_lz.compress(b'from python lzma\n', format=_lz.FORMAT_XZ))
+    r = run(SH, ['--strict-nobash', '-c', 'xz -dc pylz.txt.xz; echo rc=$?; xz -k atop.txt; xzcat atop.txt.xz'])
+    check('xz: ours reads Python, -k and xzcat', r == (0, b'from python lzma\nrc=0\ntop\n', b''), r)
+    if shutil.which('xz'):
+        p = subprocess.run(['xz', '-dc', 'ours.xz'], cwd=d, capture_output=True)
+        check('xz: Git xz reads ours', p.returncode == 0 and p.stdout == b'ours xz\n', p)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -cJf a1.tar.xz adir atop.txt; echo rc=$?'])
+    check('tar -J: create', r == (0, b'rc=0\n', b''), r)
+    if os.path.exists(os.path.join(GIT, 'usr', 'bin', 'tar.exe')):
+        p = subprocess.run([os.path.join(GIT, 'usr', 'bin', 'tar.exe'), '-tJf', 'a1.tar.xz'], cwd=d, capture_output=True)
+        check('tar -J: Git tar lists ours', p.returncode == 0 and p.stdout == want_names, p)
+        p = subprocess.run([os.path.join(GIT, 'usr', 'bin', 'tar.exe'), '-cJf', 'g1.tar.xz', 'adir', 'atop.txt'], cwd=d, capture_output=True)
+        check('tar -J: Git tar creates', p.returncode == 0, p)
+    r = run(SH, ['--strict-nobash', '-c', 'tar -tJf g1.tar.xz; tar -tf a1.tar.xz; mkdir -p jout; tar -xJf g1.tar.xz -C jout; echo rc=$?; cat jout/atop.txt'])
+    check('tar -J: ours reads both, autodetect', r == (0, want_names + want_names + b'rc=0\ntop\n', b''), r)
+    with _zf.ZipFile(os.path.join(d, 'evil.zip'), 'w') as zz:
+        zz.writestr('../evil.txt', 'evil\n'); zz.writestr('/abs.txt', 'abs\n')
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evout; unzip -o -d evout evil.zip; echo rc=$?'])
+    check('unzip: traversal refused', r[0] == 0 and b'rc=2\n' in r[1] and not os.path.exists(os.path.join(d, 'evil.txt')) and not os.path.exists(os.path.join(d, 'evout', 'evil.txt')), r)    # None of the strict archive work above started Bash.
     want = run(BASH, ['-c', 'tar -tzf a2.tgz'])
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
-        for c in ('tar -tzf a2.tgz', 'zcat a2.tgz | tar -tf - | head -2', 'gzip -c atop.txt | gunzip -c', "printf 'x\n' | zstd -c | zstdcat", 'tar -cf a6.tar adir; tar -tf a6.tar'):
+        for c in ('tar -tzf a2.tgz', 'zcat a2.tgz | tar -tf - | head -2', 'gzip -c atop.txt | gunzip -c', "printf 'x\n' | zstd -c | zstdcat", 'tar -cf a6.tar adir; tar -tf a6.tar', 'tar -cJf a7.tar.xz adir; tar -tJf a7.tar.xz | head -2', 'xz -dc atop.txt.xz'):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'archive strict: {c}', r[0] == 0 and r[2] == b'', r)
         time.sleep(1.5)
     check('archive strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
