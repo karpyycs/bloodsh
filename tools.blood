@@ -33,8 +33,10 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
             return spawn_keep(ctx, own, run_args, input, feed, tag)?
         }
     }
-    // What a tool here can't do, the real program may.
-    let mine: Option<Out> = match args[0] {
+    // What a tool here can't do, the real program may. A read-only tool that fails unnamed here (a file
+    // it cannot read, say) is a decline like any other: below, the real program gets its say instead.
+    // A named refusal still refuses, and so does a tool that is not read-only.
+    let mine: Option<Out> = try { match args[0] {
         "echo" => .Some(echo(args)?),
         "true" | ":" => .Some(Out { data: std.bytes.Bytes.new(), code: 0 }),
         "false" => .Some(Out { data: std.bytes.Bytes.new(), code: 1 }),
@@ -50,16 +52,15 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "tr" => tr(args, input),
         "sed" => .Some(sed_cmd(ctx, args, input, feed, quiet, tag)?),
         "awk" | "gawk" => own_awk(ctx, args, input, feed, quiet, sorted, tag)?,
-        "grep" => .Some(grep(ctx, args, input, feed, quiet, tag)?),
+        "grep" => .Some(grep_maybe(ctx, args, input, feed, quiet, tag)?),
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
         "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
         "jq" => .Some(jq_cmd(ctx, args, input, feed, quiet, tag)?),
         "find" => .Some(find(ctx, args, input, quiet, tag)?),
         "xargs" => .Some(xargs(ctx, args, input, quiet, tag)?),
         _ => more_tools(ctx, args, input)?,
-    }
+    } } catch { Skip { late, lost, why } => { if late || lost || why != "" || !reads_only(args[0].clone()) { fail Skip { late, lost, why } }; .None } }
     if move mine is .Some(o) { return o }
-    if !harmless(args) { fail Skip {} }
     // These say the same as long as bloodsh runs.
     let same = args[0] == "whoami" || args[0] == "uname"
     let key = std.text.join(args, " ")
@@ -68,10 +69,106 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         let n = Info.known(std.bytes.of_str(key), [], mut std.buf.slice_mut<u8>(mut room, 0, 256))
         if n > 0 { let b = std.bytes.Bytes.new(); b.push_bytes(std.buf.slice<u8>(room, 0, n)); return Out { data: move b, code: 0 } }
     }
-    let o = program(ctx, "${ctx.sh.unix}\\${args[0]}.exe", args, input, feed, quiet, tag)?
+    let exe0 = "${ctx.sh.unix}\\${args[0]}.exe"
+    let got: Option<Out> = .None
+    if harmless(args) {
+        got = try { .Some(program(ctx, exe0.clone(), args.clone(), input.clone(), feed, quiet, tag)?) } catch { Skip { late, lost, .. } => { if late || lost { fail Skip { late, lost } }; .None } }
+    }
+    let o = if got is .Some(v) { v } else {
+        // `program` sends a speaking program away to Bash, but in strict mode there is no Bash to send
+        // it to: Git's own program (never a bundled Blood one, whose remapped words are not Git's) keeps
+        // its stderr and exit code, as `sed`'s fallback does. Programs that write files are left refused
+        // rather than run twice, and so is any form `harmless` keeps away from `program` for a reason
+        // other than the one `keeps_readonly` can see past (a flag ours declines but Git's only reads).
+        if !(ctx.sh.strict || ctx.sh.nobash) { fail Skip {} }
+        if writes_files(args[0].clone()) || !keeps_readonly(args) || bloody_exe(ctx, exe0.clone()) != exe0 { fail Skip {} }
+        let kept = spawn_keep(ctx, exe0.clone(), args, input, feed, tag)?
+        fixed_prog_name(move kept, exe0.clone(), args[0].clone())
+    }
     if args[0] == "ls" { learn_owner(ctx, o) }
     if same && o.code == 0 { let none = std.buf.filled<u8>(1, 0); let _ = Info.known(std.bytes.of_str(key), o.data.view_of(), mut std.buf.slice_mut<u8>(mut none, 0, 0)) }
     o
+}
+
+/// Whether Git's own program may run `args` in strict mode with its words kept: it reads, it does not
+/// write or follow. Wider than `harmless`, which also keeps forms `program` may run but a second run
+/// could not (a file named is a file written, time is set, a tail is followed): of those, only the
+/// flags that write are refused here, so an unknown flag is Git's error to give, as Bash would give it.
+priv fn keeps_readonly(args: Vec<str>) -> bool {
+    match args[0] {
+        "sort" => {
+            for a in args[1..] {
+                if a.starts_with("--output") || a.starts_with("--temporary-directory") { return false }
+                if a.starts_with("-") && !a.starts_with("--") && (a.contains("o") || a.contains("T")) { return false }
+            }
+            true
+        },
+        "uniq" | "xxd" => plain_args(args).len() < 2,
+        "command" => false,
+        "date" => {
+            for a in args[1..] {
+                if a.starts_with("--set") { return false }
+                if a.starts_with("-") && !a.starts_with("--") && a.contains("s") { return false }
+            }
+            true
+        },
+        "tail" => {
+            for a in args[1..] {
+                if a.starts_with("--follow") || a.starts_with("--pid") { return false }
+                if a.starts_with("-") && !a.starts_with("--") && (a.contains("f") || a.contains("F")) { return false }
+            }
+            true
+        },
+        "awk" | "gawk" => awk_reads(args),
+        "sed" => sed_reads(args),
+        "find" => {
+            for a in args { for w in ["-exec", "-execdir", "-delete", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from"] { if a == w { return false } } }
+            true
+        },
+        _ => true,
+    }
+}
+
+/// Whether `name` is a read-only program whose in-process handler may be passed over for Git's own:
+/// the `PROGRAMS` without the ones that have their own fallback (`ls`, `sed`, `grep`, `jq`), answer
+/// for themselves (`find`), or are programs of their own (`rg`, `git`). Shell builtins that the
+/// handlers above run (`echo`, `xargs`, `sleep`, ...) are not here, so their refusals stand.
+priv fn reads_only(name: str) -> bool {
+    for p in PROGRAMS {
+        if p == name { return !(name == "ls" || name == "sed" || name == "grep" || name == "jq" || name == "find" || name == "rg" || name == "git") }
+    }
+    false
+}
+
+/// Whether `name` writes files when it runs, so running it again after `program` spoke would not be running it once.
+priv fn writes_files(name: str) -> bool {
+    for w in ["tar", "gzip", "gunzip", "zstd", "unzstd", "xz", "unxz", "zip", "unzip"] { if name == w { return true } }
+    false
+}
+
+/// Our `grep`, or Git's where ours declines the form: theirs keeps its own words and exit code, as `ls`'s
+/// and `sed`'s fallbacks do, so a form ours cannot even look at is never a refusal where Git's `grep`
+/// would have answered. Outside strict mode a declined form still goes to Bash as it did.
+priv fn grep_maybe(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let mine: Option<Out> = try { .Some(grep(ctx, args.clone(), input.clone(), feed, quiet, tag)?) } catch { Skip { late, lost, .. } => { if late || lost { fail Skip { late, lost } }; .None } }
+    if mine is .Some(v) { return v }
+    if !(ctx.sh.strict || ctx.sh.nobash) { fail Skip {} }
+    let exe = "${ctx.sh.unix}\\grep.exe"
+    let got = spawn_keep(ctx, exe.clone(), args, input, feed, tag)?
+    fixed_prog_name(move got, exe, "grep")
+}
+
+/// Git's programs name themselves by the path they were started with (`/usr/bin/grep: ...`, and
+/// `/usr/bin/whoami --help` in the line that follows); Bash starts them as `grep`, so their errors
+/// say `grep:`. Only where the program is Git's own.
+priv fn fixed_prog_name(move v0: Out, exe: str, name: str) -> Out {
+    let v = move v0
+    if exe.ends_with("\\usr\\bin\\${name}.exe") || exe.ends_with("/usr/bin/${name}.exe") {
+        v.err = v.err.replace("/usr/bin/${name}.exe:", "$name:").replace("/usr/bin/${name}:", "$name:").replace("/usr/bin/${name}.exe ", "$name ").replace("/usr/bin/${name} ", "$name ")
+        v.mix = v.mix.replace("/usr/bin/${name}.exe:", "$name:").replace("/usr/bin/${name}:", "$name:").replace("/usr/bin/${name}.exe ", "$name ").replace("/usr/bin/${name} ", "$name ")
+        v.apart = v.apart.replace("/usr/bin/${name}.exe:", "$name:").replace("/usr/bin/${name}:", "$name:").replace("/usr/bin/${name}.exe ", "$name ").replace("/usr/bin/${name} ", "$name ")
+    }
+    v
 }
 
 /// Our `ls`, or Git's where ours declines the form: theirs keeps its own words and exit code, as `sed`'s

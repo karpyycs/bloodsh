@@ -216,7 +216,7 @@ It never holds your command, only its shape: common program names and Bash's own
 | no arguments | the MCP server; your app starts it |
 | `--version` | the version |
 | `--help`, `-h` | a short version of this |
-| `--stats [24h\|7d\|all]` | what it did and how much output it saved |
+| `--stats [24h\|7d\|all\|--clear]` | what it did and how much output it saved; `--clear` empties that log |
 | `--report [--clear]` | what `--strict-nobash` refused, ready for an issue; `--clear` empties that log |
 | `--quick` | skips extra Bash compatibility checks for speed |
 | `--strict-nobash` | never starts Git Bash |

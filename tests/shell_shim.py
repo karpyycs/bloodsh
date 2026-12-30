@@ -262,6 +262,13 @@ def strict():
           'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never', 'exec ./s.sh; echo never',
           'echo "$COMSPEC"', 'echo "$PROGRAMFILES"', 'echo "$PROGRAMDATA"', 'echo "$SYSTEMROOT"',
           'ls -lt nope; echo $?', 'ls -la a.txt nope; echo $?')]
+    # `grep` forms ours declines (context, `-P`) and speaking programs (`whoami` there included) keep
+    # Git's own words and exit code here, with no Bash in between: `2>&1` puts the matches before the
+    # file that is not there, as Git's grep writes them.
+    OK += [(['-c', c], None) for c in ('grep -A2 foo a.txt', 'grep -B1 -A1 bar a.txt', 'grep -A2 foo nope; echo $?', 'grep -A2 foo a.txt nope 2>&1; echo $?', "grep -P 'foo' a.txt",
+          'whoami', 'whoami /groups; echo $?', 'whoami /groups | grep -i x; echo $?',
+          'date --badflag; echo $?', 'sort --badflag a.txt; echo $?', 'tail --badflag a.txt; echo $?',
+          'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).

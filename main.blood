@@ -19,7 +19,8 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
 
   --version              the version
   --help, -h             this text
-  --stats [24h|7d|all]   what it did and how much output it saved
+  --stats [24h|7d|all|--clear]
+                         what it did and how much output it saved. --clear empties that log
   --report [--clear]     what --strict-nobash refused, to paste into an issue: the reasons and
                          the shape of each command, never its text. --clear empties that log
   --quick                skips extra Bash compatibility checks for speed
