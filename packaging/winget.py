@@ -4,7 +4,7 @@
 Usage: python packaging/winget.py <version> <setup_exe_sha256> [outdir]
 
 The manifests point at bloodsh-setup.exe from the matching GitHub release,
-installed as a portable package running silently with --install. Write them
+installed as an exe (user scope) running silently with --install. Write them
 into a folder, then check with `winget validate` and send a PR to
 microsoft/winget-pkgs (or feed them to wingetcreate).
 """
@@ -27,7 +27,8 @@ ManifestVersion: 1.6.0
 PackageIdentifier: karpyycs.bloodsh
 PackageVersion: {version}
 MinimumOSVersion: 10.0.0.0
-InstallerType: portable
+InstallerType: exe
+Scope: user
 Installers:
   - Architecture: x64
     InstallerUrl: {url}

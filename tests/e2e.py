@@ -286,6 +286,7 @@ def no_bash():
 
 def benchmark():
     """`--benchmark`: its own fixture and daemon, gone when it ends, and no stats or refusals written."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
     daemons = lambda: set(subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='bloodsh.exe'\" | ? CommandLine -like '*--daemon*' | % ProcessId"], capture_output=True, text=True).stdout.split())
     before = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
     stats = os.path.join(tempfile.gettempdir(), f'bloodsh-bench-stats-{os.getpid()}.tsv'); refused = stats + '.log'
@@ -296,9 +297,9 @@ def benchmark():
     try: j = json.loads(t.stdout)
     except Exception: j = {}
     cmds = j.get('commands', [])
-    check('benchmark: json', t.returncode == 0 and j.get('version') == '0.15.2' and j.get('runs') == 1 and len(cmds) == 7 and cmds[0].get('cmd') == 'echo hi' and all(isinstance(c.get(k), (int, float)) for c in cmds for k in ('git_bash_ms', 'bloodsh_shell_ms', 'bloodsh_mcp_ms')) and set(j.get('totals_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('burst_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('speedup_vs_git_bash', {})) == {'bloodsh_shell', 'bloodsh_mcp'}, (t.returncode, t.stdout[:400], t.stderr[:200]))
+    check('benchmark: json', t.returncode == 0 and j.get('version') == ver and j.get('runs') == 1 and len(cmds) == 7 and cmds[0].get('cmd') == 'echo hi' and all(isinstance(c.get(k), (int, float)) for c in cmds for k in ('git_bash_ms', 'bloodsh_shell_ms', 'bloodsh_mcp_ms')) and set(j.get('totals_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('burst_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('speedup_vs_git_bash', {})) == {'bloodsh_shell', 'bloodsh_mcp'}, (t.returncode, t.stdout[:400], t.stderr[:200]))
     check('benchmark: no stats or refusals written', not os.path.exists(stats) and not os.path.exists(refused), (stats, refused))
-    t = subprocess.run([EXE, '--benchmark', '--update', '--runs', 'nope'], capture_output=True, text=True, env=env, timeout=60)
+    t = subprocess.run([EXE, '--benchmark', '--runs', 'nope'], capture_output=True, text=True, env=env, timeout=60)
     check('benchmark: usage', t.returncode == 2 and '--benchmark [--runs N] [--json]' in t.stdout, t)
     time.sleep(.5)
     after = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
@@ -307,6 +308,7 @@ def benchmark():
 
 def update():
     """`--update` against a local server: up to date, available, and a wrong checksum refused."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
     import hashlib, http.server, threading
     fake = b'MZ fake bloodsh-setup.exe for tests\n'; good = hashlib.sha256(fake).hexdigest()
     hits = []
@@ -314,7 +316,7 @@ def update():
         def do_GET(s):
             hits.append(s.path)
             rel = lambda tag, digest: json.dumps({'tag_name': tag, 'html_url': f'http://127.0.0.1:{s.server.server_port}/rel', 'assets': [{'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/bloodsh-setup.exe', 'digest': 'sha256:' + digest}]}).encode()
-            body = {'/latest': rel('v0.15.2', good), '/latest-new': rel('v0.99.0', good), '/latest-bad': rel('v0.99.0', '0' * 64), '/dl/bloodsh-setup.exe': fake}.get(s.path)
+            body = {'/latest': rel('v' + ver, good), '/latest-new': rel('v0.99.0', good), '/latest-bad': rel('v0.99.0', '0' * 64), '/dl/bloodsh-setup.exe': fake}.get(s.path)
             if body is None: s.send_response(404); s.end_headers(); return
             s.send_response(200); s.send_header('Content-Type', 'application/json'); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
         def log_message(s, *a): pass
@@ -325,8 +327,8 @@ def update():
     def run(path, *extra):
         return subprocess.run([EXE, '--update', *extra], capture_output=True, text=True, timeout=120, env={**os.environ, 'BLOODSH_UPDATE_URL': f'http://127.0.0.1:{port}{path}'})
     try:
-        t = run('/latest', '--check'); check('update: up to date', t.returncode == 0 and 'bloodsh 0.15.2 is up to date.' in t.stdout, t)
-        t = run('/latest-new', '--check'); check('update: available (--check downloads nothing)', t.returncode == 0 and 'Update available: 0.15.2 -> 0.99.0' in t.stdout and '/rel' in t.stdout and 'Run `bloodsh --update` to install.' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
+        t = run('/latest', '--check'); check('update: up to date', t.returncode == 0 and f'bloodsh {ver} is up to date.' in t.stdout, t)
+        t = run('/latest-new', '--check'); check('update: available (--check downloads nothing)', t.returncode == 0 and f'Update available: {ver} -> 0.99.0' in t.stdout and '/rel' in t.stdout and 'Run `bloodsh --update` to install.' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
         t = run('/latest-bad'); check('update: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to run' in t.stdout, t)
         check('update: temp files deleted', leftovers() == before, (before, leftovers()))
         t = run('/latest', '--nope'); check('update: usage', t.returncode == 2 and '--update [--check]' in t.stdout, t)

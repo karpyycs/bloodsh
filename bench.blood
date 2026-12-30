@@ -180,8 +180,10 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
     let plain_env = bench_env([])
     let sh_exe = bench_sh_exe(root)
     let daemon = false
+    let started = false
     if sh_exe != "" && bench_start_daemon(self_exe.clone(), pipe_env.clone()) {
         // Until it answers one command: a daemon that never starts leaves the column out, not an error.
+        started = true
         daemon = true
         let tries: u64 = 0
         while tries < 50 && bench_external(sh_exe.clone(), "echo bench-ready", dir.clone(), pipe_env.clone(), 2_000_000_000) == 0 {
@@ -191,7 +193,7 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
         if tries >= 50 { daemon = false }
     }
     defer {
-        if daemon { let done = bench_run(self_exe.clone(), ["--stop"], dir.clone(), pipe_env.clone(), 5_000_000_000) }
+        if started { let done = bench_run(self_exe.clone(), ["--stop"], dir.clone(), pipe_env.clone(), 5_000_000_000) }
     }
     let git_exe = if std.sys.Fs.exists(own.bash.clone()) catch { _ => false } { own.bash.clone() } else { "".clone() }
     let col_git = git_exe != ""
@@ -264,8 +266,8 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
         }
         s.push("],\"totals_ms\":{\"git_bash\":${bench_json_num(tot_git)},\"bloodsh_shell\":${bench_json_num(tot_sh)},\"bloodsh_mcp\":${bench_json_num(tot_mcp)}}")
         s.push(",\"burst_ms\":{\"git_bash\":${bench_json_num(burst_git)},\"bloodsh_shell\":${bench_json_num(burst_sh)},\"bloodsh_mcp\":${bench_json_num(burst_mcp)}}")
-        let sp_sh = if tot_git is .Some(g) && tot_sh is .Some(t) { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
-        let sp_mcp = if tot_git is .Some(g) && tot_mcp is .Some(t) { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
+        let sp_sh = if tot_git is .Some(g) && tot_sh is .Some(t) && t > 0 { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
+        let sp_mcp = if tot_git is .Some(g) && tot_mcp is .Some(t) && t > 0 { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
         s.push(",\"speedup_vs_git_bash\":{\"bloodsh_shell\":$sp_sh,\"bloodsh_mcp\":$sp_mcp}}")
         tell("$s\n")
         return 0
@@ -283,8 +285,8 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
     if !col_git && !col_sh { s.push("\nGit Bash and bloodsh-sh were not found beside this program: only the in-process column ran.\n") } else if !col_git { s.push("\nGit Bash was not found: no comparison, no speedup.\n") } else if !col_sh { s.push("\nbloodsh-sh.exe was not found beside this program (or its daemon did not start): the shell column is left out.\n") }
     if tot_git is .Some(g) {
         let parts = ""
-        if tot_sh is .Some(t) { parts.push("bloodsh shell: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
-        if tot_mcp is .Some(t) { if parts.len() > 0 { parts.push(" | ") }; parts.push("bloodsh MCP: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
+        if tot_sh is .Some(t) && t > 0 { parts.push("bloodsh shell: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
+        if tot_mcp is .Some(t) && t > 0 { if parts.len() > 0 { parts.push(" | ") }; parts.push("bloodsh MCP: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
         if parts.len() > 0 { s.push("\n$parts\n") }
     }
     tell(s)

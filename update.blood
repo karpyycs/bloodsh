@@ -121,11 +121,16 @@ priv fn update_curl() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// Downloads `url` to `path` with curl: what it prints is the file, and failure says so.
-priv fn update_fetch(curl: str, url: str, path: str) -> bool needs { std.sys.Process } {
+/// `json` asks for the GitHub JSON API's answer type; a binary download is not asked for it.
+priv fn update_fetch(curl: str, url: str, path: str, json: bool) -> bool needs { std.sys.Process } {
     let c = std.sys.command(curl.clone())
-    let args: Vec<str> = ["-fsSL", "--connect-timeout", "10", "--max-time", "60", "-H", "User-Agent: bloodsh/$VERSION", "-H", "Accept: application/vnd.github+json", url.clone(), "-o", path.clone()]
+    let args: Vec<str> = ["-fsSL", "--connect-timeout", "10", "--max-time", "300", "-H", "User-Agent: bloodsh/$VERSION"]
+    if json { args.push("-H"); args.push("Accept: application/vnd.github+json") }
+    args.push(url.clone())
+    args.push("-o")
+    args.push(path.clone())
     c.args = args
-    c.timeout_ns = 90_000_000_000
+    c.timeout_ns = 330_000_000_000
     let r = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { .. } => .None }
     let .Some(got) = r else { return false }
     exit_code(got.status) == 0
@@ -158,7 +163,7 @@ pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.
     let exe_path = "$tmp.exe"
     defer { std.sys.Fs.remove(json_path.clone()) catch { _ => {} }; std.sys.Fs.remove(exe_path.clone()) catch { _ => {} } }
     let curl = update_curl()
-    if !update_fetch(curl.clone(), url.clone(), json_path.clone()) {
+    if !update_fetch(curl.clone(), url.clone(), json_path.clone(), true) {
         tell("bloodsh --update: could not read $url\n")
         return 1
     }
@@ -177,7 +182,7 @@ pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.
         tell("bloodsh --update: release ${rel.latest} has no bloodsh-setup.exe asset\n")
         return 1
     }
-    if !update_fetch(curl.clone(), rel.asset_url.clone(), exe_path.clone()) {
+    if !update_fetch(curl.clone(), rel.asset_url.clone(), exe_path.clone(), false) {
         tell("bloodsh --update: could not download ${rel.asset_url}\n")
         return 1
     }
