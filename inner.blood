@@ -182,7 +182,6 @@ priv fn path_now(ctx: Ctx, st: State) -> Vec<str> {
 
 /// PATH for Windows after `export PATH=v`. Only when Git's own programs are still found first.
 pub fn new_path(ctx: Ctx, st: State, v: str) -> str needs { std.sys.Fs } fails { Skip } {
-    if !ctx.sh.raw { fail Skip { why: "a change of PATH" } }
     let git = folder(folder(ctx.sh.unix))
     let own_tools = std.text.ascii_lower_str(ctx.sh.tools.replace("\\", "/"))
     let all: Vec<str> = []

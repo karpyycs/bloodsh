@@ -1214,3 +1214,15 @@ echo a > ex1.txt; exec cat ex1.txt; echo never
 exec ./s.sh; echo never
 %%
 exec tool.cmd --depth=0; echo never
+%%
+tr a b < nope; echo $?
+%%
+cat < nope; echo $?
+%%
+wc -l < nope; echo $?
+%%
+python in.py < nope; echo $?
+%%
+tr a b < nope 2>/dev/null; echo $?
+%%
+echo hi | cat < nope; echo $?

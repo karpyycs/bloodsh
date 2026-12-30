@@ -77,6 +77,8 @@ pub struct Step {
     outright: bool = false
     /// `2>/dev/null` and `>/dev/null`
     quiet: bool
+    /// `2>/dev/null` after a `< file`: Bash has not applied it yet when that file is not there to open.
+    late_quiet: bool = false
     silent: bool
     /// `2>&1`
     merge: bool = false
@@ -864,7 +866,7 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         }
         if which != '1' && (s.errs.len() > 0 || s.both) { fail Skip {} }
         p.i += to.len()
-        if which != '1' { s.quiet = true }
+        if which != '1' { s.quiet = true; if s.input.len() > 0 { s.late_quiet = true } }
         if which != '2' { s.silent = true }
     }
     if !ends_word(b, p.i) { fail Skip {} }

@@ -96,6 +96,15 @@ Open it again to update or remove it. Every app has its own Uninstall button.
 
 Using some other MCP client? Grab the zip and point it at `bloodsh.exe`. No arguments needed.
 
+With [Scoop](https://scoop.sh) the zip installs straight from this repo:
+
+```sh
+scoop bucket add bloodsh https://github.com/karpyycs/bloodsh
+scoop install bloodsh
+```
+
+`bloodsh --update` checks GitHub Releases for a newer version and installs it (verifying the installer's SHA-256 first); `bloodsh --update --check` only says whether one is there.
+
 ## As your agent's shell
 
 Your agent already has a shell tool of its own, and it starts Bash for every command. bloodsh can be that shell, so everything the agent runs gets faster without a new tool. It takes `-c "command"` or a script just like Git's `bash.exe`, gives back the same output, errors and exit code, and gets the answer from a bloodsh that's already running.
@@ -165,7 +174,7 @@ bloodsh (--strict-nobash): trap INT (set BLOODSH_NOBASH=0 to allow Git Bash)
 
 It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Settings tab. `BLOODSH_NOBASH=0` beats all of them.
 
-- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, `exec <cmd>`, reading `$PATH` and the Windows variables Bash starts with (`$LOCALAPPDATA`, `$TEMP`, …), setting or exporting `SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing. `env -u NAME KEY=VAL cmd`, `getopts`, `mapfile`, `type`, `time`, `set -x`, redirect-only steps (`> file`), `$BASH_SOURCE`, array transforms (`${a[@]/p/r}` and friends) and `.cmd` words containing `=` work too.
+- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, `exec <cmd>`, reading `$PATH` and the Windows variables Bash starts with (`$LOCALAPPDATA`, `$TEMP`, …), setting or exporting `SHELL`, changing `PATH` (`export PATH=...` and `PATH=... cmd`, over MCP too), `env` and `env | grep …`, and a `< file` that is not there ending the step with Bash's own message and exit code 1 instead of a refusal, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing. `env -u NAME KEY=VAL cmd`, `getopts`, `mapfile`, `type`, `time`, `set -x`, redirect-only steps (`> file`), `$BASH_SOURCE`, array transforms (`${a[@]/p/r}` and friends) and `.cmd` words containing `=` work too.
 - Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`, associative arrays (`declare -A`, `${m[key]}`, `${!m[@]}`, `[[ -v m[key] ]]`) and `trap … EXIT`.
 - Tools that come with Git, like `perl` and `ssh`, are started directly, and so is `ls` where ours declines a form (`-t`, `-S`, `--time-style`, …). `tar`, `gzip`, `xz`, `zip`/`unzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below). Read-only `git` (`status`, `rev-parse`, `branch`, `log`, `ls-files`, `diff`) and the everyday `jq` subset run in-process too; anything they cannot do exactly goes to the real program.
 - Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
@@ -218,6 +227,8 @@ It never holds your command, only its shape: common program names and Bash's own
 | `--help`, `-h` | a short version of this |
 | `--stats [24h\|7d\|all\|--clear]` | what it did and how much output it saved; `--clear` empties that log |
 | `--report [--clear]` | what `--strict-nobash` refused, ready for an issue; `--clear` empties that log |
+| `--benchmark [--runs N] [--json]`, `--bench` | times Git Bash, this shell (on its own private daemon) and the in-process runner on a small fixture of its own; the fixture and daemon are removed when it ends |
+| `--update [--check]` | when a newer release is there, downloads `bloodsh-setup.exe`, verifies its SHA-256, and installs it; `--check` only says whether one is there |
 | `--quick` | skips extra Bash compatibility checks for speed |
 | `--strict-nobash` | never starts Git Bash |
 | `-c "command"` | runs one command, like `bloodsh-sh.exe` but a little slower to start |

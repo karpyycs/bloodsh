@@ -127,4 +127,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.version.outputs.version }}
-        run: gh release create "v$V" dist/bloodsh-setup.exe "dist/bloodsh-$V-windows-x64.zip" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --notes "Open bloodsh-setup.exe and pick your apps."
+        run: |
+          (cd dist && sha256sum bloodsh-setup.exe "bloodsh-$V-windows-x64.zip") > dist/SHA256SUMS.txt
+          gh release create "v$V" dist/bloodsh-setup.exe "dist/bloodsh-$V-windows-x64.zip" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --generate-notes --notes "Open bloodsh-setup.exe and pick your apps."

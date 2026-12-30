@@ -258,6 +258,12 @@ def no_bash():
             for c, why in ((REFUSE, 'trap INT'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
             r = (call(ARRAY), call("trap 'echo a' EXIT; echo hi")); check('strict: associative arrays and an EXIT trap work', r == ('2\n', 'hi\na\n'), r)
+            # `export PATH=...`, inline `PATH=... cmd`, `env`, and a `<` from a file that is not there answer natively.
+            r = (call('export PATH="/c/nonexistent:$PATH"; echo ok'), call('PATH="$PWD:$PATH" echo inline'), call("echo \"$PATH\" | tr ':' '\\n' | head -3"), call('env | grep -i PATH | head -1'), call("export FOO=bar; env | grep '^FOO='"))
+            check('strict: PATH and env', r[0] == 'ok\n' and r[1] == 'inline\n' and '/usr/bin' in r[2].splitlines() and 'PATH=' in r[3] and r[4] == 'FOO=bar\n', r)
+            miss = '/usr/bin/bash: line 1: nope: No such file or directory\n'
+            r = (call('tr a b < nope; echo $?'), call('cat < nope; echo $?'), call('wc -l < nope; echo $?'), call('tr a b < nope 2>/dev/null; echo $?'), call('echo hi | cat < nope; echo $?'), call('cat < .; echo $?'))
+            check('strict: a < from missing', r == (miss + '1\n', miss + '1\n', miss + '1\n', miss + '1\n', miss + '1\n', '/usr/bin/bash: line 1: .: Is a directory\n1\n'), r)
             r = call('bash -c "trap \'echo bye\' INT"'); check('strict: nested bash stays strict', '[exit 199' in r and 'trap INT' in r, r)
             r = call('diff <(echo a) <(echo b); bash -c "echo $((1+2)); exit 3"; echo $?'); check('strict: <(...) and bash -c', r == '1c1\n< a\n---\n> b\n3\n3\n', r)
             r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)
@@ -268,7 +274,7 @@ def no_bash():
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
     for h in ('--help', '-h'):
-        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_REFUSED_LOG': log}); call = lambda c: a.call('run', cmd=c, cwd=d)
     call('echo hi'); check('refused.log: nothing that worked', read() == '', read())
@@ -277,6 +283,59 @@ def no_bash():
     check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
     a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=REFUSE, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
+
+def benchmark():
+    """`--benchmark`: its own fixture and daemon, gone when it ends, and no stats or refusals written."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
+    daemons = lambda: set(subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='bloodsh.exe'\" | ? CommandLine -like '*--daemon*' | % ProcessId"], capture_output=True, text=True).stdout.split())
+    before = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
+    stats = os.path.join(tempfile.gettempdir(), f'bloodsh-bench-stats-{os.getpid()}.tsv'); refused = stats + '.log'
+    env = {**os.environ, 'BLOODSH_STATS': stats, 'BLOODSH_REFUSED_LOG': refused}
+    t = subprocess.run([EXE, '--benchmark', '--runs', '1'], capture_output=True, text=True, env=env, timeout=180)
+    check('benchmark: table', t.returncode == 0 and all(x in t.stdout for x in ('benchmark', 'Git Bash', 'bloodsh shell', 'bloodsh MCP', 'echo hi', 'ls -la', 'TODO', 'parallel burst', 'faster than Git Bash')), t)
+    t = subprocess.run([EXE, '--bench', '--runs', '1', '--json'], capture_output=True, text=True, env=env, timeout=180)
+    try: j = json.loads(t.stdout)
+    except Exception: j = {}
+    cmds = j.get('commands', [])
+    check('benchmark: json', t.returncode == 0 and j.get('version') == ver and j.get('runs') == 1 and len(cmds) == 7 and cmds[0].get('cmd') == 'echo hi' and all(isinstance(c.get(k), (int, float)) for c in cmds for k in ('git_bash_ms', 'bloodsh_shell_ms', 'bloodsh_mcp_ms')) and set(j.get('totals_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('burst_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('speedup_vs_git_bash', {})) == {'bloodsh_shell', 'bloodsh_mcp'}, (t.returncode, t.stdout[:400], t.stderr[:200]))
+    check('benchmark: no stats or refusals written', not os.path.exists(stats) and not os.path.exists(refused), (stats, refused))
+    t = subprocess.run([EXE, '--benchmark', '--runs', 'nope'], capture_output=True, text=True, env=env, timeout=60)
+    check('benchmark: usage', t.returncode == 2 and '--benchmark [--runs N] [--json]' in t.stdout, t)
+    time.sleep(.5)
+    after = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
+    check('benchmark: nothing left behind', after == before, (before, after))
+
+
+def update():
+    """`--update` against a local server: up to date, available, and a wrong checksum refused."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
+    import hashlib, http.server, threading
+    fake = b'MZ fake bloodsh-setup.exe for tests\n'; good = hashlib.sha256(fake).hexdigest()
+    hits = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(s):
+            hits.append(s.path)
+            rel = lambda tag, digest: json.dumps({'tag_name': tag, 'html_url': f'http://127.0.0.1:{s.server.server_port}/rel', 'assets': [{'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/bloodsh-setup.exe', 'digest': 'sha256:' + digest}]}).encode()
+            body = {'/latest': rel('v' + ver, good), '/latest-new': rel('v0.99.0', good), '/latest-bad': rel('v0.99.0', '0' * 64), '/dl/bloodsh-setup.exe': fake}.get(s.path)
+            if body is None: s.send_response(404); s.end_headers(); return
+            s.send_response(200); s.send_header('Content-Type', 'application/json'); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
+        def log_message(s, *a): pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    leftovers = lambda: {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-update-')}
+    before = leftovers()
+    def run(path, *extra):
+        return subprocess.run([EXE, '--update', *extra], capture_output=True, text=True, timeout=120, env={**os.environ, 'BLOODSH_UPDATE_URL': f'http://127.0.0.1:{port}{path}'})
+    try:
+        t = run('/latest', '--check'); check('update: up to date', t.returncode == 0 and f'bloodsh {ver} is up to date.' in t.stdout, t)
+        t = run('/latest-new', '--check'); check('update: available (--check downloads nothing)', t.returncode == 0 and f'Update available: {ver} -> 0.99.0' in t.stdout and '/rel' in t.stdout and 'Run `bloodsh --update` to install.' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
+        t = run('/latest-bad'); check('update: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to run' in t.stdout, t)
+        check('update: temp files deleted', leftovers() == before, (before, leftovers()))
+        t = run('/latest', '--nope'); check('update: usage', t.returncode == 2 and '--update [--check]' in t.stdout, t)
+    finally:
+        srv.shutdown()
+    check('update: --help says it', '--update' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
+
 
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
@@ -333,6 +392,8 @@ with ThreadPoolExecutor() as pool:
 new_program()
 warm()
 no_bash()
+benchmark()
+update()
 quick_mode()
 seen_before()
 load()
