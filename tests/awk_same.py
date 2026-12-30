@@ -8,7 +8,7 @@ def run(x,p,i,e):
     r=subprocess.run([x]+p,input=i,capture_output=True,env=e,timeout=60);o,e=(x.decode('latin1').replace(os.path.basename(T),'T') for x in (r.stdout,r.stderr))
     # Some print megabytes, too much to keep: those by their hash.
     return [r.returncode,o if len(o)<200 else hashlib.sha256(o.encode()).hexdigest(),e]
-T=temp_dir('bloodsh-awk-');base=Baselines('awk_same')
+T=temp_dir('bloodsh-awk-');base=Baselines('awk_same',fixture='awk-random-v1')
 def pair(key,theirs,ours,kind,keep=True):
     got=[]
     def differ(a,b): got.append(kind(a,b));return got[-1]=='WRONG'

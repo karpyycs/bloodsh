@@ -12,6 +12,7 @@ GIT = os.environ.get('BLOODSH_GIT') or os.path.join(os.environ.get('ProgramW6432
 BASH = os.path.join(GIT, 'bin', 'bash.exe')
 sys.stdout.reconfigure(encoding='utf-8')
 bad, checks, NAME = [], [0], f'bloodsh-test-{os.getpid()}'
+WORKERS = max(3, min(8, os.cpu_count() or 4))  # the waves in package.sh run several of these at once: do not fight over the cores
 BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 'BLOODSH_PIPE': NAME, 'BLOODSH_IDLE_MS': '60000', 'BLOODSH_STATS': 'off', 'BLOODSH_REFUSED_LOG': 'off'}
 def check(name, ok, seen=''):
     checks[0] += 1
@@ -88,9 +89,9 @@ def answers():
           'echo $-', 'echo $SHELL', 'echo "$MSYSTEM $EXEPATH $PLINK_PROTOCOL"', 'shopt | grep -c on', 'ulimit -n', 'umask', 'echo ${BASH_VERSION%%(*}', '[ -t 0 ] || echo no; [ -t 1 ] || echo no', 'sleep 0.1; echo late', 'sleep 0.1 & wait; echo done', 'time true 2>/dev/null', 'echo x > /dev/null', 'echo x > /dev/stderr', 'echo x | tee /dev/stderr',
           'bash -c "echo in; exit 4"', 'sh -c "echo in >&2"', 'eval "echo hi"', 'exec python say.py', 'printf "%s\\n" "$@"', 'cmd //c echo hi', 'echo "100%" && echo "%PATH%"', 'python -c "import sys; print(sys.argv)" "a b" "c\\"d" \'e\'', 'head -c 300000 /dev/zero | wc -c', 'python -c "print(\'x\' * 300000)"', 'python -c "import sys; sys.stderr.write(\'y\' * 200000)"',
           'cat uni.txt | tr a-z A-Z', 'test -f a.txt && echo yes', '[[ a == a ]] && echo eq', 'ls -d */', 'du -s nope', 'true && false || echo or', '! true; echo $?', 'echo a; echo b >&2; echo c; echo d >&2', 'mkdir nope/x', 'rm nope', 'date +%Y']
-    with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c]), C))
+    with ThreadPoolExecutor(WORKERS) as ex: list(ex.map(lambda c: same(['-c', c]), C))
     # In one stream the order counts too.
-    with ThreadPoolExecutor(6) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [[.x.]]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
+    with ThreadPoolExecutor(WORKERS) as ex: list(ex.map(lambda c: same(['-c', c], merged=True), ['echo a; echo b >&2; echo c; echo d >&2', 'cat nope a.txt nope', 'ls nope a.txt', 'nosuch; echo b', 'case x in [[.x.]]) echo a; echo b >&2; echo c;; esac', 'echo a; ls nope; echo b; exit 5']))
     # Several folders in one merged stream: the folder with only text lines must not lose them to the folder with the binary file after it (or before it).
     put('mixtext/a.txt', b'foo text\n'); put('mixbin/bin.dat', b'foo\x00bar\n')
     for c in ('grep -rn foo mixtext mixbin 2>&1', 'grep -rn foo mixbin mixtext 2>&1'): same(['-c', c], merged=True)
@@ -106,7 +107,8 @@ def answers():
 
 # What Windows itself needs, and made-up ones: a test that fails shows nothing of who runs it.
 PLAIN = {**{k: v for k, v in BASE.items() if k.upper() in ('SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LOCALAPPDATA', 'APPDATA', 'PROGRAMFILES', 'PROGRAMW6432', 'PROGRAMDATA', 'TEMP', 'TMP', 'PATH', 'PATHEXT', 'COMSPEC') or k.startswith('BLOODSH')}, 'ZED': '1', 'abc': 'two words', 'A_B': 'x;y'}
-def twins(cases, native=(), env={}, workers=6):
+def twins(cases, native=(), env={}, workers=None):
+    workers = workers or WORKERS
     """Each case is (args, files, input): Git Bash and we run it in a fresh folder of the same name. With the number of a
     case in `native`, no Bash may take part in it."""
     def one(x):
@@ -166,7 +168,7 @@ def quotes():
     C = ['mkdir nope/x', 'mkdir a.txt', 'mkdir "a b/c" nope/x', 'mkdir "it\'s/x"', 'mkdir nope/x 2>&1', 'rm nope', 'rm "it\'s"', 'rm src', 'ls nope', 'ls "a b"', 'ls *.zz', 'find nope', 'find nope -name x', 'timeout 1 nosuch', 'cat nope; head -1 nope; cp nope x']
     L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_US.utf8', 'C.UTF-8', 'en_US.ISO-8859-1', 'de_DE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'C', 'LC_CTYPE': 'en_US.UTF-8'}]
     J = [(e, c) for e in L for c in C if not ('timeout' in c and e.get('LANG') in ('en_US.ISO-8859-1', 'de_DE.UTF-8'))]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(WORKERS) as ex:
         want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base), J)); stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
         with Watch(os.getpid(), host()) as seen:
             for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base), J)): check(f'quotes: {c} {e}', a == b, (a, b))
@@ -181,7 +183,7 @@ def order():
     C = ['echo *', 'echo */*.py', 'for f in *.txt; do echo "$f"; done', 'a=(*.txt); echo "${a[0]} ${a[1]}"', 'cat *.txt | wc -l', 'echo ??.txt', 'echo ?????.txt', 'echo ?b.txt', 'sort lines', 'sort -r lines', 'sort -u lines', 'sort -k2n lines', 'sort -k2,2 -k1,1r lines', 'sort -n lines', 'cat lines | sort | uniq -c', 'find . -name "*.py" | sort', 'sort -t- -k2 -u lines', 'grep -w caf words', 'grep -rw caf .', "grep -rl --include='?b.txt' foo .", "grep -rl --include='??b.txt' foo .", 'grep -wc caf words', 'ls']
     L = [{}] + [{'LANG': l} for l in ('C', 'en_US.UTF-8', 'en_GB.utf8', 'C.UTF-8', 'de_DE.UTF-8', 'sv_SE.UTF-8')] + [{'LANG': 'en_US.UTF-8', 'LC_ALL': 'C'}, {'LANG': 'en_US.UTF-8', 'LC_COLLATE': 'C'}, {'LC_COLLATE': 'en_US.UTF-8'}]
     J = [(e, c) for e in L for c in C] + [({'LANG': 'en_US.UTF-8'}, 'sort bad')]; base = {k: v for k, v in BASE.items() if k != 'LANG' and not k.startswith('LC_')}
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(WORKERS) as ex:
         want = list(ex.map(lambda j: run(BASH, ['-c', j[1]], env=j[0], base=base, cwd=at), J)); stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
         with Watch(os.getpid(), host()) as seen:
             for (e, c), a, b in zip(J, want, ex.map(lambda j: run(SH, ['--strict-nobash', '-c', j[1]], env=j[0], base=base, cwd=at), J)): check(f'order: {c} {e}', a == b, (a, b))
@@ -494,7 +496,7 @@ def variables():
     put('vars.py', b"import os, sys, zlib\nfor k in sys.argv[1:]: os.environ.pop(k, 0)\nshow = 'PWD OLDPWD SHLVL TERM _'.split()\nprint([os.environ.get(k) for k in show], zlib.crc32(repr(sorted(x for x in os.environ.items() if x[0] not in (*show, 'PATH'))).encode()), len(os.environ))\n")
     P = 'python ' + f + '/vars.py'
     names = [None, '/tmp/' + os.path.relpath(d, os.environ['TEMP']).replace('\\', '/'), f, d, f.lower(), d.lower(), f + '/', d + '\\', f'/{f[0].lower()}{f[2:]}/.', link, link.replace('\\', '/'), '/c/nope', 'C:\\Windows', 'src', '.', '', '/']
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(WORKERS) as ex:
         list(ex.map(lambda a: same(['-c', a[1]], env={} if a[0] is None else {'PWD': a[0]}), [(p, c) for p in names for c in ('pwd; echo "$PWD"', 'case x in [[.x.]]) pwd;; esac', 'cd src; pwd', 'pwd | cat', P, 'cd src && ls && ' + P + ' SHLVL', f'echo a > ../name{names.index(p)}; pwd; echo a; realpath src', 'echo a; cd src; case x in [[.x.]]) pwd;; esac')]))
         # And it costs no Bash as long as the name does not show: a Windows program that Git Bash started has `C:/...`.
         list(ex.map(lambda a: check(f'PWD={a[0]} needs no Bash: {a[1]}', (r := run(SH, ['-c', a[1]], env={'PWD': a[0], 'BLOODSH_QUICK': 'only'}))[0] == 0 and r[1], r), [(p, c) for p in (f, d, link) for c in ('ls', 'cd src && ls', 'grep -rn foo src')]))
@@ -648,7 +650,7 @@ def sudden_end():
         if i % 2: m.p.kill()
         else: m.p.stdin.close()
         m.p.wait(10)
-    with ThreadPoolExecutor(6) as ex: list(ex.map(one, range(120)))
+    with ThreadPoolExecutor(WORKERS) as ex: list(ex.map(one, range(120)))
     time.sleep(1); left = orphans(processes()); check('no Bash without a bloodsh', not left, left)
 
 def with_mcp():

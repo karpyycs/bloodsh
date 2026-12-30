@@ -20,6 +20,19 @@ def remove(d):
         if not os.path.exists(d): return
         time.sleep(.1)  # a program that just ended may still hold it
 ENV={'BLOOD_THREADS':'16','BLOODSH_STATS':'off','BLOODSH_REFUSED_LOG':'off','BLOODSH_PLAIN':'1'}  # the first is what the installer puts in the app's config
+def fixture_of(files):
+    """A hash of fixture files by name and content (never their times): what a suite's answers hang on."""
+    h=hashlib.sha256()
+    for k in sorted(files):
+        v=files[k]; h.update(k.encode()+b'\0'+(v if isinstance(v,bytes) else v.encode())+b'\0')
+    return h.hexdigest()
+def fixture_of_dir(d):
+    files={}
+    for root,dirs,fs in os.walk(d):
+        dirs.sort()
+        for f in sorted(fs):
+            p=os.path.join(root,f); files[os.path.relpath(p,d).replace('\\','/')]=open(p,'rb').read()
+    return fixture_of(files)
 class Mcp:
     def __init__(s,argv,client='bench',env={}):
         s.p=subprocess.Popen(argv,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,env={**os.environ,**ENV,**env})
@@ -57,15 +70,20 @@ class Baselines:
     variable everything runs live. A kept answer can only ever say "the same": before anything counts as different, the
     real one is asked again. `reads`: the files beside the script its commands are from. `temp`: the folder it runs them
     in, whose name is another one each time. `skip(key, answer)`: what is not worth keeping, like today's date."""
-    def __init__(s,suite,reads=(),temp='',skip=lambda k,a:False):
+    def __init__(s,suite,reads=(),temp='',skip=lambda k,a:False,fixture=None):
         s.suite=suite;s.skip=skip;s.temp=os.path.basename(temp);s.old={};s.new={};s.n=[0,0];s.stale=[];s.l=threading.Lock()
         s.file=CACHE and os.path.join(os.path.abspath(CACHE),suite+'.json')
         if not s.file: return
-        here=os.path.dirname(os.path.abspath(__file__));h=hashlib.sha256()
-        for f in (os.path.abspath(sys.argv[0]),__file__,*(os.path.join(here,x) for x in reads)): h.update(open(f,'rb').read()+b'\0')
+        # What the answers hang on: the tool versions, the locale, and the fixture files a suite made.
+        # The test lists themselves are not hashed, so adding a case reuses the rest; a kept answer that
+        # no longer matches is always asked of the real one again (see check).
+        if fixture is None:
+            here=os.path.dirname(os.path.abspath(__file__));h=hashlib.sha256()
+            for f in (os.path.abspath(sys.argv[0]),__file__,*(os.path.join(here,x) for x in reads)): h.update(open(f,'rb').read()+b'\0')
+            fixture=h.hexdigest()
         said=lambda *a: subprocess.run(a,capture_output=True,text=True).stdout.split('\n')[0]
         s.meta={'git':said('git','--version'),'gawk':said(r'C:\Program Files\Git\usr\bin\gawk.exe','--version'),'python':said('python','--version'),
-                **{k:os.environ.get(k) for k in ('LANG','LC_ALL','LC_COLLATE','LC_CTYPE')},'sha256':h.hexdigest()}
+                **{k:os.environ.get(k) for k in ('LANG','LC_ALL','LC_COLLATE','LC_CTYPE')},'fixture':fixture}
         try:
             t=open(s.file,encoding='utf-8').read();j=json.loads(t.replace('@TEMPDIR@',s.temp) if s.temp else t)
             if j['meta']==s.meta: s.old=dict(j['answers'])

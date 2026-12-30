@@ -1,7 +1,7 @@
 """Commands that change files must leave the same files and say the same with and without Bash."""
 import json, os, re, stat, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Baselines, Later, Mcp, remove, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, fixture_of, remove, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -67,7 +67,7 @@ C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(
 C += [c.rstrip('\n') for c in open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'native.txt'), encoding='utf-8').read().split('\n%%\n') if 'inc.sh' not in c]
 FILES['crlf.py'] = 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n'
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
-bad = []; base = Baselines('write_same', ['compound.txt', 'inner.txt', 'native.txt'], top)
+bad = []; base = Baselines('write_same', [], top, fixture=fixture_of(FILES))
 off = Later([EXE], env={'BLOODSH_QUICK': 'off'})
 STATS = os.path.join(top, 'stats.txt')
 os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''})

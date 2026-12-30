@@ -65,7 +65,9 @@ jobs:
           path: |
             tools/*.exe
             tools/bloody/*.exe
-          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh', 'package.sh') }}
+          key: tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-${{ hashFiles('tools/awk.patch', 'crt.sh', 'tools/manifest.txt') }}
+          restore-keys: |
+            tools-${{ env.BLOOD_COMMIT }}-${{ env.LLVM }}-
       - name: Install Blood and LLVM
         run: |
           mkdir -p /c/dl /c/llvm && cd /c/dl
@@ -99,8 +101,18 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .blood/baselines
-          key: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-${{ hashFiles('tests/**') }}
+          # No test hash: each file's own meta (tools + fixture hash, see Baselines) decides what is reusable,
+          # so adding a case reuses the answers already kept instead of starting every suite from zero.
+          key: baselines-windows-2025-${{ steps.baselines.outputs.tools }}
           restore-keys: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-
+      - uses: actions/cache@v6
+        with:
+          path: |
+            C:\Users\runneradmin\AppData\Local\blood\pkgs
+            C:\Users\runneradmin\AppData\Local\blood\cache
+          key: blood-pkgs-${{ env.BLOOD_SHA256 }}-${{ hashFiles('package.lock', 'setup/package.lock') }}
+          restore-keys: |
+            blood-pkgs-${{ env.BLOOD_SHA256 }}-
       - name: Build, test and package
         env:
           BLOOD_SRC: C:\blood-src

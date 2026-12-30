@@ -1,7 +1,7 @@
 """`grep -r` with real patterns in a folder too big for our own search, against the real grep."""
 import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Baselines, Later, Mcp, temp_dir
+from mcp_client import Baselines, Later, Mcp, fixture_of_dir, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -16,7 +16,7 @@ P = [p.replace('~', '|') for p in P]
 C = [f"grep {f} -e '{p}' big" for f in ('-rn', '-rnE', '-rlE', '-rniE', '-rcE', '-rhE', '-rnwE', '-rE -m 1', '-rnE -A1') for p in P if not (p in ('50%.done', '[a-c-e]') and f in ('-rlE', '-rcE'))]
 C += ["grep -rnE -e 'def [a-z]+' -e '\\bbar' big", "grep -rn -e 'fo*_1' -e bar big", "grep -rnE --include=*.txt 'foo_[0-9]+' big", "cd big && grep -rnE 'foo_[0-9]+' . | head -20", "grep -rnE '[a-z]+\\(' big/1 big/2 --exclude=f1*", "grep -rnE '[a-z]+\\(' big | wc -l", "grep -rnoE '[a-z]+\\(' big", "grep -rnvE '[a-z]+' big"]
 off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE])
-bad = []; base = Baselines('grep_big', temp=d)
+bad = []; base = Baselines('grep_big', temp=d, fixture=fixture_of_dir(d))
 # Over MCP there is no word about a binary file beside others that match. Whether `lat.txt` is one depends on the language.
 def told(s): return re.sub(r'(?m)^grep: big/lat\.txt: binary file matches\n?', '', s)
 def tidy(s): return re.sub(r'\d+-\d+\.txt', 'N', s).replace('command grep: ', 'grep: ').replace('/usr/bin/grep: ', 'grep: ')

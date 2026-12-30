@@ -1,6 +1,6 @@
 """Whether a program gets the same words from bloodsh as from Bash. Usage: python tests/args.py [path to bloodsh.exe] [words.json]"""
 import json, os, random, re, shlex, sys
-from mcp_client import Baselines, Later, Mcp, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, fixture_of_dir, stats_rows, temp_dir
 
 EXE = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else 'bloodsh.exe')
 top = temp_dir('bloodsh-args-')
@@ -17,7 +17,7 @@ W = [w for w in W if len(w) < 7000 and '\r' not in w]
 STATS = os.path.join(top, 'stats.txt')
 os.environ['BLOODSH_PLAIN'] = '1'
 off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); on = Mcp([EXE], env={'BLOODSH_QUICK': '', 'BLOODSH_STATS': STATS})
-bad = []; base = Baselines('args', temp=top)
+bad = []; base = Baselines('args', temp=top, fixture=fixture_of_dir(top))
 def pair(cmd):
     run = lambda m: lambda: re.sub(r'\d+-\d+\.txt', 'N', m.call('run', cmd=cmd, cwd=top, timeout_ms=20000, t=60))
     def differ(a, b):
