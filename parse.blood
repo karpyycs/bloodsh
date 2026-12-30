@@ -484,7 +484,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
                 p.saw = false
                 if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
                 if p.saw && (s.shared || s.own) { fail Skip {} }
-                if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) && !(name == "PATH" && !more && !s.own) { fail Skip { why: "a change of $name" } }
+                if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) && !(name == "PATH" && !more && !s.own) && !(name == "SHELL" && !more && !s.own) { fail Skip { why: "a change of $name" } }
                 for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
                 s.sets.push(Set { name, word: w, how: if more { 4u8 } else { 0u8 } })
                 continue
@@ -926,7 +926,7 @@ pub fn name_at(b: [u8], i: u64) -> str {
 }
 
 /// Special ones that `export` may set: only the programs after it notice.
-pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" }
+pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" || name == "SHELL" }
 
 /// Arrays that Bash fills itself.
 pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" || name == "BASH_REMATCH" || name == "BASH_SOURCE" }

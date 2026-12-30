@@ -1475,7 +1475,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 for name in own.shared {
                     let raw = value(own, name) ?? continue
                     if name == "PATH" && own.path != "" { env.push("PATH=${own.path}"); continue }
-                    let val = if git { raw.clone() } else if name == "PATH" && raw.starts_with("/") { new_path(here, own.clone(), raw.clone())? } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
+                    let val = if git { raw.clone() } else if name == "PATH" && raw.starts_with("/") { new_path(here, own.clone(), raw.clone())? } else if name == "SHELL" { win_of_unix(here, raw.clone()) } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
                     env.push("$name=$val")
                 }
                 // A plain `PATH=...` (not exported) still decides where the next program is found.
@@ -1488,7 +1488,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 for w in q.sets {
                     let v = one(here, w.word.bits, mut own, tag)?
                     trace_sets.push("${w.name}=$v")
-                    let val = if git { v.clone() } else if w.name == "PATH" { new_path(here, own.clone(), v.clone())? } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
+                    let val = if git { v.clone() } else if w.name == "PATH" { new_path(here, own.clone(), v.clone())? } else if w.name == "SHELL" { win_of_unix(here, v.clone()) } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
                     env.push("${w.name}=$val")
                 }
                 let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
@@ -1777,7 +1777,7 @@ priv fn env_entries(ctx: Ctx, st: State, assigns: Vec<str>, git: bool, fast: boo
     for a in assigns {
         let at = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
         let v = a[at + 1..].clone()
-        let val = if git { v.clone() } else if a[..at].clone() == "PATH" { new_path(ctx, st.clone(), v.clone())? } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
+        let val = if git { v.clone() } else if a[..at].clone() == "PATH" { new_path(ctx, st.clone(), v.clone())? } else if a[..at].clone() == "SHELL" { win_of_unix(ctx, v.clone()) } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
         out.push("${a[..at].clone()}=$val")
     }
     out

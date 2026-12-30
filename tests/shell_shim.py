@@ -251,6 +251,13 @@ def strict():
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None), (['crlf.sh'], None)]
     OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
+    # Reading `$PATH` and the Windows variables Bash starts with, `SHELL` set or exported, a missing program by
+    # its path (also in a pipeline), `ls` forms ours declines, and `exec`.
+    OK += [(['-c', c], None) for c in ('echo "$PATH" | tr \':\' \'\\n\' | head -3', 'echo "$LOCALAPPDATA"', 'echo "$USERPROFILE"', 'echo "$APPDATA"', 'echo "$TEMP"', 'echo "$WINDIR"',
+          'export SHELL=/usr/bin/bash; echo "$SHELL"', 'SHELL=/custom/x python env.py SHELL', 'export SHELL=/custom/x; python env.py SHELL',
+          '/c/no_such_dir_xyz/blood; echo $?', './no_such_prog_xyz; echo $?', '/c/no_such_dir_xyz/blood | cat; echo $?',
+          'ls -lt', 'ls -lS', 'ls -la a.txt nope 2>/dev/null | head',
+          'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -737,6 +744,7 @@ def bloody():
         for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
+        r = run(SH, ['--bloody', '--strict-nobash', '-c', 'export PATH="/c/nonexistent:$PATH"; echo ok']); check('bloody strict: our own tools first in PATH', r == (0, b'ok\n', b''), r)
     check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     # Without it, the tools only Git has are not there: parity is the default.
     # PATH is this folder alone, as for jq above: a machine whose PATH already has the bundled tools

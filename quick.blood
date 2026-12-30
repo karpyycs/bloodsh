@@ -288,14 +288,18 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         for w in s.words { if !known_bits(w.bits) { return false } }
         for x in s.sets { for w in words_in(x) { if !known_bits(w.bits) { return false } } }
         for w in s.input { if !known_bits(w.bits) { return false } }
-        if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
+        if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) {
+            // `exec` keeps its redirects here: the command it replaces the shell with takes them.
+            let exec_step = if s.words.len() > 0 { (fixed(s.words[0]) ?? "") == "exec" } else { false }
+            if !exec_step { return false }
+        }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
                 if name == "env" { !env_runs(s) } else if name == "git" {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
-                } else if is_archive(name) { archive_readonly(s.words) } else { known(name) }
+                } else if name == "exec" { true } else if is_archive(name) { archive_readonly(s.words) } else { known(name) }
             } else { false },
             .Group { body, .. } => all_known(body),
             .For { words, body, .. } => { let fine = all_known(body); for w in words { if !known_bits(w.bits) { fine = false } }; fine },
@@ -436,7 +440,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         match s.act {
             .Plain => {
                 let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-                if s.call || has(["cd", "break", "sleep", "exit", "return", "set", "shift", "unset", "shopt", "alias", "unalias", "hash", "typeset", "declare", "trap", "env", "printenv", "eval", "source", "."], name) { sets.push("/at") }
+                if s.call || has(["cd", "break", "sleep", "exit", "return", "set", "shift", "unset", "shopt", "alias", "unalias", "hash", "typeset", "declare", "trap", "env", "printenv", "eval", "source", ".", "exec"], name) { sets.push("/at") }
                 if name == "continue" { sets.push("/go") }
                 if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
@@ -2179,6 +2183,98 @@ priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sort
             if args[0] == "printenv" { for a in args[1..] { if var_shown(ctx, st, a)? is .None { st.code = 1 } } }
             return
         },
+        "exec" => {
+            let rest: Vec<str> = []
+            for a in args[1..] { rest.push(a.clone()) }
+            if rest.len() > 0 && rest[0] == "--" { rest = rest[1..].to_vec() }
+            if rest.len() == 0 {
+                // Bare `exec` does nothing, as in Bash; with redirects it would move this shell's own descriptors.
+                if s.write.len() > 0 || s.errs.len() > 0 || s.input.len() > 0 { fail Skip { why: "exec" } }
+                st.code = 0
+                return
+            }
+            if rest[0].starts_with("-") || s.errs.len() > 0 { fail Skip { why: "exec" } }
+            let target = rest[0].clone()
+            let exe = find_exe(ctx.sh, target.clone(), ctx.cwd)
+            // What only the shell itself can do, and no program of that name, `exec` cannot replace it with.
+            let not_found = target != "exec" && !target.contains("/") && exe is .None && batch(ctx.sh, target.clone(), ctx.cwd, []) is .None && !script_ok(ctx, target.clone())
+            let pure = false
+            if not_found {
+                if !known(target.clone()) { pure = true }
+                for w in ["cd", "export", "local", "declare", "typeset", "alias", "unalias", "set", "unset", "shift", "return", "trap", "eval", "source", ".", "break", "continue", "read", "getopts", "mapfile", "readarray", "type", "umask", "wait", "jobs", "fg", "bg", "let", "readonly", "command", "builtin", "hash", ":", "shopt", "exit"] { if target == w { pure = true } }
+                for f in st.funcs { if f.name == target { pure = true } }
+            }
+            if pure {
+                st.trap_exit = .None
+                if !has(st.dirty, "trap") { st.dirty.push("trap".clone()) }
+                grumble(complaint(ctx, st, s, "exec: ${target}: not found")?, s, mut st, mut out)?
+                st.code = 127
+                st.leave = 3u8
+                return
+            }
+            if exe is .None && target.contains("/") && batch(ctx.sh, target.clone(), ctx.cwd, []) is .None && !script_ok(ctx, target.clone()) {
+                // A path that is not there: Bash's own complaint, as for any program.
+                let path = winpath(ctx, target.clone())?
+                let gone = (std.sys.Fs.exists(path.clone()) catch { _ => false }) && (try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false })
+                let why = if gone { "Is a directory" } else { first_gone(path.clone()) ?? fail Skip { why: "exec" } }
+                if why != "No such file or directory" && why != "Is a directory" { fail Skip { why: "exec" } }
+                st.trap_exit = .None
+                if !has(st.dirty, "trap") { st.dirty.push("trap".clone()) }
+                grumble(complaint(ctx, st, s, "${target}: $why")?, s, mut st, mut out)?
+                st.code = if why == "Is a directory" { 126 } else { 127 }
+                st.leave = 3u8
+                return
+            }
+            // The shell is replaced by that command: an EXIT trap does not run, and nothing after it runs.
+            st.trap_exit = .None
+            if !has(st.dirty, "trap") { st.dirty.push("trap".clone()) }
+            let before = out.len()
+            if known(target.clone()) {
+                run_known_inner(ctx, s, mut st, mut input, sorted, tag, .Some(rest), mut out)?
+            } else if exe is .Some(e) {
+                if input.shared { fail Skip { why: "exec" } }
+                let with = ctx.clone()
+                let extra: Vec<str> = []
+                for name in st.shared.clone() {
+                    let raw = value(st, name.clone()) ?? continue
+                    if name == "PATH" && st.path != "" { extra.push("PATH=${st.path}") } else if name == "PATH" { extra.push("PATH=${new_path(ctx, st.clone(), raw.clone())?}") } else if name == "SHELL" { extra.push("SHELL=${win_of_unix(ctx, raw.clone())}") } else if as_given(raw.clone()) is .Some(v) { extra.push("$name=$v") } else { extra.push("$name=${quick_arg(raw.clone())}") }
+                }
+                with.sh.direct = with_vars(ctx.sh.direct, extra)
+                let o = spawn_keep(with, e, rest, input.data.clone(), input.feed, tag)?
+                if o.bloody { st.bloody_used = true }
+                st.code = o.code
+                if s.write.len() == 0 && !s.silent { out.push_bytes(o.data.view_of()) }
+                if o.err != "" && !s.quiet {
+                    if s.silent && !st.piped { out.push_str(o.err) } else if st.piped && !s.merge { st.errs.push(o.err) } else if !s.silent { out.push_str(o.err) }
+                }
+                if s.write.len() > 0 {
+                    let ptxt = one(ctx, s.write[0].bits, mut st, tag)?
+                    if ptxt != "/dev/null" {
+                        let pth = winpath(ctx, ptxt)?
+                        if s.append {
+                            try { let fd = std.sys.Fs.open(pth, .Append)?; defer std.sys.Fs.close(move fd) catch { _ => {} }; std.sys.Fs.write_all(fd, o.data.view_of())? } catch { std.sys.IoError { .. } => fail Skip {} }
+                        } else { std.sys.Fs.write(pth, o.data.view_of().to_vec()) catch { _ => fail Skip {} } }
+                    }
+                }
+                st.leave = 3u8
+                return
+            } else { fail Skip { why: "exec" } }
+            st.leave = 3u8
+            if s.write.len() > 0 {
+                // What the command printed goes to its file instead of to everyone else.
+                let mine = out.view_of()[before..].to_vec()
+                out.truncate(before)
+                let ptxt = one(ctx, s.write[0].bits, mut st, tag)?
+                if ptxt != "/dev/null" {
+                    let pth = winpath(ctx, ptxt)?
+                    let data = std.bytes.Bytes.from_vec(mine)
+                    if s.append {
+                        try { let fd = std.sys.Fs.open(pth, .Append)?; defer std.sys.Fs.close(move fd) catch { _ => {} }; std.sys.Fs.write_all(fd, data.view_of())? } catch { std.sys.IoError { .. } => fail Skip {} }
+                    } else { std.sys.Fs.write(pth, data.view_of().to_vec()) catch { _ => fail Skip {} } }
+                }
+            }
+            return
+        },
         "pwd" => {
             let at = shown_folder(ctx, args)?
             if !s.silent { out.push_str(at); out.push_byte('\n') }
@@ -2412,7 +2508,24 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     if raw_value(st, name) is .Some(_) { return .None }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { return .None }
     if name == "PWD" { let there = ctx.clone(); there.cwd = st.cwd.clone(); there.sh.far = st.far; return .Some(where_now(there)?) }
-    if name == "PATH" && ctx.sh.raw { return var_shown(ctx, st, name)? }
+    if name == "PATH" {
+        if st.path != "" { if unix_path(ctx, st.path.clone(), true) is .Some(u) { return .Some(u) } }
+        if ctx.sh.raw { return var_shown(ctx, st, name)? }
+        // As Git Bash shows it: its own folders and ~/bin first, then the PATH it was started with, as Unix paths.
+        let p = of_vars(ctx.sh.direct, "PATH") ?? fail Skip { why: "the variable PATH" }
+        let shown = unix_path(ctx, p, true) ?? fail Skip { why: "an odd folder in PATH" }
+        let homebin = "${home(ctx)?}/bin"
+        let parts: Vec<str> = []
+        for part in shown.split(":") { parts.push(part.clone()) }
+        let want = parts.len() > 1 && parts[1] == "/usr/bin" && (parts.len() <= 2 || parts[2] != homebin)
+        if want {
+            let out: Vec<str> = []
+            for i in 0..parts.len() { if i == 2 { out.push(homebin.clone()) }; out.push(parts[i].clone()) }
+            if parts.len() <= 2 { out.push(homebin.clone()) }
+            return .Some(std.text.join(out, ":"))
+        }
+        return .Some(shown)
+    }
     if name == "HOME" { return .Some(home(ctx)?) }
     if name == "0" { if ctx.sh.client == 0 { fail Skip {} }; return .Some(if st.zero is .Some(z) { z.clone() } else { "/usr/bin/bash" }) }
     if has(st.gone, name) { return .None }
@@ -2433,12 +2546,29 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         }
         return there
     }
-    if !may_set(name) { fail Skip { why: "the variable $name" } }
+    // Windows variables Bash itself shows as they stand, and TEMP/TMP/TMPDIR, which it shows as Unix paths:
+    // both are known exactly, so neither is Bash's to say.
+    let ext = has(["LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "USERNAME", "OS", "TEMP", "TMP", "TMPDIR"], std.text.ascii_upper_str(name))
+    if !may_set(name) && !ext { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
         let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')
         let key = std.text.ascii_upper_str(e[..n].clone())
-        if key == up || key == "BASH_ENV" { if ctx.sh.raw && key == up && e[..n] == name && (name == up || ctx.sh.strict) { return var_shown(ctx, st, name)? }; fail Skip { why: "the variable $name from outside" } }
+        if key == up || key == "BASH_ENV" {
+            // The known Windows variables stand as they are (TEMP and friends as Unix paths, as Bash shows them);
+            // `var_shown` would refuse WINDIR among them, so they are answered here, before it.
+            if ext && key == up && e[..n] == name {
+                if name == "TEMP" || name == "TMP" || name == "TMPDIR" { return var_shown(ctx, st, name)? }
+                return .Some(e[n + 1..].clone())
+            }
+            if ctx.sh.raw && key == up && e[..n] == name && (name == up || ctx.sh.strict) { return var_shown(ctx, st, name)? }
+            if ext && key == up {
+                // Bash also answers $SYSTEMROOT for the SystemRoot it was started with; no other casing.
+                if name == "SYSTEMROOT" { return .Some(e[n + 1..].clone()) }
+                return .None
+            }
+            fail Skip { why: "the variable $name from outside" }
+        }
     }
     .None
 }

@@ -43,7 +43,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "head" => head(ctx, args, input)?,
         "tail" => tail(ctx, args, input)?,
         "wc" => wc(ctx, args, input, feed)?,
-        "ls" => ls(ctx, args)?,
+        "ls" => ls_maybe(ctx, args)?,
         "sort" => sort(ctx, args, input)?,
         "uniq" => uniq(ctx, args, input)?,
         "cut" => cut(ctx, args, input)?,
@@ -72,6 +72,12 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     if args[0] == "ls" { learn_owner(ctx, o) }
     if same && o.code == 0 { let none = std.buf.filled<u8>(1, 0); let _ = Info.known(std.bytes.of_str(key), o.data.view_of(), mut std.buf.slice_mut<u8>(mut none, 0, 0)) }
     o
+}
+
+/// Our `ls`, or nothing when it declines a form: Git's `ls` then runs below, as it does for `awk`.
+/// A form ours cannot even look at must not become a refusal where Git's `ls` would have answered.
+priv fn ls_maybe(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+    try { ls(ctx, args)? } catch { Skip { late, lost, .. } => { if late || lost { fail Skip { late, lost } } else { .None } } }
 }
 
 priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
