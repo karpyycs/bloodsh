@@ -2138,7 +2138,15 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         // Without Bash the first that reads takes all that is left, as `cat` would.
         if !own_files(ctx, args) { if ctx.sh.nobash { none.push_bytes(input.data.view_of()[input.pos..]); input.pos = input.data.len() } else { fail Skip {} } } else { feed = .None }
     }
-    let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
+    let o = try { run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)? } catch { Skip { late, lost, why } => {
+        // A known program that is not there at all: Bash's own complaint and 127, not a refusal.
+        if !late && !lost && why == "" && is_archive(args[0].clone()) && !args[0].contains("/") && find_exe(ctx.sh, args[0].clone(), ctx.cwd) is .None && !script_ok(ctx, args[0].clone()) {
+            grumble(complaint(ctx, st, s, "${args[0]}: command not found")?, s, mut st, mut out)?
+            st.code = 127
+            return
+        }
+        fail Skip { late, lost, why }
+    } }
     if o.bloody { st.bloody_used = true }
     if o.err != "" && !s.quiet {
         if st.strict { fail Skip {} }

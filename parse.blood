@@ -507,7 +507,8 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     }
     if s.words.len() > 0 { for x in s.sets { if x.how != 0u8 { fail Skip { why: "an array in front of a command" } } } }
     if plain_step && s.words.len() == 0 {
-        // A redirect on its own is a step: Bash makes the file, or checks the one it reads.
+        // A redirect on its own is a step: Bash makes the file, or checks the one it reads. Nothing at all is not one.
+        if s.sets.len() == 0 && s.input.len() == 0 && s.write.len() == 0 && s.errs.len() == 0 && !s.quiet && !s.silent && !s.to_err { fail Skip { why: "syntax error: unexpected end" } }
         for x in s.sets { if x.name == "IFS" { fail Skip {} } }
     }
     if s.words.len() > 1 && s.sets.len() == 0 {
