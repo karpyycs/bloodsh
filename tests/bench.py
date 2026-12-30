@@ -1,6 +1,6 @@
 """Benchmark bloodsh against Git Bash, PowerShell and the harnesses AI agents run in, at zero API cost.
 
-    python tests/bench.py [--direct | --harnesses] [--harness opencode|claude|dsh] [--verbose]
+    python tests/bench.py [--direct | --harnesses] [--harness opencode|claude|dsh|pi] [--verbose]
 
 Part A (--direct) times one representative agent workload (single commands plus an
 8-command parallel burst) in every mode: Git Bash, PowerShell, bloodsh as a shell
@@ -13,11 +13,11 @@ and exact shell grep scan whatever tree they are given, binaries included (in sh
 mode scan.c now answers binary matches itself instead of falling back to Git grep),
 while MCP grep is ripgrep, which skips binary files.
 
-Part B (--harnesses) runs the real opencode / Claude Code / DSH binaries against a
+Part B (--harnesses) runs the real opencode / Claude Code / DSH / Pi binaries against a
 tiny local mock LLM server (http.server, <1 ms answers, no network, no API key).
 The mock replays one fixed repo-inspection script, so wall time is harness
 overhead plus tool execution only. Every harness gets isolated temp config/data
-dirs (XDG_CONFIG_HOME / CLAUDE_CONFIG_DIR / DSH_HOME) - your real configs are
+dirs (XDG_CONFIG_HOME / CLAUDE_CONFIG_DIR / DSH_HOME / --agent-dir) - your real configs are
 never read for settings or written to - and is skipped, with a note, when its
 binary is not found. bloodsh itself always runs from a temp home with its own
 BLOODSH_PIPE and BLOODSH_STATS=off, so the live daemon and stats are untouched.
@@ -53,7 +53,7 @@ VERBOSE = False
 def clean_env(extra=None):
     keep = {k: v for k, v in os.environ.items()
             if not k.startswith(('BLOODSH_', 'OPENCODE_', 'CLAUDE_', 'XDG_', 'ANTHROPIC_'))
-            and k not in ('DSH_HOME', 'DSH_PERMISSION_MODE')}
+            and k not in ('DSH_HOME', 'DSH_PERMISSION_MODE', 'PI_CODING_AGENT_DIR', 'PI_CODING_AGENT_SESSION_DIR')}
     return {**keep, **BENCH_ENV, **(extra or {})}
 
 def out(*a):
@@ -313,6 +313,15 @@ def codemode_args(tool):
     k = _first(props, ('code', 'script', 'source')) or 'code'
     return {k: code}
 
+def picode_args(tool, cwd=ROOT):
+    # Pi's codemode (its default MCP exposure): MCP tools are called as tools.mcp__<server>__<tool>.
+    props = _props(tool['schema'])
+    cmds = ', '.join(json.dumps(c) for c in SCRIPT_BASH)  # bloodsh's run_batch takes strings, with cwd beside them
+    code = ('const r = await tools.mcp__bloodsh__run_batch({cmds: [' + cmds + '], cwd: ' + json.dumps(cwd) + '});\n'
+            'return ((r.content || []).map((c) => c.text || "").join("\\n")) || JSON.stringify(r);')
+    k = _first(props, ('code', 'script', 'source')) or 'code'
+    return {k: code}
+
 class Mock:
     """Scripted brain: counts tool results already in the conversation and answers the next step."""
     def __init__(self):
@@ -350,6 +359,8 @@ class Mock:
             got = ('tool', mcp_batch, batch_args(mcp_batch, SCRIPT_BASH, self.cwd)) if n_results < 1 and mcp_batch else final
         elif mode == 'codemode':
             got = ('tool', code_tool, codemode_args(code_tool)) if n_results < 1 and code_tool else final
+        elif mode == 'picode':
+            got = ('tool', code_tool, picode_args(code_tool, self.cwd)) if n_results < 1 and code_tool else final
         if got[0] == 'text':
             with self.lock: self.final = True
         if self.capture:
@@ -511,7 +522,7 @@ def run_harness(name, argv, env, mode, dialect='bash', timeout=240, runs=3, cwd=
         except Exception as e:
             tail, rc = repr(e), -1
         ms = (time.perf_counter() - t) * 1000
-        ok = MOCK.final and rc == 0
+        ok = MOCK.final and rc == 0 and MOCK.tool_bytes > 0  # no bytes back means the scripted tool was never called
         times.append({'ms': ms, 'ok': ok, 'turns': MOCK.turns, 'bytes': MOCK.tool_bytes, 'gitbash': WATCH.started(base), 'tail': tail})
         if VERBOSE: out(f'  [{name}] {"ok" if ok else "FAILED"} {ms:.0f} ms, turns={MOCK.turns}, bytes={MOCK.tool_bytes}, gitbash={times[-1]["gitbash"]}')
     good = sorted((x for x in times if x['ok']), key=lambda x: x['ms'])
@@ -519,7 +530,19 @@ def run_harness(name, argv, env, mode, dialect='bash', timeout=240, runs=3, cwd=
     if rep: rep['median_ms'] = statistics.median([x['ms'] for x in (good or times)]); rep['ok'] = bool(good); rep['runs'] = len(good)
     return rep
 
+SUMMARY = []  # (harness title, config label, rep) for the all-harnesses table at the end
+def print_summary():
+    if not SUMMARY: return
+    out('All harnesses together - median wall ms of the mock-LLM inspection script:')
+    out(f'{"harness / config":52}{"wall ms":>10}{"turns":>7}{"tool bytes":>12}{"Git Bash?":>11}')
+    for title, label, rep in SUMMARY:
+        what = f'{title.split(" (")[0]}: {label}'
+        if rep is None: out(f'{what:52}{"skipped":>10}')
+        elif not rep.get('ok'): out(f'{what:52}{"FAILED":>10}  tail: {rep.get("tail", "")[-120:].strip()[:120]}')
+        else: out(f'{what:52}{rep["median_ms"]:10.0f}{rep["turns"]:7}{rep["bytes"]:12}{"yes" if rep["gitbash"] else "no":>11}')
+    out()
 def print_harness(title, rows):
+    for label, rep in rows: SUMMARY.append((title, label, rep))
     out(title)
     out(f'{"config":34}{"wall ms":>10}{"turns":>7}{"tool bytes":>12}{"Git Bash?":>11}')
     for label, rep in rows:
@@ -709,13 +732,63 @@ def dsh(home, port, runs=3):
     finally:
         remove(base); remove(repo)
 
+# ---------------------------------------------------------------- Pi
+def pi_command(binary, *a):
+    """pi.CMD is a thin wrapper: node on pi-launcher.js beside it. Calling that directly avoids cmd /c
+    quote-stripping mangling the prompt."""
+    if binary.lower().endswith('.cmd'):
+        launcher = os.path.join(os.path.dirname(binary), 'pi-launcher.js')
+        if os.path.exists(launcher):
+            node = os.path.join(os.environ.get('LOCALAPPDATA', ''), 'pi-node', 'current', 'node.exe')
+            return [node if os.path.exists(node) else 'node', launcher, *a], {}
+    return [binary, *a], {}
+
+def pi(home, port, runs=3):
+    binary = find_binary(('pi', 'pi.cmd', 'pi.CMD'),
+                         (r'~/.pi/agent/bin/pi.CMD', r'~/.pi/agent/bin/pi.cmd'))
+    if not binary:
+        out('Pi: skipped (not installed)'); return
+    ver = version_of(pi_command(binary, '--version')[0])
+    out(f'Pi ({ver}) against the local mock LLM, median of {runs}:')
+    # (label, mock mode, shellPath, with MCP, MCP exposure) - no exposure is Pi's own default, codemode,
+    # which is also what bloodsh-setup installs; direct is Pi's other way of offering MCP tools.
+    cfgs = [
+        ('No bloodsh', 'sequential', GIT_BASH, False, None),
+        ('bloodsh Shell only', 'sequential', home.sh, False, None),
+        ('Shell + MCP codemode (run_batch)', 'picode', home.sh, True, None),
+        ('Shell + MCP direct (run x6)', 'single', home.sh, True, 'direct'),
+        ('Shell + MCP direct (run_batch)', 'batch', home.sh, True, 'direct'),
+    ]
+    rows = []
+    for label, mode, bashpath, with_mcp, exposure in cfgs:
+        agentdir = temp_dir('bench-pi-')
+        try:
+            models = {'providers': {'bench': {'baseUrl': f'http://127.0.0.1:{port}/v1', 'api': 'openai-completions',
+                                              'apiKey': 'bench',
+                                              'models': [{'id': 'bench-model', 'name': 'Bench Model',
+                                                        'contextWindow': 128000, 'maxTokens': 8192}]}}}
+            with open(os.path.join(agentdir, 'models.json'), 'w', encoding='utf-8') as f: json.dump(models, f, indent=2)
+            with open(os.path.join(agentdir, 'settings.json'), 'w', encoding='utf-8') as f:
+                json.dump({'shellPath': bashpath}, f, indent=2)
+            if with_mcp:
+                srv = {'command': home.exe, 'args': [], 'env': mcp_env(home)}
+                if exposure: srv['exposure'] = exposure
+                with open(os.path.join(agentdir, 'mcp.json'), 'w', encoding='utf-8') as f:
+                    json.dump({'mcpServers': {'bloodsh': srv}}, f, indent=2)
+            env = clean_env({'PI_CODING_AGENT_DIR': agentdir})
+            argv, extra = pi_command(binary, '--agent-dir', agentdir, '--provider', 'bench', '--model', 'bench-model',
+                                     '--api-key', 'bench', '--print', '--no-session', PROMPT)
+            rows.append((label, run_harness('pi:' + label, argv, {**env, **extra}, mode, runs=runs)))
+        finally:
+            remove(agentdir)
+    print_harness(f'Pi ({ver})', rows)
 # ---------------------------------------------------------------- main
 def main():
     global VERBOSE
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--direct', action='store_true', help='only the direct engine matrix')
     ap.add_argument('--harnesses', action='store_true', help='only the harness benchmarks')
-    ap.add_argument('--harness', action='append', choices=('opencode', 'claude', 'dsh'), help='one harness of part B (repeatable)')
+    ap.add_argument('--harness', action='append', choices=('opencode', 'claude', 'dsh', 'pi'), help='one harness of part B (repeatable)')
     ap.add_argument('--verbose', action='store_true')
     a = ap.parse_args()
     VERBOSE = a.verbose
@@ -733,10 +806,12 @@ def main():
             threading.Thread(target=server.serve_forever, daemon=True).start()
             WATCH.start()
             try:
-                which = a.harness or ['opencode', 'claude', 'dsh']
+                which = a.harness or ['opencode', 'claude', 'dsh', 'pi']
                 if 'opencode' in which: opencode(home, port)
                 if 'claude' in which: claude_code(home, port)
                 if 'dsh' in which: dsh(home, port)
+                if 'pi' in which: pi(home, port)
+                print_summary()
             finally:
                 WATCH.stop()
     finally:
