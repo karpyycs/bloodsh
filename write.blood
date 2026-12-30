@@ -2236,10 +2236,10 @@ priv fn listen(ctx: Ctx, run: u64, stop: Stop, end: u64, tag: str, mut made: std
                 part = try { run_step(ctx, stop.through[i], part.clone(), .Pipe, true, false, "$tag$i")?.data.clone() } catch { Skip { .. } => part.clone() }
             }
             passed += part.len()
-            if part.len() == 0 && stop.through.len() > 0 && stop.through[0][0] == "grep" { if numbered && blanks { to = seen + blank_lines(mut made, seen, to) } else { forget(mut made, seen, to); to = seen } }
+            if part.len() == 0 && stop.through.len() > 0 && stop.through[0][0] == "grep" { if blanks { to = seen + blank_lines(mut made, seen, to) } else if !numbered { forget(mut made, seen, to); to = seen } }
             if stop.hits > 0 && part.len() > 0 {
                 let o: Option<Out> = try { .Some(run_step(ctx, stop.grep, part.clone(), .Pipe, true, false, "${tag}g")?) } catch { Skip { .. } => .None }
-                if o is .Some(r) { if r.data.len() == 0 && r.code != 0 { if numbered && blanks { to = seen + blank_lines(mut made, seen, to) } else { forget(mut made, seen, to); to = seen } }; lines += if r.data.len() == 0 && r.code == 0 { 1 } else { std.bytes.count_byte(r.data.view_of(), '\n') } }
+                if o is .Some(r) { if r.data.len() == 0 && r.code != 0 { if blanks { to = seen + blank_lines(mut made, seen, to) } else if !numbered { forget(mut made, seen, to); to = seen } }; lines += if r.data.len() == 0 && r.code == 0 { 1 } else { std.bytes.count_byte(r.data.view_of(), '\n') } }
             } else { lines += std.bytes.count_byte(part.view_of(), '\n') }
             let full = if stop.hits > 0 { lines >= stop.hits } else if stop.bytes > 0 { passed >= stop.bytes } else { lines >= stop.lines }
             if full && (stop.through.len() == 0 || passed >= HELD) { break }

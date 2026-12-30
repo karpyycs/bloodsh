@@ -84,7 +84,7 @@ priv fn win_path_program(name: str) -> bool {
     let low = std.text.ascii_lower_str(name.clone())
     for end in [".exe", ".cmd", ".bat", ".com"] { if low.ends_with(end) { return true } }
     let b = std.bytes.of_str(name.clone())
-    b.len() > 2 && letter(b[1]) && b[1] == ':' && (b[2] == '\\' || b[2] == '/')
+    b.len() > 2 && letter(b[0]) && b[1] == ':' && (b[2] == '\\' || b[2] == '/')
 }
 
 /// Bash under any of its names. Only `Shell.own` may stand for it.

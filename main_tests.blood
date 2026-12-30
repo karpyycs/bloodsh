@@ -46,6 +46,13 @@ test "the folder of a Windows path" {
     assert folder("bloodsh.exe") == ""
 }
 
+test "a child of a drive root is no junction" {
+    assert same_child_real("C:/", "Windows", "C:/Windows") == true
+    assert same_child_real("C:/work", "loop", "C:/work") == false
+    assert same_child_real("C:/work", "sub", "C:/work/sub") == true
+    assert same_child_real("c:/WORK", "Sub", "C:/work/sub") == true
+}
+
 priv fn path_ctx(strict: bool) -> Ctx {
     let sh = Shell { bash: "C:\\Program Files\\Git\\usr\\bin\\bash.exe".clone(), env: [], tmp: "C:\\Temp\\bloodsh".clone(), pid: 1, unix: "C:\\Program Files\\Git\\usr\\bin".clone(), git: "C:\\Program Files\\Git\\bin\\git.exe".clone(), rg: "".clone(), awk: "".clone(), own_rg: false, direct: [], mode: "quick".clone(), plain: false, strict }
     Ctx { sh, cwd: "C:\\work".clone(), until: 0, id: "test".clone() }

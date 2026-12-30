@@ -71,6 +71,15 @@ pub fn real_of(path: str) -> Option<str> needs { Info } {
     .Some(text)
 }
 
+/// Whether `sub_real` is the folder `real_here` joined with `name`, as the walkers here tell a plain
+/// child from one reached through a link. A drive root (`C:/`) already ends in `/`, so joining
+/// there must not double it, or every folder under `/c` looks like a junction.
+pub fn same_child_real(real_here: str, name: str, sub_real: str) -> bool {
+    let base = if real_here.ends_with("/") && real_here.len() > 1 { real_here[..real_here.len() - 1].clone() } else { real_here.clone() }
+    let joined = if base.ends_with("/") { "$base$name" } else { "$base/$name" }
+    std.text.ascii_lower_str(sub_real.clone()) == std.text.ascii_lower_str(joined)
+}
+
 /// The lines for `names`, which are in the folder `ctx.cwd` or, with `dir`, in that. `total` for a whole folder.
 pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) -> Option<Out> needs { std.sys.Fs, Info } {
     if names.len() > LONG_MOST { return .None }
@@ -227,7 +236,7 @@ priv fn one_folder(ctx: Ctx, o: Ls, shown: str, dir: str, heads: bool, mut first
         let sub_real_o = real_of("$dir/${i.name}")
         let follow = true
         if real_here != "" && sub_real_o is .Some(r) {
-            if std.text.ascii_lower_str(r.clone()) != std.text.ascii_lower_str("$real_here/${i.name}") { follow = false }
+            if !same_child_real(real_here.clone(), i.name.clone(), r.clone()) { follow = false }
         }
         if !follow { continue }
         if !one_folder(ctx, o, if shown.ends_with("/") { "$shown${i.name}" } else { "$shown/${i.name}" }, "$dir/${i.name}", heads, mut first, mut left, mut out, mut errs, sub_real_o ?? "")? { return false }

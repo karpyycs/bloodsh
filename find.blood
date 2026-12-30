@@ -291,7 +291,7 @@ priv fn walk(ctx: Ctx, f: Find, shown: str, dir: str, depth: u64, mut found: Vec
             let sub_real_o = real_of(s.path.clone())
             let follow = true
             if real_here != "" && sub_real_o is .Some(r) {
-                if std.text.ascii_lower_str(r.clone()) != std.text.ascii_lower_str("$real_here/${e.name}") { follow = false }
+                if !same_child_real(real_here.clone(), e.name.clone(), r.clone()) { follow = false }
             }
             if follow { walk(ctx, f, "${s.shown}/", s.path, depth + 1, mut found, mut errs, sub_real_o ?? "")? }
         }
