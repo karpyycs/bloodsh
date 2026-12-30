@@ -6,7 +6,7 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 56] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "xz", "unxz", "xzcat", "zip", "unzip", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
+const PROGRAMS: [str; 58] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "xz", "unxz", "xzcat", "zip", "unzip", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq", "b3sum", "bgrep"]
 const OWN: [str; 40] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "trap", "getopts", "mapfile", "readarray", "type", "time"]
 
 pub fn known(name: str) -> bool {
@@ -598,9 +598,13 @@ priv fn sed_has_F(s: str) -> bool {
 }
 
 /// In `--bloody` mode, the bundled Blood tool for a Git tool of the same job, or `path` itself. `grep` is
-/// not among them: bgrep as grep does not keep grep's output, so ours still answers for it. `sort` is:
+/// not among them: bgrep takes rg's flags and regexps, not grep's (BRE patterns, `-c` over many files),
+/// so ours still answers for it and bgrep is its own command. `cat` and `find` are not either: bat's
+/// `-n`/`-A` spellings and fd's arguments are not cat's or find's, so Git's programs still answer the
+/// forms our built-ins decline. `sort` is:
 /// bsort as `tools/bloody/sort.exe` takes words as a Windows program (see `of_bloody`), on the quick
-/// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`).
+/// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`), and
+/// `b3sum` (which Git hasn't got) to bhash as it is, BLAKE3 by default.
 priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     if !ctx.sh.bloody || ctx.sh.tools == "" { return path.clone() }
     let flat = path.replace("\\", "/")
@@ -611,6 +615,8 @@ priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
         "sed.exe" => want = "bloody\\sed.exe",
         "sort.exe" => want = "bloody\\sort.exe",
         "sha256sum.exe" => want = "bloody\\bhash.exe",
+        "b3sum.exe" => want = "bloody\\bhash.exe",
+        "bgrep.exe" => want = "bloody\\bgrep.exe",
         "diff.exe" => want = "bloody\\diff.exe",
         "wc.exe" => want = "bloody\\wc.exe",
         "du.exe" => want = "bloody\\du.exe",
@@ -658,7 +664,7 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
     let args = real_args(ctx, given)?
     let exe = bloody_exe(ctx, path)
     let used_bloody = exe != path
-    if used_bloody && exe.ends_with("\\bhash.exe") {
+    if used_bloody && args[0].clone() == "sha256sum" && exe.ends_with("\\bhash.exe") {
         // `bhash --sha256` for a `sha256sum` of Git's that ours skipped (its flags): only the flags bhash
         // understands, `--binary`/`-b` dropped (it is the only thing Git's does on Windows anyway).
         let ok = true

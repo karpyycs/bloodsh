@@ -40,7 +40,7 @@ priv fn bench_env(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
     for e in own_vars() {
         let up = std.text.ascii_upper_str(e.split("=")[0].clone())
-        if up == "BLOODSH_PIPE" || up == "BLOODSH_STATS" || up == "BLOODSH_REFUSED_LOG" { continue }
+        if up == "BLOODSH_PIPE" || up == "BLOODSH_STATS" || up == "BLOODSH_REFUSED_LOG" || up == "BLOODSH_BLOODY" { continue }
         out.push(e.clone())
     }
     out.push("BLOODSH_STATS=off")
@@ -155,6 +155,8 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
     let runs: u64 = 5
     let json = false
     let i: u64 = 1
+    // `--bloody`, `--quick` and the like may come before --benchmark: they are main's, not ours.
+    while std.sys.Env.arg(i) is .Some(a) && has(["--compact", "--strict-nobash", "--quick", "--exact", "--bloody", "--benchmark", "--bench"], a) { i += 1 }
     while std.sys.Env.arg(i) is .Some(a) {
         if a == "--json" { json = true } else if a == "--runs" {
             i += 1
@@ -176,7 +178,9 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
     let root = { folder(std.sys.Process.self_path()?) } catch { _ => "" }
     let self_exe = if root != "" { "$root\\bloodsh.exe" } else { "bloodsh.exe".clone() }
     let pipe = "bloodsh-bench-${std.sys.Process.pid()}"
-    let pipe_env = bench_env(["BLOODSH_PIPE=$pipe"])
+    let pipe_extra: Vec<str> = ["BLOODSH_PIPE=$pipe"]
+    if own.bloody { pipe_extra.push("BLOODSH_BLOODY=1".clone()) }
+    let pipe_env = bench_env(pipe_extra.clone())
     let plain_env = bench_env([])
     let sh_exe = bench_sh_exe(root)
     let daemon = false
@@ -259,7 +263,9 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
     let tot_sh = bench_total(med_sh.clone())
     let tot_mcp = bench_total(med_mcp.clone())
     if json {
-        let s = "{\"version\":${quote(VERSION)},\"runs\":$runs,\"commands\":["
+        let s = "{\"version\":${quote(VERSION)},\"runs\":$runs,"
+        if own.bloody { s.push("\"mode\":\"bloody\",") }
+        s.push("\"commands\":[")
         for idx in 0..BENCH_CMDS.len() {
             if idx > 0 { s.push(",") }
             s.push("{\"cmd\":${quote(BENCH_CMDS[idx].clone())},\"git_bash_ms\":${bench_json_num(med_git[idx])},\"bloodsh_shell_ms\":${bench_json_num(med_sh[idx])},\"bloodsh_mcp_ms\":${bench_json_num(med_mcp[idx])}}")
@@ -272,7 +278,7 @@ pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.s
         tell("$s\n")
         return 0
     }
-    let s = "bloodsh $VERSION benchmark\n"
+    let s = if own.bloody { "bloodsh $VERSION benchmark (bloody)\n".clone() } else { "bloodsh $VERSION benchmark\n".clone() }
     s.push("median of $runs runs each (plus one warm-up), milliseconds; lower is faster\n\n")
     s.push("command${" ".repeat(46 - "command".len())}${bench_col("Git Bash", 12)}${bench_col("bloodsh shell", 15)}${bench_col("bloodsh MCP", 13)}\n")
     for idx in 0..BENCH_CMDS.len() {

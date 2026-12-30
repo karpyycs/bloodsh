@@ -739,7 +739,7 @@ def bloody():
     """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
     # Every bundled tool is there and answers `--version` itself.
     put('b.txt', b'foo bar\nfoo\n')
-    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort')]
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort', 'bgrep', 'b3sum')]
     for name, sub in named:
         x = os.path.join(ROOT, 'tools', sub)
         check(f'bloody: {name} is bundled', os.path.isfile(x), x)
@@ -766,10 +766,18 @@ def bloody():
     r = run(SH, ['--bloody', '--strict-nobash', '-c', 'sort --version']); check('bloody: sort is bsort', r[0] == 0 and r[1].startswith(b'bsort '), r)
     r = run(SH, ['--strict-nobash', '-c', 'sort --version']); check('bloody: without it, sort is Git', r[0] == 0 and r[1].startswith(b'sort (GNU'), r)
     r = run(SH, ['--bloody', '--strict-nobash', '-c', "printf 'b\\na\\n' | sort -o sout.txt; cat sout.txt; sort -k2,2n b.txt"]); check('bloody: sort writes and keys', r == (0, b'a\nb\nfoo\nfoo bar\n', b''), r)
+    # `b3sum` is bhash (BLAKE3 by default, its --version says so); `bgrep` is itself. `grep`, `cat` and
+    # `find` are deliberately not remapped: bgrep takes rg's flags not grep's, bat is not cat (its -n/-A
+    # spellings differ, -b/-v/-e/-t are errors), and fd's arguments are not find's. `md5sum` stays Git's:
+    # bhash knows only blake3 and sha256.
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'b3sum --version']); check('bloody: b3sum is bhash', r[0] == 0 and r[1].startswith(b'bhash '), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'bgrep --version']); check('bloody: bgrep is bgrep', r[0] == 0 and r[1].startswith(b'bgrep '), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'grep --version | head -1']); check('bloody: grep is not bgrep', r[0] == 0 and not r[1].startswith(b'bgrep'), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'md5sum --version | head -1']); check('bloody: md5sum is Git', r[0] == 0 and r[1].startswith(b'md5sum (GNU'), r)
     # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
-        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'b3sum a.txt | head -c 16; echo', 'bgrep -c foo a.txt', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
         r = run(SH, ['--bloody', '--strict-nobash', '-c', 'export PATH="/c/nonexistent:$PATH"; echo ok']); check('bloody strict: our own tools first in PATH', r == (0, b'ok\n', b''), r)
