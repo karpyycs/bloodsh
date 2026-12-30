@@ -2243,9 +2243,13 @@ priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sort
                 let o = spawn_keep(with, e, rest, input.data.clone(), input.feed, tag)?
                 if o.bloody { st.bloody_used = true }
                 st.code = o.code
+                // Merged as Bash's terminal shows it: a program's stderr is unbuffered, its stdout usually is not,
+                // so what it said in complaint comes before what it printed. Kept apart only into a pipe.
+                let apart_err = st.piped && !s.merge
+                if o.err != "" && !s.quiet && !apart_err && !s.silent { out.push_str(o.err) }
                 if s.write.len() == 0 && !s.silent { out.push_bytes(o.data.view_of()) }
                 if o.err != "" && !s.quiet {
-                    if s.silent && !st.piped { out.push_str(o.err) } else if st.piped && !s.merge { st.errs.push(o.err) } else if !s.silent { out.push_str(o.err) }
+                    if apart_err { st.errs.push(o.err) } else if s.silent && (!st.piped || s.merge) { out.push_str(o.err) }
                 }
                 if s.write.len() > 0 {
                     let ptxt = one(ctx, s.write[0].bits, mut st, tag)?
@@ -2512,7 +2516,7 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         if st.path != "" { if unix_path(ctx, st.path.clone(), true) is .Some(u) { return .Some(u) } }
         if ctx.sh.raw { return var_shown(ctx, st, name)? }
         // As Git Bash shows it: its own folders and ~/bin first, then the PATH it was started with, as Unix paths.
-        let p = of_vars(ctx.sh.direct, "PATH") ?? fail Skip { why: "the variable PATH" }
+        let p = of_vars(ctx.sh.direct, "PATH") ?? fail Skip { why: "the variable $name" }
         let shown = unix_path(ctx, p, true) ?? fail Skip { why: "an odd folder in PATH" }
         let homebin = "${home(ctx)?}/bin"
         let parts: Vec<str> = []
