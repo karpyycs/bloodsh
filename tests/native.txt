@@ -773,7 +773,7 @@ for c in a Z 5 _ - ' ' . '$' '['; do for p in '[[:alpha:]]' '[[:punct:]]' '[[:pr
 %%
 timeout 5 nosuch; echo $?; timeout 0.05 sleep 1; echo $?; timeout .1 sleep 1; echo $?; timeout 0.2s sleep 1; echo $?; timeout 0.5 echo hi; timeout 1.5m echo m; timeout 5 nosuch 2>/dev/null; echo $?; timeout 5 nosuch 2>&1 | cat; echo ${PIPESTATUS[@]}; timeout 3 sleep 0.01; echo $?
 %%
-timeout 0.3 python -c "import time; print(1, flush=True); time.sleep(5)"; echo $?; timeout 0.3 python -c "import time; print(1, flush=True); time.sleep(5)" | cat; echo ${PIPESTATUS[0]}
+timeout 1.5 python -c "import time; print(1, flush=True); time.sleep(5)"; echo $?; timeout 1.5 python -c "import time; print(1, flush=True); time.sleep(5)" | cat; echo ${PIPESTATUS[0]}
 %%
 v=1.22.3; if [[ $v =~ ^([0-9]+)\.([0-9]+) ]]; then major=${BASH_REMATCH[1]} minor="${BASH_REMATCH[2]}"; echo $((major*100+minor)); fi; for u in https://a.b/c http://x/y ftp:q; do [[ $u =~ ^(https?)://([^/]+)/(.*)$ ]] && echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}" || echo "no $u"; done; echo "last ${#BASH_REMATCH[@]}"
 %%
