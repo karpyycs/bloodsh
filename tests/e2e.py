@@ -94,6 +94,16 @@ def stats():
     check('stats page', all(x in out for x in ('203 commands in 201 calls (2 turns avoided, 1 batches', '1 failed, 0 out of time, 1 long outputs cut', 'opencode', 'antigravity', 'Windows', 'smaller')), out)
     check('stats for a day', '(24h)' in show('24h') and '203 commands' in show('24h'), show('24h'))
     for a in apps: a.close()
+    # `--clear` empties the log and the one before it, and says so again when already empty.
+    open(path + '.old', 'w').close()
+    clear = lambda: subprocess.run([EXE, '--stats', '--clear'], env={**os.environ, **env}, capture_output=True, text=True, encoding='utf-8')
+    r = clear()
+    check('stats --clear', r.returncode == 0 and r.stdout == 'Cleared.\n' and not os.path.exists(path) and not os.path.exists(path + '.old'), (r.returncode, r.stdout, r.stderr))
+    check('stats after --clear', 'Nothing yet' in show(), show())
+    r = clear()
+    check('stats --clear when empty', r.returncode == 0 and r.stdout == 'Cleared.\n', (r.returncode, r.stdout, r.stderr))
+    r = subprocess.run([EXE, '--stats', '--bogus'], env={**os.environ, **env}, capture_output=True, text=True, encoding='utf-8')
+    check('stats usage names --clear', r.returncode == 2 and 'bloodsh --stats [24h|7d|all|--clear]' in r.stdout, (r.returncode, r.stdout, r.stderr))
 
 
 def hangs():
@@ -241,6 +251,10 @@ def no_bash():
         with Watch() as seen:
             a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
             check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
+            # Forms ours declines, and read-only programs that speak on stderr, keep Git's own words
+            # and exit code here instead of a refusal: there is no Bash to send them to.
+            r = (call('grep -A2 foo a.txt nope 2>&1; echo $?'), call('grep -A2 foo nope; echo $?'), call("grep -P 'foo' a.txt; echo $?"), call('whoami /groups; echo $?'), call('sha256sum nope; echo $?'), call('sort nope; echo $?'))
+            check('strict: declined and speaking programs keep Git words', r[0] == 'a.txt:foo\na.txt-bar\ngrep: nope: No such file or directory\n2\n' and r[1] == 'grep: nope: No such file or directory\n2\n' and r[2] == 'foo\n0\n' and 'whoami: extra operand' in r[3] and r[3].endswith('\n1\n') and r[4] == 'sha256sum: nope: No such file or directory\n1\n' and r[5] == 'sort: cannot read: nope: No such file or directory\n2\n', r)
             for c, why in ((REFUSE, 'trap INT'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
             r = (call(ARRAY), call("trap 'echo a' EXIT; echo hi")); check('strict: associative arrays and an EXIT trap work', r == ('2\n', 'hi\na\n'), r)

@@ -39,7 +39,7 @@ bloodsh --start                 # start background daemon (stays alive until --s
 bloodsh --status                # show daemon PID and active settings (quick, compact, bloody, nobash)
 bloodsh --stop                  # drain in-flight commands (up to 10s) and stop daemon + child processes
 bloodsh --version               # print installed version
-bloodsh --stats [24h|7d|all]    # show command counts, timing, token savings, and bundled-Blood-tool (bloody) use when it is > 0
+bloodsh --stats [24h|7d|all|--clear] # show command counts, timing, token savings, and bundled-Blood-tool (bloody) use when it is > 0; --clear empties that log
 bloodsh --report                # print top strict-mode refusal reasons + last 20 redacted entries for GitHub issues
 bloodsh --report --clear        # empty ~/.bloodsh/refused.log
 ```

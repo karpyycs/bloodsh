@@ -187,10 +187,24 @@ pub fn show_stats(text: str, since: u64, window: str) -> str {
     s
 }
 
-/// `--stats [24h|7d|all]`
+/// `--stats [24h|7d|all|--clear]`
 pub fn print_stats(window: str) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if window == "--clear" {
+        let path = stats_path()
+        let bad = false
+        if path != "" {
+            for p in [path.clone(), "$path.old"] {
+                if std.sys.Fs.exists(p.clone()) catch { _ => false } {
+                    std.sys.Fs.remove(p.clone()) catch { _ => {} }
+                    if std.sys.Fs.exists(p) catch { _ => false } { bad = true }
+                }
+            }
+        }
+        tell(if bad { "bloodsh: could not clear $path\n" } else { "Cleared.\n" })
+        return if bad { 1 } else { 0 }
+    }
     let hours: u64 = match window { "24h" => 24, "7d" => 168, "all" => 0, _ => {
-        tell("bloodsh --stats [24h|7d|all]\n")
+        tell("bloodsh --stats [24h|7d|all|--clear]\n")
         return 2
     } }
     let path = stats_path()
