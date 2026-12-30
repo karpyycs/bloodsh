@@ -14,21 +14,21 @@ These numbers are measured fresh by `python tests/bench.py` on Windows 11 Pro (I
 
 | command | Git Bash | PowerShell | bloodsh shell | bloodsh strict | bloodsh compact | bloodsh bloody | MCP `run` |
 |---|---|---|---|---|---|---|---|
-| `ls -la` | 63.6 | 157.2 | 4.5 | 4.2 | 4.1 | 4.1 | 1.0 |
-| `cat README.md \| head -20` | 62.8 | 101.6 | 3.4 | 3.5 | 3.5 | 3.5 | 0.3 |
-| `grep -rn "TODO" .` | 982.1 | 6110.4 | 7.4 | 7.2 | 7.2 | 7.3 | 3.9 |
-| `find . -maxdepth 2 -type f \| sort` | 63.5 | 143.2 | 3.7 | 3.7 | 3.8 | 3.7 | 0.5 |
-| `awk '{print $1}' README.md \| sort \| uniq -c` | 63.8 | 150.5 | 3.6 | 3.6 | 3.6 | 3.6 | 0.3 |
-| `diff <(head -20 README.md) <(head -25 README.md)` | 63.5 | 132.7 | 5.2 | 5.2 | 5.1 | 5.2 | 1.8 |
-| `git status --short` | 63.5 | 107.1 | 7.6 | 7.6 | 7.7 | 7.7 | 4.3 |
-| `mkdir -p _b/x && touch _b/x/a && rm -rf _b` | 110.8 | 103.6 | 4.1 | 4.3 | 4.2 | 4.2 | 0.9 |
-| `printf 'hello world\n' \| sed 's/world/blood/'` | 62.7 | 86.2 | 3.4 | 3.4 | 3.4 | 3.3 | 0.2 |
-| `echo '{"a":7}' \| jq -c .a` | 63.9 | 119.1 | 3.9 | 3.7 | 3.9 | 3.6 | 0.1 |
-| all 10 once (sum of medians) | 1600.2 | 7211.6 | 46.7 | 46.3 | 46.4 | 46.1 | 13.3 |
+| `ls -la` | 63.2 | 157.1 | 3.9 | 3.8 | 3.8 | 3.8 | 0.9 |
+| `cat README.md \| head -20` | 63.0 | 101.9 | 3.4 | 3.3 | 3.3 | 3.3 | 0.3 |
+| `grep -rn "TODO" .` | 1317.1 | 8212.2 | 7.9 | 7.7 | 7.7 | 7.7 | 4.4 |
+| `find . -maxdepth 2 -type f \| sort` | 63.4 | 146.0 | 3.6 | 3.6 | 3.6 | 3.6 | 0.5 |
+| `awk '{print $1}' README.md \| sort \| uniq -c` | 63.5 | 151.0 | 3.4 | 3.5 | 3.4 | 3.5 | 0.3 |
+| `diff <(head -20 README.md) <(head -25 README.md)` | 63.0 | 132.8 | 5.0 | 4.9 | 4.9 | 5.1 | 1.8 |
+| `git status --short` | 47.7 | 102.8 | 6.9 | 6.9 | 7.0 | 6.9 | 3.8 |
+| `mkdir -p _b/x && touch _b/x/a && rm -rf _b` | 111.0 | 109.5 | 4.2 | 4.1 | 4.2 | 4.2 | 1.1 |
+| `printf 'hello world\n' \| sed 's/world/blood/'` | 63.2 | 86.4 | 3.2 | 3.1 | 3.1 | 3.2 | 0.1 |
+| `echo '{"a":7}' \| jq -c .a` | 63.8 | 119.7 | 3.8 | 3.5 | 3.7 | 3.5 | 0.1 |
+| all 10 once (sum of medians) | 1919.0 | 9319.3 | 45.3 | 44.4 | 44.7 | 44.8 | 13.4 |
 
-8 independent commands at once (median wall time): Git Bash 998.1 ms, PowerShell 6180.4 ms, bloodsh shell 12.7 ms, strict 12.9 ms, compact 12.6 ms, bloody 12.8 ms, MCP `run` in parallel 7.3 ms, and MCP `run_batch` (all 8 in one call) 10.9 ms. That one call sent 7219 bytes back instead of the 13518 bytes Git Bash printed for the same 8. Compact listings are smaller too: `ls -la` comes back as 1810 bytes instead of the raw 3804, and the `find` listing as 1398 instead of 1627.
+8 independent commands at once (median wall time): Git Bash 1321.4 ms, PowerShell 8294.8 ms, bloodsh shell 12.9 ms, strict 13.4 ms, compact 13.0 ms, bloody 13.2 ms, MCP `run` in parallel 7.5 ms, and MCP `run_batch` (all 8 in one call) 10.7 ms. That one call sent 7144 bytes back instead of the 13549 bytes Git Bash printed for the same 8. Compact listings are smaller too: `ls -la` comes back as 1829 bytes instead of the raw 3804, and the `find` listing as 1475 instead of 1711.
 
-Two rows deserve a note. The recursive `grep` scans the whole checkout, binaries included, in every mode. The shell's own search (`scan.c`) keeps text files in memory and sieves binary ones, so after the first look it answers straight from there, binary matches included: it collects every matching binary file and says so in grep's own words instead of handing the search to Git's grep (7.4 ms in the shell modes, one walk for text and binary hits alike). MCP grep (ripgrep) takes 3.9 ms because it skips binary files outright. `diff` with `<(...)` runs in-process in every mode (5.2 ms in the shell modes, 1.8 ms over MCP; it was 32.0 ms spawning Git's diff and 14.3 ms in bloody mode spawning `bdiff`). `git status` and `jq` also run in-process now: read-only git via `pkg/git` (7.6 ms in the shell modes, 4.3 ms over MCP) and the everyday `jq` subset (3.9 ms in the shell, 0.1 ms over MCP), with anything they cannot do exactly falling back to the real programs. The `jq` row is that subset answering in the bloodsh columns; Git Bash and PowerShell have no `jq` here and pay only for saying so.
+Two rows deserve a note. The recursive `grep` scans the whole checkout, binaries included, in every mode. The shell's own search (`scan.c`) keeps text files in memory and sieves binary ones, so after the first look it answers straight from there, binary matches included: it collects every matching binary file and says so in grep's own words instead of handing the search to Git's grep (7.9 ms in the shell modes, one walk for text and binary hits alike). MCP grep (ripgrep) takes 4.4 ms because it skips binary files outright. `diff` with `<(...)` runs in-process in every mode (5.0 ms in the shell modes, 1.8 ms over MCP; it was 32.0 ms spawning Git's diff and 14.3 ms in bloody mode spawning `bdiff`). `git status` and `jq` also run in-process now: read-only git via `pkg/git` (6.9 ms in the shell modes, 3.8 ms over MCP) and the everyday `jq` subset (3.8 ms in the shell, 0.1 ms over MCP), with anything they cannot do exactly falling back to the real programs. The `jq` row is that subset answering in the bloodsh columns; Git Bash and PowerShell have no `jq` here and pay only for saying so.
 
 Older context, from 164 tool calls that AI models actually made: bloodsh totalled 7.5 s (typical call 36 ms) against fastsh's 26.3 s (94 ms). fastsh still wins on searching big folders it has not seen yet, but it leaves binary files out and bloodsh doesn't.
 
@@ -48,39 +48,39 @@ opencode v2.7.0:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 3293 | 7 | 12159 | yes |
-| bloodsh Shell only | 1907 | 7 | 12159 | yes |
-| Shell + `full_codemode` | 1369 | 2 | 12838 | yes |
-| bloodsh MCP only (`run_batch`) | 1215 | 2 | 9849 | yes |
-| Shell + MCP (`run` x6) | 1606 | 7 | 9668 | yes |
+| No bloodsh | 3424 | 7 | 12113 | yes |
+| bloodsh Shell only | 1920 | 7 | 12113 | no |
+| Shell + `full_codemode` | 1344 | 2 | 12796 | no |
+| bloodsh MCP only (`run_batch`) | 1183 | 2 | 9803 | no |
+| Shell + MCP (`run` x6) | 1582 | 7 | 9622 | no |
 
 Claude Code 2.1.358:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 2090 | 7 | 12153 | yes |
-| bloodsh Shell only | 582 | 7 | 12153 | yes |
-| Shell + MCP (`run_batch`) | 373 | 2 | 9849 | yes |
+| No bloodsh | 2206 | 7 | 12107 | yes |
+| bloodsh Shell only | 570 | 7 | 12107 | yes |
+| Shell + MCP (`run_batch`) | 378 | 2 | 9803 | no |
 
 DSH 0.4.0-rc.1:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh (pwsh) | 4406 | 7 | 15548 | no |
-| bloodsh Shell plugin | 3181 | 7 | 11396 | no |
-| Shell + MCP (`run_batch`) | 1538 | 2 | 7104 | yes |
+| No bloodsh (pwsh) | 4380 | 7 | 15451 | no |
+| bloodsh Shell plugin | 3211 | 7 | 11297 | no |
+| Shell + MCP (`run_batch`) | 1583 | 2 | 7038 | no |
 
 Pi 1.12.0:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 1989 | 7 | 12159 | yes |
-| bloodsh Shell only | 476 | 7 | 12159 | no |
-| Shell + MCP codemode (`run_batch`) | 560 | 2 | 7095 | yes |
-| Shell + MCP direct (`run` x6) | 611 | 7 | 9668 | yes |
-| Shell + MCP direct (`run_batch`) | 569 | 2 | 7047 | yes |
+| No bloodsh | 2102 | 7 | 12113 | yes |
+| bloodsh Shell only | 459 | 7 | 12113 | no |
+| Shell + MCP codemode (`run_batch`) | 577 | 2 | 6596 | no |
+| Shell + MCP direct (`run` x6) | 625 | 7 | 9622 | no |
+| Shell + MCP direct (`run_batch`) | 581 | 2 | 6546 | no |
 
-How to read these: the scripted choices are one shell call at a time (7 turns), one Code Mode `execute` running all 6 checks in parallel with `Promise.all` (2 turns), one MCP `run_batch` (2 turns), and for opencode's and Pi's Shell + MCP rows, six single MCP `run` calls to show that path (a model may batch there too). Pi offers MCP tools in two ways: inside its built-in `codemode` sandbox (its default exposure, as installed by bloodsh-setup; the bench calls `tools.mcp__bloodsh__run_batch` there) or as top-level `mcp__bloodsh__run` tools with `direct` exposure. Batching is what cuts turns from 7 to 2; MCP compacting is what cuts the bytes (12159 down to 9849 for opencode), while Code Mode's JSON-wrapped results make its bytes slightly higher (12838) even though it is faster. Wall time includes each harness starting up (about 1-2 s for opencode's standalone server), which compresses the differences next to the direct table; DSH, whose default is PowerShell, shows the plainest before/after. Shell-only still pays harness startup, but it is well ahead of no bloodsh now: Claude Code 582 ms against 2090 ms, OpenCode 1907 ms against 3293 ms, and Pi 476 ms against 1989 ms with no Git Bash started at all (the named-PWD wrapper and the in-process git and jq runs are part of that). "Git Bash started?" only says a Git `bash.exe` process appeared during the run (harnesses snapshot their shell at startup, bloodsh keeps a warm Git Bash pool for fallbacks, and a cold MCP server probes for Git Bash once at startup); it does not mean the commands ran in Git Bash.
+How to read these: the scripted choices are one shell call at a time (7 turns), one Code Mode `execute` running all 6 checks in parallel with `Promise.all` (2 turns), one MCP `run_batch` (2 turns), and for opencode's and Pi's Shell + MCP rows, six single MCP `run` calls to show that path (a model may batch there too). Pi offers MCP tools in two ways: inside its built-in `codemode` sandbox (its default exposure, as installed by bloodsh-setup; the bench calls `tools.mcp__bloodsh__run_batch` there) or as top-level `mcp__bloodsh__run` tools with `direct` exposure. Batching is what cuts turns from 7 to 2; MCP compacting is what cuts the bytes (12113 down to 9803 for opencode), while Code Mode's JSON-wrapped results make its bytes slightly higher (12796) even though it is faster. Wall time includes each harness starting up (about 1-2 s for opencode's standalone server), which compresses the differences next to the direct table; DSH, whose default is PowerShell, shows the plainest before/after. Shell-only still pays harness startup, but it is well ahead of no bloodsh now: Claude Code 570 ms against 2206 ms, OpenCode 1920 ms against 3424 ms, and Pi 459 ms against 2102 ms with no Git Bash started at all (the named-PWD wrapper and the in-process git and jq runs are part of that). "Git Bash started?" only says a Git `bash.exe` process appeared during the run; it does not mean the commands ran in Git Bash. Bloodsh fills its warm Git Bash pool lazily now: an MCP server or daemon whose commands all run natively never starts Git Bash at all — every MCP row above says no, as do OpenCode's shell rows — and the pool starts filling only after the first command that actually falls back to Git Bash. Claude Code's shell-only row still says yes, so a Git Bash starts somewhere in that configuration even though the same script over MCP starts none.
 
 ## Install
 

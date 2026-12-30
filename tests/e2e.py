@@ -170,6 +170,8 @@ def warm():
     only = Mcp([EXE], env={'BLOODSH_QUICK': 'only'}); own = [c for c in WARM if '[[.x.]]' in c and only.call('run', cmd=c, cwd=d) != 'needs bash\n[exit 199]']; only.close()
     check('what is tried here needs Bash', not own, own)
     run('echo'); time.sleep(.5)
+    check('native runs start no Bash', children(a.p.pid) == [], children(a.p.pid))
+    run('case x in [[.x.]]) echo hi;; esac'); time.sleep(.5)
     check('a few wait', 1 <= len(children(a.p.pid)) <= 4, children(a.p.pid))
     t = []
     for _ in range(10):

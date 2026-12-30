@@ -263,7 +263,6 @@ pub fn handle(sh: Shell, line: str, seq: u64, mut note: Note) -> str needs { std
 
 priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } fails { std.json.Bad } {
     if with_new_programs(sh) is .Some(more) { return call(more, id, p, seq, mut note)? }
-    keep_warm(sh)
     let name = p.field("name")?.as_str()?
     let a = p.field("arguments")?
     let cwd = a.str_or("cwd", "")?
