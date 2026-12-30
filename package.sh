@@ -87,7 +87,9 @@ cp bloodsh-sh.exe "$d/sh/bash.exe"
 mv "$d/agent/dsh" "$d/dsh"
 for t in $core_tools; do cp "tools/$t.exe" "$d/tools/$t.exe"; done
 cp tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
-powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
+# Progress off: with no console, Write-Progress can fail the archive quietly while PowerShell still exits 0.
+powershell -NoProfile -Command "\$ProgressPreference='SilentlyContinue'; Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
+[ -f "dist/bloodsh-$v-windows-x64.zip" ] || { echo "the core zip was not created"; exit 1; }
 # The bloody pack: flat <name>.exe at the zip root (plus its licenses), unpacked straight into
 # tools\bloody by `bloodsh --bloody-install`. An update through the core installer leaves an
 # installed tools\bloody alone: put_files only writes what the pack carries (see setup/install.blood).
@@ -96,6 +98,7 @@ rm -rf "$bd"
 mkdir -p "$bd"
 for t in $bloody_names; do cp "tools/$t.exe" "$bd/"; done
 cp tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md "$bd/"
-powershell -NoProfile -Command "Compress-Archive -Force '$bd\\*' 'dist\\bloodsh-bloody-$v-windows-x64.zip'"
+powershell -NoProfile -Command "\$ProgressPreference='SilentlyContinue'; Compress-Archive -Force '$bd\\*' 'dist\\bloodsh-bloody-$v-windows-x64.zip'"
+[ -f "dist/bloodsh-bloody-$v-windows-x64.zip" ] || { echo "the bloody zip was not created"; exit 1; }
 rm -rf "$bd"
 ls -la dist
