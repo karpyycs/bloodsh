@@ -159,7 +159,7 @@ def children(pid, name='bash.exe'):
 # Each needs Bash, and must come out the same from one that waited and from one started for it.
 WARM = ['case x in [[.x.]]) exit 7;; esac', 'if', 'echo a\nif x', 'x=(1 2', 'case x in [[.x.]]) (exit 300);; esac', 'case x in [[.x.]]) foo_no; echo $? $LINENO;; esac', 'set -u; case x in [[.x.]]) echo $nope;; esac; echo z',
         'case x in [[.x.]]) exec echo hi;; esac', 'case x in [[.x.]]) cat; read y; echo "$? [$y]";; esac', 'case x in [[.x.]]) echo é ü 日本;; esac', 'case x in [[.x.]]) kill $$;; esac', 'case x in [[.x.]]) echo a >&2; echo b; echo c >&2;; esac',
-        'echo a } ; case x in [[.x.]]) echo b;; esac', 'case x in [[.x.]]) cat <<E;; esac\nhi $((1+1))\nE', 'set -x; case x in [[.x.]]) echo hi;; esac', 'trap "echo bye" EXIT; echo hi', 'case x in [[.x.]]) cd /nope; echo $?;; esac',
+        'echo a } ; case x in [[.x.]]) echo b;; esac', 'case x in [[.x.]]) cat <<E;; esac\nhi $((1+1))\nE', 'set -x; case x in [[.x.]]) echo hi;; esac', 'trap "echo bye" INT; echo hi', 'case x in [[.x.]]) cd /nope; echo $?;; esac',
         'f() { return 3; }; f; case $? in [3]) (sleep .1; echo late) & wait; echo $?;; esac', 'case x in [[.x.]]) printf "%s\\n" "a  b" | cat;; esac', '# only this', 'case x in [[.x.]]) echo hi;; esac \\', 'printf() { echo no; }; case x in [[.x.]]) echo hi;; esac']
 
 
@@ -234,19 +234,20 @@ def quick_mode():
 
 def no_bash():
     """`--strict-nobash`: no Bash waits, none starts, and what only Bash can do is an error that says so."""
-    d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'declare -A m=([a]=2); echo ${m[a]}'
+    d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'declare -A m=([a]=2); echo ${m[a]}'; REFUSE = 'getopts ab: o'
     for how, env in ((['--strict-nobash'], {}), ([], {'BLOODSH_NOBASH': '1'})):
         with Watch() as seen:
             a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
             check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
-            for c, why in ((ARRAY, 'associative arrays'), ("trap 'echo a' EXIT", 'trap'), ('echo <(ls)', 'process substitution <(...)')):
+            for c, why in ((REFUSE, 'unsupported builtin: getopts'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
-            r = call('bash -c "declare -A m=([a]=2); echo ${m[a]}"'); check('strict: nested bash stays strict', '[exit 199' in r and 'associative arrays' in r, r)
+            r = (call(ARRAY), call("trap 'echo a' EXIT; echo hi")); check('strict: associative arrays and an EXIT trap work', r == ('2\n', 'hi\na\n'), r)
+            r = call('bash -c "getopts ab: o"'); check('strict: nested bash stays strict', '[exit 199' in r and 'unsupported builtin: getopts' in r, r)
             r = call('diff <(echo a) <(echo b); bash -c "echo $((1+2)); exit 3"; echo $?'); check('strict: <(...) and bash -c', r == '1c1\n< a\n---\n> b\n3\n3\n', r)
             r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)
-            r = call('echo a; ' + ARRAY); check('strict: one line of two', 'associative arrays' in r and '[exit 199' in r, r)
+            r = call('echo a; ' + REFUSE); check('strict: one line of two', 'unsupported builtin: getopts' in r and '[exit 199' in r, r)
             r = call('python -c "print(5)"', keep=True); check('strict: keep', r.startswith('5'), r)
-            r = a.call('run_batch', cmds=['echo 1', ARRAY, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'associative arrays' in r and '3' in r, r)
+            r = a.call('run_batch', cmds=['echo 1', REFUSE, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'unsupported builtin: getopts' in r and '3' in r, r)
             tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
@@ -258,7 +259,7 @@ def no_bash():
     call('curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'); call('if x'); a.call('run_batch', cmds=['echo 1', 'TOKEN=abc123 declare -A m=([k]=secret)', 'echo secret; trap "secret" EXIT'], cwd=d); a.close(); t = read()
     check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
     check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
-    a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=ARRAY, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
+    a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=REFUSE, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
 
 def new_program():

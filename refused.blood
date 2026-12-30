@@ -14,6 +14,7 @@ const LEADS: [str; 10] = ["if", "then", "elif", "else", "while", "until", "do", 
 const OTHERS: [str; 8] = ["for", "case", "select", "function", "fi", "done", "esac", "in"]
 /// Bash's own variables.
 const VARIABLES: [str; 44] = ["BASH", "BASHOPTS", "BASHPID", "BASH_ALIASES", "BASH_ARGC", "BASH_ARGV", "BASH_CMDS", "BASH_COMMAND", "BASH_ENV", "BASH_LINENO", "BASH_REMATCH", "BASH_SOURCE", "BASH_SUBSHELL", "BASH_VERSINFO", "BASH_VERSION", "COMP_WORDS", "DIRSTACK", "ENVIRON", "EPOCHREALTIME", "EPOCHSECONDS", "EUID", "FUNCNAME", "GROUPS", "HISTCMD", "HOME", "HOSTNAME", "HOSTTYPE", "IFS", "LINENO", "MACHTYPE", "OLDPWD", "OPTARG", "OPTIND", "OSTYPE", "PATH", "PIPESTATUS", "POSIXLY_CORRECT", "PPID", "PWD", "RANDOM", "SECONDS", "SHELLOPTS", "SHLVL", "UID"]
+const TRAP_SIGNALS: [str; 35] = ["HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS", "EXIT", "ERR", "DEBUG", "RETURN"]
 const OPTIONS: [str; 14] = ["allexport", "errtrace", "functrace", "histexpand", "history", "ignoreeof", "monitor", "noclobber", "noexec", "noglob", "physical", "posix", "verbose", "xtrace"]
 /// Signs of Bash, the longest first.
 const BASH_SIGNS: [str; 28] = ["2>&1", "$$((", "<<<", "&>>", ";;&", "$$(", "((", "))", "<(", ">(", "<<", ">>", ">|", ">&", "<&", "&>", "|&", "||", "&&", ";;", ";&", "<>", "|", "&", ";", "<", ">", "("]
@@ -110,6 +111,11 @@ priv fn known_reason(why: str) -> str {
     if what_after(why, "set -o ") is .Some(w) { return if has(OPTIONS, w) { why.clone() } else { "set -o <arg>" } }
     if what_after(why, "set ") is .Some(w) { if !w.contains(" ") { return if one_letter(w) { why.clone() } else { "set <arg>" } } }
     if what_after(why, "fd redirect ") is .Some(w) { return if w.len() > 1 && w.byte(0) >= '0' && w.byte(0) <= '9' && (w.byte(1) == '<' || w.byte(1) == '>') { "fd redirect ${w[..2]}" } else { "fd redirect" } }
+    if what_after(why, "trap ") is .Some(w) {
+        let num = w.len() > 0 && w.len() <= 2
+        for c in std.bytes.of_str(w.clone()) { if c < '0' || c > '9' { num = false } }
+        return if has(TRAP_SIGNALS, w) || num { why.clone() } else { "trap" }
+    }
     // What follows these is always the user's.
     for p in [("a function named ", "<name>"), ("the alias ", "<name>"), ("a function that is not there yet: ", "<name>"), ("source of a file that is not there: ", "<path>"), ("source of what is no small file: ", "<path>"), ("source of what is no text: ", "<path>"), ("a file in a folder that is not there: ", "<path>"),
         ("cd to a folder that is not there: ", "<path>"), ("rm -r of a folder outside of this one: ", "<path>"), ("a regular expression with ", "`<text>`"), ("pwd ", "<arg>"), ("unset ", "<arg>"), ("local ", "<arg>"), ("export ", "<arg>"), ("variables in front of ", "<name>"), ("[[ ]] with ", "that many words"), ("$${", "...} of this kind")] {

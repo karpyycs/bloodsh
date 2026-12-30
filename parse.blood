@@ -68,6 +68,8 @@ pub struct Step {
     own: bool = false
     /// `declare -a`: like `local`, but only in a function.
     loose: bool = false
+    /// `declare -A`/`local -A`: an associative array, whose sets carry keys, not places.
+    assoc: bool = false
     /// `rm`, `cp` and the like as Git's own program.
     real: bool = false
     /// It calls a function of this line. `outright` is `command x` and `builtin x`: never a function.
@@ -110,7 +112,7 @@ pub struct Chain { pipes: Vec<Pipe>, to: u64 = 0 }
 /// Where the reader is, and where to continue after the text of a `<<`. `fns` are the functions the line
 /// makes, `saw` that a word had a `{` in it, `pattern` that a word may have a `[a-z]` in it, and `tells` that somewhere
 /// it says `PIPESTATUS`.
-struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false, pattern: bool = false, tells: bool = false }
+struct Pos { i: u64, from: u64 = 0, to: u64 = 0, fns: Vec<str> = [], saw: bool = false, pattern: bool = false, tells: bool = false, assoc: Vec<str> = [] }
 
 pub fn parse(cmd: str) -> Vec<Chain> fails { Skip } { parse_with(cmd, [])? }
 
@@ -385,7 +387,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
         must(b, mut p, "done")?
         s.act = .For { name, words, body }
     } else { plain_step = true }
-    let of_lists = false
+    let list_kind: u8 = 0
     s.end = p.i
     loop {
         blanks(b, mut p)
@@ -405,13 +407,15 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             s.own = true
             blanks(b, mut p)
             if ends_word(b, p.i) { fail Skip { why: "local without a name" } }
-            of_lists = lists_only(b, mut p)?
+            list_kind = lists_only(b, mut p)?
+            if list_kind == 2 { s.assoc = true }
         }
         if s.words.len() == 0 && s.sets.len() == 0 && !s.own { for w in ["declare", "typeset"] { if word_here(b, p.i, w) {
             let was = p.i
             p.i += w.len()
             blanks(b, mut p)
-            if lists_only(b, mut p)? { of_lists = true; s.own = true; s.loose = true; break }
+            let kind = lists_only(b, mut p)?
+            if kind != 0 { list_kind = kind; s.own = true; s.loose = true; if kind == 2 { s.assoc = true }; break }
             p.i = was
         } } }
         if s.own || s.shared {
@@ -419,17 +423,18 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
             if !(may_set(name) || (s.shared && may_share(name))) { fail Skip { why: if name == "" { "${if s.own { "local" } else { "export" }} ${here_is(b, p.i)}" } else { "a change of $name" } } }
             if ends_word(b, p.i + name.len()) {
                 p.i += name.len()
-                s.sets.push(if of_lists { Set { name, word: Word { bits: [] }, bare: true, how: 1u8 } } else { Set { name, word: Word { bits: [] }, bare: true } })
+                s.sets.push(if s.assoc { Set { name: name.clone(), word: Word { bits: [] }, bare: true, how: 6u8 } } else if list_kind == 1 { Set { name: name.clone(), word: Word { bits: [] }, bare: true, how: 1u8 } } else { Set { name: name.clone(), word: Word { bits: [] }, bare: true } })
+                if s.assoc && !has(p.assoc, name.clone()) { p.assoc.push(name.clone()) }
                 continue
             }
-            if byte(b, p.i + name.len()) != '=' || (of_lists && byte(b, p.i + name.len() + 1) != '(') { fail Skip { why: "this way to declare an array" } }
+            if byte(b, p.i + name.len()) != '=' || ((list_kind == 1 || s.assoc) && byte(b, p.i + name.len() + 1) != '(') { fail Skip { why: "this way to declare an array" } }
         }
         if s.words.len() == 0 {
             let name = name_at(b, p.i)
             if name.len() > 0 && byte(b, p.i + name.len()) == '[' {
                 let from = p.i + name.len() + 1
                 let end = index_end(b, from)
-                let index = index_of(b, from, end)?
+                let index = if has(p.assoc, name.clone()) { index_of_assoc(b, from, end)? } else { index_of(b, from, end)? }
                 let more = byte(b, end + 1) == '+'
                 if more { end += 1 }
                 if byte(b, end + 1) != '=' || byte(b, end + 2) == '(' { fail Skip { why: "`$name[...` in front of a command" } }
@@ -451,8 +456,10 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
                     if s.shared { fail Skip { why: "an exported array" } }
                     p.i += 1
                     let places: Vec<str> = []
-                    let items = items_of_list(b, mut p, mut places, depth)?
-                    s.sets.push(Set { name, word: Word { bits: [] }, how: if more { 2u8 } else { 1u8 }, items, places })
+                    let assoc_now = s.assoc || has(p.assoc, name.clone())
+                    let items = items_of_list(b, mut p, mut places, depth, assoc_now)?
+                    s.sets.push(Set { name: name.clone(), word: Word { bits: [] }, how: if assoc_now { if more { 8u8 } else { 7u8 } } else if more { 2u8 } else { 1u8 }, items, places })
+                    if s.assoc && !has(p.assoc, name.clone()) { p.assoc.push(name.clone()) }
                     continue
                 }
                 let w = Word { bits: [] }
@@ -498,7 +505,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
 const FROM_LIST: str = "process substitution <(...)"
 
 /// The commands that may get a `<(...)` as a word.
-pub fn takes_files(name: str) -> bool { has(["cat", "diff", "cmp", "comm", "grep", "sort", "uniq", "cut", "paste", "join", "wc", "head", "tail", "tac", "nl", "sed", "awk", "gawk", "md5sum", "sha1sum", "sha256sum", "od", "fold", "expand"], name) }
+pub fn takes_files(name: str) -> bool { has(["jq", "cat", "diff", "cmp", "comm", "grep", "sort", "uniq", "cut", "paste", "join", "wc", "head", "tail", "tac", "nl", "sed", "awk", "gawk", "md5sum", "sha1sum", "sha256sum", "od", "fold", "expand"], name) }
 
 /// The `<(...)` at this spot.
 priv fn file_word(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
@@ -525,16 +532,21 @@ priv fn sum_end(b: [u8], from: u64) -> Option<u64> {
     .None
 }
 
-/// Past the `-a` of `local -a` and `declare -a`: whether there was one.
-priv fn lists_only(b: [u8], mut p: Pos) -> bool fails { Skip } {
-    if byte(b, p.i) != '-' { return false }
+/// Past the `-a` of `local -a`/`declare -a` (1) or the `-A` of an associative declaration (2):
+/// 0 when neither. Other clusters holding an `A` are still refused here.
+priv fn lists_only(b: [u8], mut p: Pos) -> u8 fails { Skip } {
+    if byte(b, p.i) != '-' { return 0 }
     let i = p.i + 1
-    while !ends_word(b, i) { if b[i] == 'A' { fail Skip { why: "associative arrays" } }; i += 1 }
-    if i != p.i + 2 || b[p.i + 1] != 'a' { return false }
+    while !ends_word(b, i) { i += 1 }
+    let kind: u8 = if i == p.i + 2 && b[p.i + 1] == 'a' { 1 } else if i == p.i + 2 && b[p.i + 1] == 'A' { 2 } else { 0 }
+    if kind == 0 {
+        for c in b[p.i + 1..i] { if c == 'A' { fail Skip { why: "associative arrays" } } }
+        return 0
+    }
     p.i = i
     blanks(b, mut p)
     if ends_word(b, p.i) || byte(b, p.i) == '-' { fail Skip { why: "this way to declare an array" } }
-    true
+    kind
 }
 
 /// Where the `[` that ends at `from` closes.
@@ -558,10 +570,17 @@ priv fn index_of(b: [u8], from: u64, end: u64) -> str fails { Skip } {
     s
 }
 
+/// What stands between `[` and `]` of an associative subscript, as written (quotes and all): it
+/// becomes a key at run time (`assoc_key_of`), so nothing is checked as a sum here.
+priv fn index_of_assoc(b: [u8], from: u64, end: u64) -> str fails { Skip } {
+    if end >= b.len() || end == from { fail Skip { why: "an array index of this kind" } }
+    std.bytes.to_str(b[from..end]) catch { _ => fail Skip {} }
+}
+
 priv fn has_byte(s: str, c: u8) -> bool { for x in std.bytes.of_str(s) { if x == c { return true } }; false }
 
 /// The words of `a=(...)`, up to its `)`, and where those of `[i]=x` go.
-priv fn items_of_list(b: [u8], mut p: Pos, mut places: Vec<str>, depth: u64) -> Vec<Word> fails { Skip } {
+priv fn items_of_list(b: [u8], mut p: Pos, mut places: Vec<str>, depth: u64, assoc: bool) -> Vec<Word> fails { Skip } {
     let items: Vec<Word> = []
     loop {
         blanks(b, mut p)
@@ -573,7 +592,7 @@ priv fn items_of_list(b: [u8], mut p: Pos, mut places: Vec<str>, depth: u64) -> 
         if c == '[' {
             let end = index_end(b, p.i + 1)
             if byte(b, end + 1) != '=' { fail Skip { why: "file names with [...]" } }
-            places.push(index_of(b, p.i + 1, end)?)
+            places.push(if assoc { index_of_assoc(b, p.i + 1, end)? } else { index_of(b, p.i + 1, end)? })
             p.i = end + 2
             items.push(if ends_word(b, p.i) { Word { bits: [] } } else { word_of(b, mut p, depth)? })
             for x in items[items.len() - 1].bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
@@ -1209,7 +1228,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
                 fail Skip { why: "$${$name[@]${here_is(b, p.i + 3)}" }
             }
             let end = index_end(b, p.i + 1)
-            let index = index_of(b, p.i + 1, end)?
+            let index = if has(p.assoc, name.clone()) { index_of_assoc(b, p.i + 1, end)? } else { index_of(b, p.i + 1, end)? }
             if size || byte(b, end + 1) != '}' {
                 p.i = end + 1
                 if size { if byte(b, p.i) != '}' { fail Skip { why: "$${#...} with an odd end" } }; p.i += 1; w.bits.push(.Size { name: "$name[$index]" }) } else { w.bits.push(cut_of(b, mut p, "$name[$index]", live)?) }

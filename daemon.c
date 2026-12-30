@@ -128,8 +128,22 @@ static void CALLBACK finish(PTP_CALLBACK_INSTANCE i, void *a) {
     Client *c = a;
     int here = 1;
     if (i) CallbackMayRunLong(i);
-    // Two frames at most, each with its kind and size in front.
-    if (c->said) here = send_all(c, c->say, c->said);
+    // Two frames at most, each with its kind and size in front. With no waiting Bash to run, the code
+    // frame joins the buffered output so the answer leaves in a single write.
+    if (here && !c->job && c->kind == SAY_CODE) {
+        uint32_t code = (uint32_t)c->code;
+        uint8_t *more = realloc(c->say, c->said + 9);
+        if (!more) here = 0;
+        else {
+            c->say = more;
+            c->say[c->said] = SAY_CODE;
+            uint32_t four = 4;
+            memcpy(c->say + c->said + 1, &four, 4);
+            memcpy(c->say + c->said + 5, &code, 4);
+            if (c->said += 9) here = send_all(c, c->say, c->said);
+        }
+        c->kind = SAY_BEGAN; // sent: the frame below must not repeat it
+    } else if (c->said) here = send_all(c, c->say, c->said);
     if (here && c->job) {
         Watch w = {c->gone.hEvent, look, c};
         here = say(c, SAY_BEGAN, NULL, 0);
@@ -140,7 +154,7 @@ static void CALLBACK finish(PTP_CALLBACK_INSTANCE i, void *a) {
     if (here && c->kind == SAY_CODE) {
         uint32_t code = (uint32_t)c->code;
         here = say(c, SAY_CODE, &code, 4);
-    } else if (here) here = say(c, (uint8_t)c->kind, c->run, c->run_len);
+    } else if (here && c->kind != SAY_BEGAN) here = say(c, (uint8_t)c->kind, c->run, c->run_len);
     // It ends by itself: what we wrote is read by then.
     InterlockedDecrement(&owed);
     is_gone(c, INFINITE);

@@ -1,0 +1,1784 @@
+/// `jq` in-process for the everyday subset agents use: the filter is parsed once into a flat node
+/// arena and run over `std.json.Value`-shaped inputs (parsed with std.json's own string and number
+/// readers), and every stream is rendered exactly as jq/bjq render it. Anything outside the subset -
+/// an unsupported flag or filter, a parse or runtime error, a number comparison that float64 cannot
+/// settle exactly - answers `.None`, and the real jq (usually our bundled `bjq`) runs as before, so
+/// its errors and exit codes stand. Interception is allowed only where the task of quoting is ours:
+/// in `--bloody` or `--strict-nobash`, over MCP, or when the jq that PATH would run is the bundled one.
+namespace bloodsh
+
+/// One JSON value, as `jq` sees it. Numbers keep their exact (canonicalised) text, as decNumber does.
+enum JqV {
+    Null,
+    Bool(bool),
+    Num(str),
+    Str(str),
+    Arr(Vec<JqV>),
+    Obj(Vec<str>, Vec<JqV>),
+}
+
+/// The result of running one filter node: its outputs, whether a runtime error happened (which an
+/// enclosing `?` may clear), and whether the subset ran out (which nothing may clear).
+struct JqRes {
+    outs: Vec<JqV>
+    err: bool = false
+    punt: bool = false
+}
+
+/// One filter node. Children are indices into `JqProg.nodes`; `-1` means absent (an optional slice
+/// bound, a call with no argument, an array constructor with nothing inside).
+struct JqN {
+    op: str
+    txt: str = ""
+    lit: JqV = .Null
+    a: i64 = -1
+    b: i64 = -1
+    c: i64 = -1
+}
+
+/// One object-constructor entry: a literal key and the node for its value (`.key` for a shorthand).
+struct JqEntry {
+    key: str
+    node: i64
+}
+
+/// A parsed filter: the node arena and the object entries, shared read-only by the evaluator.
+struct JqProg {
+    nodes: Vec<JqN>
+    entries: Vec<JqEntry>
+}
+
+/// The filter parser's state.
+struct JqParse {
+    src: Vec<u8>
+    at: u64 = 0
+    nodes: Vec<JqN> = []
+    entries: Vec<JqEntry> = []
+    ok: bool = true
+    depth: u64 = 0
+}
+
+/// `jq` as a step: the in-process fast path when it may be used, else the program PATH resolves.
+priv fn jq_cmd(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if jq_may(ctx) {
+        if jq_in(ctx, args.clone(), input.clone()) is .Some(o) { return o }
+    }
+    let exe_o = find_exe(ctx.sh, "jq", ctx.cwd)
+    let exe = if exe_o is .Some(e) { e.clone() } else { "${ctx.sh.unix}\\jq.exe" }
+    let o: Option<Out> = try { .Some(program(ctx, exe.clone(), args.clone(), input.clone(), feed, quiet, tag)?) } catch { _ => .None }
+    if o is .Some(v) { return v }
+    // The program path sends a line that speaks on stderr to Bash; for jq its stderr and exit code are
+    // the answer (in strict mode there is no Bash to send it to), so run it here keeping both.
+    spawn_keep(ctx, exe, args, input, feed, tag)?
+}
+
+/// The file operands of a jq line: everything after the filter. Flags before it are skipped, with
+/// the values of the ones that take one (`--indent`, `--arg`, `-L`, ...).
+pub fn jq_files_of(args: Vec<str>) -> Vec<str> {
+    let files: Vec<str> = []
+    let seen_filter = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if seen_filter { files.push(a.clone()); continue }
+        if a == "--" { continue }
+        if has(["--arg", "--argjson", "--slurpfile", "--rawfile"], a.clone()) {
+            if i < args.len() { i += 1 }
+            if i < args.len() { i += 1 }
+            continue
+        }
+        if has(["--indent", "--from-file", "--library-path", "-L", "-f"], a.clone()) {
+            if i < args.len() { i += 1 }
+            continue
+        }
+        if a.starts_with("-") && a.len() > 1 { continue }
+        seen_filter = true
+    }
+    files
+}
+
+/// Whether a jq line has `-n`/`--null-input`: then it reads no input at all.
+priv fn jq_null_input(args: Vec<str>) -> bool {
+    for a in args {
+        if a == "--null-input" { return true }
+        if a.starts_with("-") && !a.starts_with("--") {
+            for c in std.bytes.of_str(a.clone()) { if c == 'n' { return true } }
+        }
+    }
+    false
+}
+
+/// Whether this jq line reads its input from stdin (no file operands, or `-` among them).
+pub fn jq_reads_stdin(args: Vec<str>) -> bool {
+    if jq_null_input(args.clone()) { return false }
+    let files = jq_files_of(args.clone())
+    for f in files.clone() { if f == "-" { return true } }
+    files.len() == 0
+}
+
+/// Whether this jq line reads only the files it names (for a loop's shared input).
+pub fn jq_own_files(args: Vec<str>) -> bool {
+    if jq_null_input(args.clone()) { return true }
+    let files = jq_files_of(args.clone())
+    for f in files.clone() { if f == "-" { return false } }
+    files.len() > 0
+}
+
+/// Whether the fast path may stand in for jq here: ours to quote in bloody/strict/MCP use, or the jq
+/// PATH would run is the bundled `tools/jq.exe` in any case.
+priv fn jq_may(ctx: Ctx) -> bool needs { std.sys.Fs } {
+    if ctx.sh.bloody || ctx.sh.strict || !ctx.sh.raw { return true }
+    let e = find_exe(ctx.sh, "jq", ctx.cwd) ?? return false
+    jq_is_bundled(ctx, e)
+}
+
+/// Whether `exe` is the bundled `tools/jq.exe` beside bloodsh.exe.
+priv fn jq_is_bundled(ctx: Ctx, exe: str) -> bool {
+    if ctx.sh.tools == "" { return false }
+    let e = std.text.ascii_lower_str(exe.replace("\\", "/"))
+    if e.ends_with("/.bloodsh/tools/jq.exe") { return true }
+    let t = std.text.ascii_lower_str(ctx.sh.tools.replace("\\", "/"))
+    let tt = t.clone()
+    while tt.ends_with("/") { tt = tt[..tt.len() - 1].clone() }
+    e.starts_with("$tt/")
+}
+
+/// The fast path itself: flags, inputs, filter, outputs. `.None` lets the real jq run.
+pub fn jq_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs } {
+    let compact = false
+    let raw = false
+    let exit_status = false
+    let slurp = false
+    let null_input = false
+    let sort_keys = false
+    let indent_n: u64 = 2
+    let use_tab = false
+    let filter: Option<str> = .None
+    let files: Vec<str> = []
+    let seen_dashdash = false
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if filter is .Some(_) {
+            if a != "-" && a.starts_with("-") { return .None }
+            files.push(a.clone())
+            continue
+        }
+        if seen_dashdash {
+            filter = .Some(a.clone())
+            continue
+        }
+        if a == "--" { seen_dashdash = true; continue }
+        if a == "--compact-output" { compact = true; continue }
+        if a == "--raw-output" { raw = true; continue }
+        if a == "--exit-status" { exit_status = true; continue }
+        if a == "--slurp" { slurp = true; continue }
+        if a == "--sort-keys" { sort_keys = true; continue }
+        if a == "--null-input" { null_input = true; continue }
+        if a == "--monochrome-output" { continue }
+        if a == "--tab" { use_tab = true; continue }
+        if a == "--indent" {
+            if i >= args.len() { return .None }
+            let n = number(args[i].clone()) ?? return .None
+            i += 1
+            if n > 16 { return .None }
+            indent_n = n
+            use_tab = false
+            continue
+        }
+        if a.starts_with("--indent=") {
+            let n = number(a[9..].clone()) ?? return .None
+            if n > 16 { return .None }
+            indent_n = n
+            use_tab = false
+            continue
+        }
+        if a.starts_with("--") { return .None }
+        if a.len() > 1 && a.byte(0) == '-' && a != "-" {
+            let bad = false
+            for ch in std.bytes.of_str(a)[1..] {
+                if ch == 'c' { compact = true } else if ch == 'r' { raw = true } else if ch == 'e' { exit_status = true } else if ch == 's' { slurp = true } else if ch == 'S' { sort_keys = true } else if ch == 'n' { null_input = true } else if ch == 'M' { continue } else { bad = true }
+            }
+            if bad { return .None }
+            continue
+        }
+        filter = .Some(a.clone())
+    }
+    let .Some(filter_text) = filter else { return .None }
+    if slurp && null_input { return .None }
+    if null_input && files.len() > 0 { return .None }
+    let prog = jq_parse_filter(filter_text.clone()) ?? return .None
+    let values: Vec<JqV> = []
+    if null_input {
+        values.push(.Null)
+    } else {
+        let data = std.bytes.Bytes.new()
+        if files.len() == 0 {
+            data.push_bytes(input.view_of())
+        } else {
+            for f in files {
+                if f == "-" { data.push_bytes(input.view_of()); continue }
+                let got: Option<std.bytes.Bytes> = try { .Some(read(ctx, f.clone())?) } catch { _ => .None }
+                let .Some(b) = got else { return .None }
+                data.push_bytes(b.view_of())
+            }
+        }
+        let raw_bytes: Vec<u8> = data.view_of().to_vec()
+        let at: u64 = 0
+        loop {
+            let p = std.json.skip_ws(raw_bytes.view_of(), at)
+            if p >= raw_bytes.len() { break }
+            at = p
+            let v = jq_parse_value(raw_bytes.view_of(), mut at, 0) ?? return .None
+            values.push(v)
+        }
+        if slurp {
+            let arr: Vec<JqV> = []
+            for j in 0..values.len() { arr.push(values[j].clone()) }
+            values = []
+            values.push(.Arr(arr))
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    let last_truthy: Option<bool> = .None
+    let last_is_set = false
+    for inp in values {
+        let res = jq_eval(prog, (prog.nodes.len() - 1).to_i64(), inp.clone())
+            if res.punt || res.err { return .None }
+        for v in res.outs {
+            last_is_set = true
+            last_truthy = .Some(jq_truthy(v.clone()))
+            if raw && v is .Str(s) {
+                out.push_str(s)
+            } else {
+                let rendered = jq_render(v.clone(), compact, sort_keys, use_tab, indent_n, 0)
+                out.push_bytes(rendered.view_of())
+            }
+            out.push_byte('\n')
+        }
+    }
+    let code: u64 = if exit_status {
+        if !last_is_set { 4 } else if last_truthy is .Some(true) { 0 } else { 1 }
+    } else { 0 }
+    .Some(Out { data: move out, code })
+}
+
+/// Sets `key` to `value` in an object under construction: an existing key keeps its place.
+priv fn jq_obj_set(mut keys: Vec<str>, mut vals: Vec<JqV>, key: str, value: JqV) {
+    for j in 0..keys.len() {
+        if keys[j] == key { vals[j] = value.clone(); return }
+    }
+    keys.push(key.clone())
+    vals.push(value.clone())
+}
+
+/// Whether a byte at `i` ends a value token (std.json's own boundary rule).
+priv fn jq_at_value_end(data: [u8], i: u64) -> bool {
+    if i >= data.len() { return true }
+    let c = data[i]
+    c == ' ' || c == '\n' || c == '\r' || c == '\t' || c == ',' || c == ']' || c == '}'
+}
+
+/// One JSON value from the byte stream, or `.None` when it is not one (then the real jq reports it).
+priv fn jq_parse_value(data: [u8], mut at: u64, depth: u64) -> Option<JqV> {
+    if depth > 200 { return .None }
+    let i = std.json.skip_ws(data, at)
+    if i >= data.len() { return .None }
+    at = i
+    let c = data[i]
+    if c == '{' {
+        at = i + 1
+        let keys: Vec<str> = []
+        let vals: Vec<JqV> = []
+        let p = std.json.skip_ws(data, at)
+        if p < data.len() && data[p] == '}' { at = p + 1; return .Some(.Obj(keys, vals)) }
+        loop {
+            let kp = std.json.skip_ws(data, at)
+            if kp >= data.len() || data[kp] != '"' { return .None }
+            at = kp
+            let key: Option<str> = try { .Some(std.json.get_str(data, mut at)?) } catch { _ => .None }
+            let .Some(k) = key else { return .None }
+            let cp = std.json.skip_ws(data, at)
+            if cp >= data.len() || data[cp] != ':' { return .None }
+            at = cp + 1
+            let v = jq_parse_value(data, mut at, depth + 1) ?? return .None
+            jq_obj_set(mut keys, mut vals, k, v)
+            let np = std.json.skip_ws(data, at)
+            if np < data.len() && data[np] == ',' { at = np + 1; continue }
+            if np < data.len() && data[np] == '}' { at = np + 1; return .Some(.Obj(keys, vals)) }
+            return .None
+        }
+    }
+    if c == '[' {
+        at = i + 1
+        let items: Vec<JqV> = []
+        let p = std.json.skip_ws(data, at)
+        if p < data.len() && data[p] == ']' { at = p + 1; return .Some(.Arr(items)) }
+        loop {
+            let v = jq_parse_value(data, mut at, depth + 1) ?? return .None
+            items.push(v)
+            let np = std.json.skip_ws(data, at)
+            if np < data.len() && data[np] == ',' { at = np + 1; continue }
+            if np < data.len() && data[np] == ']' { at = np + 1; return .Some(.Arr(items)) }
+            return .None
+        }
+    }
+    if c == '"' {
+        let s: Option<str> = try { .Some(std.json.get_str(data, mut at)?) } catch { _ => .None }
+        let .Some(s) = s else { return .None }
+        return .Some(.Str(s.clone()))
+    }
+    if c == '-' || (c >= '0' && c <= '9') {
+        let num_o: Option<std.json.Number> = try { .Some(std.json.Number.from_json(data, mut at)?) } catch { _ => .None }
+        let .Some(num) = num_o else { return .None }
+        let norm = jq_num_norm(num.text.clone()) ?? return .None
+        return .Some(.Num(norm))
+    }
+    if c == 't' && i + 4 <= data.len() && data[i + 1] == 'r' && data[i + 2] == 'u' && data[i + 3] == 'e' && jq_at_value_end(data, i + 4) { at = i + 4; return .Some(.Bool(true)) }
+    if c == 'f' && i + 5 <= data.len() && data[i + 1] == 'a' && data[i + 2] == 'l' && data[i + 3] == 's' && data[i + 4] == 'e' && jq_at_value_end(data, i + 5) { at = i + 5; return .Some(.Bool(false)) }
+    if c == 'n' && i + 4 <= data.len() && data[i + 1] == 'u' && data[i + 2] == 'l' && data[i + 3] == 'l' && jq_at_value_end(data, i + 4) { at = i + 4; return .Some(.Null) }
+    .None
+}
+
+/// A JSON number's canonical text, as decNumber prints it (jq and bjq agree): the coefficient digits
+/// as written (leading zeros gone, trailing kept), in plain form unless the exponent is positive or
+/// the adjusted exponent drops below -6, when it is scientific `dE±x`. `.None` for non-numbers.
+priv fn jq_num_norm(text: str) -> Option<str> {
+    let b = std.bytes.of_str(text)
+    let n = b.len()
+    if n == 0 { return .None }
+    let i: u64 = 0
+    let neg = b[0] == '-'
+    if neg { i = 1 }
+    let int_from = i
+    while i < n && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    if i == int_from { return .None }
+    if i - int_from > 1 && b[int_from] == '0' { return .None }
+    let int_part = text[int_from..i].clone()
+    let frac_from = i
+    let frac_part = ""
+    if i < n && b[i] == '.' {
+        i += 1
+        let fs = i
+        while i < n && b[i] >= '0' && b[i] <= '9' { i += 1 }
+        if i == fs { return .None }
+        frac_part = text[fs..i].clone()
+    }
+    let exp10: i64 = 0
+    if i < n && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        let esign: i64 = if i < n && (b[i] == '+' || b[i] == '-') { if b[i] == '-' { -1 } else { 1 } } else { 1 }
+        if i < n && (b[i] == '+' || b[i] == '-') { i += 1 }
+        let es = i
+        let ev: u64 = 0
+        while i < n && b[i] >= '0' && b[i] <= '9' {
+            ev = ev * 10 + (b[i] - '0').to_u64()
+            if ev > 1_000_000 { return .None }
+            i += 1
+        }
+        if i == es { return .None }
+        exp10 = esign * ev.to_i64()
+    }
+    if i != n { return .None }
+    exp10 -= frac_part.len().to_i64()
+    let digits = "$int_part$frac_part"
+    while digits.len() > 1 && digits.byte(0) == '0' { digits = digits[1..].clone() }
+    let dlen = digits.len().to_i64()
+    let adj = exp10 + dlen - 1
+    let sign = if neg { "-" } else { "" }
+    if exp10 > 0 || adj < -6 {
+        let mant = if dlen > 1 { "${digits[..1].clone()}.${digits[1..].clone()}" } else { digits.clone() }
+        let es = if adj >= 0 { "+${adj}" } else { "${adj}" }
+        return .Some("$sign${mant}E$es".clone())
+    }
+    if adj >= 0 {
+        let cut = (adj + 1).to_u64()
+        if cut >= digits.len() { return .Some("$sign$digits".clone()) }
+        return .Some("$sign${digits[..cut].clone()}.${digits[cut..].clone()}".clone())
+    }
+    let zeros = ""
+    let z: u64 = 0
+    while z < (0 - adj - 1).to_u64() { zeros.push("0"); z += 1 }
+    .Some("${sign}0.${zeros}$digits".clone())
+}
+
+/// The f64 a number text stands for, or `.None` when it does not parse.
+priv fn jq_num_f64(text: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(text)?) } catch { _ => .None }
+}
+
+/// Whether a number text is a plain integer (no dot, no exponent).
+priv fn jq_num_is_int(text: str) -> bool {
+    for c in std.bytes.of_str(text) { if !(c == '-' || (c >= '0' && c <= '9')) { return false } }
+    true
+}
+
+/// How a plain-integer text compares to another: sign, then digit count, then the digits.
+priv fn jq_num_cmp_int(a: str, b: str) -> i64 {
+    let az = jq_int_zero(a)
+    let bz = jq_int_zero(b)
+    if az && bz { return 0 }
+    let an = a.starts_with("-")
+    let bn = b.starts_with("-")
+    if an != bn { return if an { -1 } else { 1 } }
+    let ad = if an { a[1..].clone() } else { a.clone() }
+    let bd = if bn { b[1..].clone() } else { b.clone() }
+    let r: i64 = 0
+    if ad.len() != bd.len() { r = if ad.len() < bd.len() { -1 } else { 1 } } else if ad != bd { r = if ad < bd { -1 } else { 1 } }
+    if an { -r } else { r }
+}
+
+/// Whether a plain-integer text is zero (ignoring its sign).
+priv fn jq_int_zero(text: str) -> bool {
+    for c in std.bytes.of_str(text) { if c != '-' && c != '0' { return false } }
+    true
+}
+
+/// Whether a number's coefficient is all zeros (any form): then negation and abs drop the sign.
+priv fn jq_num_coeff_zero(text: str) -> bool {
+    for c in std.bytes.of_str(text) {
+        if c >= '1' && c <= '9' { return false }
+        if c == 'e' || c == 'E' { break }
+    }
+    true
+}
+
+/// A number compared with jq's order, or `.None` when float64 cannot settle it honestly (then the
+/// real jq answers): huge plain integers against floats, and overflowing exponents.
+priv fn jq_num_cmp(a: str, b: str) -> Option<i64> {
+    if jq_num_is_int(a) && jq_num_is_int(b) { return .Some(jq_num_cmp_int(a, b)) }
+    let adigits = jq_int_digits(a)
+    let bdigits = jq_int_digits(b)
+    if (jq_num_is_int(a) && adigits > 15) || (jq_num_is_int(b) && bdigits > 15) { return .None }
+    if jq_exp_abs(a) > 300 || jq_exp_abs(b) > 300 { return .None }
+    let fa = jq_num_f64(a) ?? return .None
+    let fb = jq_num_f64(b) ?? return .None
+    if fa < fb { return .Some(-1) }
+    if fa > fb { return .Some(1) }
+    .Some(0)
+}
+
+/// The digit count of a plain integer text (0 for non-integers is fine: callers check the form first).
+priv fn jq_int_digits(text: str) -> u64 {
+    if text.starts_with("-") { text.len() - 1 } else { text.len() }
+}
+
+/// The absolute exponent of a number text (0 when there is none or it does not parse small).
+priv fn jq_exp_abs(text: str) -> u64 {
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == 'e' || b[i] == 'E' {
+            i += 1
+            if i < b.len() && (b[i] == '+' || b[i] == '-') { i += 1 }
+            let v: u64 = 0
+            while i < b.len() && b[i] >= '0' && b[i] <= '9' { v = v * 10 + (b[i] - '0').to_u64(); i += 1 }
+            return v
+        }
+        i += 1
+    }
+    0
+}
+
+/// A computed float as jq prints it (the same shortest text bjq makes from a double), or `.None`
+/// for a non-finite result (then the real jq answers).
+priv fn jq_fmt_f64(f: f64) -> Option<str> {
+    let s = "${f}"
+    if s == "inf" { return .Some("1.7976931348623157e+308".clone()) }
+    if s == "-inf" { return .Some("-1.7976931348623157e+308".clone()) }
+    if s.contains("nan") || s.contains("NaN") { return .None }
+    let epos = std.bytes.find_byte(std.bytes.of_str(s), 0, s.len(), 'e')
+    if epos < s.len() {
+        let mant = s[..epos].clone()
+        let ex = s[epos + 1..].clone()
+        let m2 = if mant.ends_with(".0") { mant[..mant.len() - 2].clone() } else { mant.clone() }
+        if ex.starts_with("-") { return .Some("$m2${"e"}$ex".clone()) }
+        return .Some("$m2${"e"}+$ex".clone())
+    }
+    if s.ends_with(".0") { return .Some(s[..s.len() - 2].clone()) }
+    .Some(s.clone())
+}
+
+/// Negation of a number text: flip the sign, except that zero loses it (as decNumber does).
+priv fn jq_num_neg(text: str) -> str {
+    if jq_num_coeff_zero(text) {
+        if text.starts_with("-") { return text[1..].clone() }
+        return text.clone()
+    }
+    if text.starts_with("-") { return text[1..].clone() }
+    "-$text"
+}
+
+/// The absolute value's text: the sign dropped (zero keeps no sign either way).
+priv fn jq_num_abs(text: str) -> str {
+    if text.starts_with("-") { return text[1..].clone() }
+    text.clone()
+}
+
+/// An integral value's i64, for indices and slice bounds, or `.None` when it is not one (or too far).
+priv fn jq_num_to_i64(text: str) -> Option<i64> {
+    if jq_num_is_int(text) {
+        let v: Option<i64> = try { .Some(std.num.parse_i64(text)?) } catch { _ => .None }
+        if v is .Some(x) { return v }
+    }
+    let f = jq_num_f64(text) ?? return .None
+    let whole = f.to_i64()
+    if whole.to_f64() != f { return .None }
+    .Some(whole)
+}
+
+/// jq truthiness: only `false` and `null` are falsy.
+priv fn jq_truthy(v: JqV) -> bool {
+    match v {
+        .Null => false,
+        .Bool(b) => b,
+        _ => true,
+    }
+}
+
+/// jq's type name for a value.
+priv fn jq_typeof(v: JqV) -> str {
+    match v {
+        .Null => "null".clone(),
+        .Bool(_) => "boolean".clone(),
+        .Num(_) => "number".clone(),
+        .Str(_) => "string".clone(),
+        .Arr(_) => "array".clone(),
+        .Obj(_, _) => "object".clone(),
+    }
+}
+
+/// jq's total order: null, false, true, numbers, strings, arrays, objects. `.None` = punt territory.
+priv fn jq_cmp_val(a: JqV, b: JqV) -> Option<i64> {
+    let ra = jq_rank(a.clone())
+    let rb = jq_rank(b.clone())
+    if ra != rb { return .Some(if ra < rb { -1 } else { 1 }) }
+    match a {
+        .Null => .Some(0),
+        .Bool(x) => .Some(if x == jq_bool_of(b.clone()) { 0 } else if !x { -1 } else { 1 }),
+        .Num(x) => jq_num_cmp(x.clone(), jq_num_of(b.clone())),
+        .Str(x) => {
+            let y = jq_str_of(b.clone())
+            .Some(if x == y { 0 } else if x < y { -1 } else { 1 })
+        },
+        .Arr(xs) => {
+            let ys = jq_arr_of(b.clone())
+            let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+            for j in 0..n {
+                let c = jq_cmp_val(xs[j].clone(), ys[j].clone()) ?? return .None
+                if c != 0 { return .Some(c) }
+            }
+            .Some(if xs.len() < ys.len() { -1 } else if xs.len() > ys.len() { 1 } else { 0 })
+        },
+        .Obj(ak, av) => {
+            let ao = jq_obj_sorted(ak.clone(), av.clone())
+            let bo = jq_obj_sorted(jq_obj_keys(b.clone()), jq_obj_vals(b.clone()))
+            let ka = ao.0.clone()
+            let kb = bo.0.clone()
+            let n = if ka.len() < kb.len() { ka.len() } else { kb.len() }
+            for j in 0..n {
+                if ka[j] != kb[j] { return .Some(if ka[j] < kb[j] { -1 } else { 1 }) }
+            }
+            if ka.len() != kb.len() { return .Some(if ka.len() < kb.len() { -1 } else { 1 }) }
+            for j in 0..ka.len() {
+                let c = jq_cmp_val(ao.1[j].clone(), bo.1[j].clone()) ?? return .None
+                if c != 0 { return .Some(c) }
+            }
+            .Some(0)
+        },
+    }
+}
+
+priv fn jq_rank(v: JqV) -> i64 {
+    match v {
+        .Null => 0,
+        .Bool(false) => 1,
+        .Bool(true) => 2,
+        .Num(_) => 3,
+        .Str(_) => 4,
+        .Arr(_) => 5,
+        .Obj(_, _) => 6,
+    }
+}
+
+priv fn jq_bool_of(v: JqV) -> bool { match v { .Bool(b) => b, _ => false } }
+priv fn jq_num_of(v: JqV) -> str { match v { .Num(t) => t.clone(), _ => "".clone() } }
+priv fn jq_str_of(v: JqV) -> str { match v { .Str(s) => s.clone(), _ => "".clone() } }
+priv fn jq_arr_of(v: JqV) -> Vec<JqV> { match v { .Arr(xs) => xs.clone(), _ => [] } }
+priv fn jq_obj_keys(v: JqV) -> Vec<str> { match v { .Obj(ks, _) => ks.clone(), _ => [] } }
+priv fn jq_obj_vals(v: JqV) -> Vec<JqV> { match v { .Obj(_, vs) => vs.clone(), _ => [] } }
+
+/// An object's keys and values in sorted-key order, for comparisons and `-S` printing.
+priv fn jq_obj_sorted(keys: Vec<str>, vals: Vec<JqV>) -> (Vec<str>, Vec<JqV>) {
+    let order: Vec<u64> = []
+    for j in 0..keys.len() { order.push(j) }
+    order.sort_by(|x: u64, y: u64| -> std.Ordering { if keys[x] < keys[y] { .Less } else if keys[x] > keys[y] { .Greater } else { .Equal } })
+    let ks: Vec<str> = []
+    let vs: Vec<JqV> = []
+    for j in order { ks.push(keys[j].clone()); vs.push(vals[j].clone()) }
+    (ks, vs)
+}
+
+/// jq equality: same rank, numbers by value, arrays elementwise, objects by sorted entries.
+priv fn jq_eq_val(a: JqV, b: JqV) -> Option<bool> {
+    let c = jq_cmp_val(a.clone(), b.clone()) ?? return .None
+    .Some(c == 0)
+}
+
+/// jq `contains`: strings by substring, arrays elementwise-into, objects recursively, else equality.
+priv fn jq_contains_val(a: JqV, b: JqV) -> Option<bool> {
+    match a.clone() {
+        .Str(x) => {
+            if b.clone() is .Str(y) { return .Some(x.contains(y.clone())) }
+            return .Some(false)
+        },
+        .Arr(xs) => {
+            let ys = jq_arr_of(b.clone())
+            if !(b.clone() is .Arr(_)) { return .Some(false) }
+            for y in ys {
+                let found = false
+                for x in xs.clone() {
+                    let r = jq_contains_val(x.clone(), y.clone()) ?? return .None
+                    if r { found = true; break }
+                }
+                if !found { return .Some(false) }
+            }
+            return .Some(true)
+        },
+        .Obj(ak, av) => {
+            let bk = jq_obj_keys(b.clone())
+            let bv = jq_obj_vals(b.clone())
+            if !(b.clone() is .Obj(_, _)) { return .Some(false) }
+            for j in 0..bk.len() {
+                let at = jq_obj_get(ak.clone(), av.clone(), bk[j].clone())
+                if at is .None { return .Some(false) }
+                let .Some(avv) = at else { return .Some(false) }
+                let r = jq_contains_val(avv, bv[j].clone()) ?? return .None
+                if !r { return .Some(false) }
+            }
+            return .Some(true)
+        },
+        _ => {
+            let e = jq_eq_val(a.clone(), b.clone()) ?? return .None
+            .Some(e)
+        },
+    }
+}
+
+/// One member of an object by key, or `.None` when absent (a present null is `.Some(.Null)`).
+priv fn jq_obj_get(keys: Vec<str>, vals: Vec<JqV>, key: str) -> Option<JqV> {
+    for j in 0..keys.len() { if keys[j] == key { return .Some(vals[j].clone()) } }
+    .None
+}
+
+/// How many Unicode code points a string has (continuation bytes are not starts).
+priv fn jq_cp_len(s: str) -> u64 {
+    let n: u64 = 0
+    for c in std.bytes.of_str(s) { if (c & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+/// The substring between code point bounds (already clamped by the caller).
+priv fn jq_cp_slice(s: str, lo: u64, hi: u64) -> str {
+    let b = std.bytes.of_str(s)
+    let starts: Vec<u64> = []
+    for i in 0..b.len() { if (b[i] & 0xC0) != 0x80 { starts.push(i) } }
+    if lo >= starts.len() { return "".clone() }
+    let from = starts[lo]
+    let to = if hi >= starts.len() { b.len() } else { starts[hi] }
+    s[from..to].clone()
+}
+
+/// One `+` of jq's `add` fold: null is the identity, numbers add as doubles, strings and arrays
+/// concatenate, objects merge shallowly. `.None` is a type error (and `.Some(.Null)` never is).
+priv fn jq_add_two(a: JqV, b: JqV) -> Option<JqV> {
+    if a.clone() is .Null { return .Some(b.clone()) }
+    if b.clone() is .Null { return .Some(a.clone()) }
+    match a.clone() {
+        .Num(x) => {
+            if b.clone() is .Num(y) {
+                let fa = jq_num_f64(x.clone()) ?? return .None
+                let fb = jq_num_f64(y.clone()) ?? return .None
+                let t = jq_fmt_f64(fa + fb) ?? return .None
+                return .Some(.Num(t))
+            }
+            return .None
+        },
+        .Str(x) => {
+            if b.clone() is .Str(y) { return .Some(.Str("$x$y")) }
+            return .None
+        },
+        .Arr(xs) => {
+            let ys = jq_arr_of(b.clone())
+            if !(b.clone() is .Arr(_)) { return .None }
+            let out: Vec<JqV> = []
+            for v in xs { out.push(v.clone()) }
+            for v in ys { out.push(v.clone()) }
+            return .Some(.Arr(out))
+        },
+        .Obj(ak, av) => {
+            let bk = jq_obj_keys(b.clone())
+            let bv = jq_obj_vals(b.clone())
+            if !(b.clone() is .Obj(_, _)) { return .None }
+            let ks = ak.clone()
+            let vs = av.clone()
+            for j in 0..bk.len() { jq_obj_set(mut ks, mut vs, bk[j].clone(), bv[j].clone()) }
+            return .Some(.Obj(ks, vs))
+        },
+        _ => .None,
+    }
+}
+
+/// Renders a value as jq does: pretty with the chosen indent (or tabs), or compact; object keys in
+/// the given order, or sorted when `sorted` holds. Numbers keep their text; strings go through
+/// std.json's own string writer (DEL escaped, as jq/bjq do).
+priv fn jq_render(v: JqV, compact: bool, sorted: bool, tab: bool, indent_n: u64, level: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let unit = if tab { "\t".clone() } else { " ".repeat(indent_n) }
+    match v.clone() {
+        .Null => out.push_str("null"),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+        .Num(t) => out.push_str(t.clone()),
+        .Str(s) => std.json.push_str_with(mut out, s.clone(), std.json.PutStrOptions { escape_del: true, escape_non_ascii: false }),
+        .Arr(xs) => {
+            if xs.len() == 0 { out.push_str("[]"); return out }
+            out.push_byte('[')
+            for j in 0..xs.len() {
+                if j > 0 { out.push_byte(',') }
+                if !compact {
+                    out.push_byte('\n')
+                    for _ in 0..level + 1 { out.push_str(unit.clone()) }
+                }
+                let child = jq_render(xs[j].clone(), compact, sorted, tab, indent_n, level + 1)
+                out.push_bytes(child.view_of())
+            }
+            if !compact {
+                out.push_byte('\n')
+                for _ in 0..level { out.push_str(unit.clone()) }
+            }
+            out.push_byte(']')
+        },
+        .Obj(ak, av) => {
+            if ak.len() == 0 { out.push_str("{}"); return out }
+            let pair = if sorted { jq_obj_sorted(ak.clone(), av.clone()) } else { (ak.clone(), av.clone()) }
+            let ks = pair.0.clone()
+            let vs = pair.1.clone()
+            out.push_byte('{')
+            for j in 0..ks.len() {
+                if j > 0 { out.push_byte(',') }
+                if !compact {
+                    out.push_byte('\n')
+                    for _ in 0..level + 1 { out.push_str(unit.clone()) }
+                }
+                std.json.push_str_with(mut out, ks[j].clone(), std.json.PutStrOptions { escape_del: true, escape_non_ascii: false })
+                out.push_byte(':')
+                if !compact { out.push_byte(' ') }
+                let child = jq_render(vs[j].clone(), compact, sorted, tab, indent_n, level + 1)
+                out.push_bytes(child.view_of())
+            }
+            if !compact {
+                out.push_byte('\n')
+                for _ in 0..level { out.push_str(unit.clone()) }
+            }
+            out.push_byte('}')
+        },
+    }
+    out
+}
+
+/// Adds one node and returns its index. The parser stops (`.ok` false) and callers unwind with -1.
+priv fn jq_node(mut p: JqParse, n: JqN) -> i64 {
+    p.nodes.push(n.clone())
+    (p.nodes.len() - 1).to_i64()
+}
+
+priv fn jq_skip_ws(mut p: JqParse) {
+    while p.at < p.src.len() {
+        let c = p.src[p.at]
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' { p.at += 1 } else { break }
+    }
+}
+
+priv fn jq_peek(p: JqParse) -> u8 {
+    if p.at < p.src.len() { p.src[p.at] } else { 0u8 }
+}
+
+priv fn jq_word_at(p: JqParse, word: str) -> bool {
+    let i = p.at
+    let wb = std.bytes.of_str(word)
+    if i + wb.len() > p.src.len() { return false }
+    for j in 0..wb.len() { if p.src[i + j] != wb[j] { return false } }
+    i += wb.len()
+    i >= p.src.len() || !jq_ident_char(p.src[i])
+}
+
+priv fn jq_ident_start(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
+}
+
+priv fn jq_ident_char(c: u8) -> bool {
+    jq_ident_start(c) || (c >= '0' && c <= '9')
+}
+
+/// Scans an identifier at the cursor (after whitespace). `""` when there is none.
+priv fn jq_scan_ident(mut p: JqParse) -> str {
+    jq_skip_ws(mut p)
+    let from = p.at
+    if from >= p.src.len() || !jq_ident_start(p.src[from]) { return "".clone() }
+    p.at += 1
+    while p.at < p.src.len() && jq_ident_char(p.src[p.at]) { p.at += 1 }
+    std.text.from_utf8_lossy(p.src.view_of()[from..p.at])
+}
+
+/// Scans a string literal at the cursor (after whitespace) with std.json's reader.
+priv fn jq_scan_string(mut p: JqParse) -> Option<str> {
+    jq_skip_ws(mut p)
+    let at = p.at
+    let s: Option<str> = try { .Some(std.json.get_str(p.src.view_of(), mut at)?) } catch { _ => .None }
+    let .Some(s) = s else { return .None }
+    p.at = at
+    .Some(s.clone())
+}
+
+/// Parses a whole filter into a node arena, or `.None` when it is outside the subset.
+priv fn jq_parse_filter(text: str) -> Option<JqProg> {
+    let p = JqParse { src: std.bytes.of_str(text) }
+    let root = jq_p_pipe(mut p, true)
+    if !p.ok || root < 0 { return .None }
+    jq_skip_ws(mut p)
+    if p.at != p.src.len() { return .None }
+    .Some(JqProg { nodes: p.nodes.clone(), entries: p.entries.clone() })
+}
+
+priv fn jq_p_pipe(mut p: JqParse, allow_comma: bool) -> i64 {
+    let left = jq_p_comma(mut p, allow_comma)
+    if left < 0 { return -1 }
+    loop {
+        jq_skip_ws(mut p)
+        if jq_peek(p) != '|' { return left }
+        p.at += 1
+        let right = jq_p_comma(mut p, allow_comma)
+        if right < 0 { return -1 }
+        left = jq_node(mut p, JqN { op: "pipe", a: left, b: right })
+    }
+}
+
+priv fn jq_p_comma(mut p: JqParse, allow_comma: bool) -> i64 {
+    let left = jq_p_alt(mut p)
+    if left < 0 { return -1 }
+    if !allow_comma { return left }
+    loop {
+        jq_skip_ws(mut p)
+        if jq_peek(p) != ',' { return left }
+        p.at += 1
+        let right = jq_p_alt(mut p)
+        if right < 0 { return -1 }
+        left = jq_node(mut p, JqN { op: "comma", a: left, b: right })
+    }
+}
+
+priv fn jq_p_alt(mut p: JqParse) -> i64 {
+    let left = jq_p_or(mut p)
+    if left < 0 { return -1 }
+    loop {
+        jq_skip_ws(mut p)
+        if jq_peek(p) == '/' && p.at + 1 < p.src.len() && p.src[p.at + 1] == '/' {
+            p.at += 2
+            let right = jq_p_or(mut p)
+            if right < 0 { return -1 }
+            left = jq_node(mut p, JqN { op: "alt", a: left, b: right })
+            continue
+        }
+        return left
+    }
+}
+
+priv fn jq_p_or(mut p: JqParse) -> i64 {
+    let left = jq_p_and(mut p)
+    if left < 0 { return -1 }
+    loop {
+        jq_skip_ws(mut p)
+        if jq_word_at(p, "or") {
+            p.at += 2
+            let right = jq_p_and(mut p)
+            if right < 0 { return -1 }
+            left = jq_node(mut p, JqN { op: "or", a: left, b: right })
+            continue
+        }
+        return left
+    }
+}
+
+priv fn jq_p_and(mut p: JqParse) -> i64 {
+    let left = jq_p_cmp(mut p)
+    if left < 0 { return -1 }
+    loop {
+        jq_skip_ws(mut p)
+        if jq_word_at(p, "and") {
+            p.at += 3
+            let right = jq_p_cmp(mut p)
+            if right < 0 { return -1 }
+            left = jq_node(mut p, JqN { op: "and", a: left, b: right })
+            continue
+        }
+        return left
+    }
+}
+
+priv fn jq_p_cmp(mut p: JqParse) -> i64 {
+    let left = jq_p_unary(mut p)
+    if left < 0 { return -1 }
+    loop {
+        jq_skip_ws(mut p)
+        let two = if p.at + 1 < p.src.len() { std.text.from_utf8_lossy(p.src.view_of()[p.at..p.at + 2]) } else { "".clone() }
+        let op = if two == "==" || two == "!=" || two == "<=" || two == ">=" { two.clone() } else if jq_peek(p) == '<' || jq_peek(p) == '>' { std.text.from_utf8_lossy(p.src.view_of()[p.at..p.at + 1]) } else { "".clone() }
+        if op == "" { return left }
+        p.at += op.len()
+        let right = jq_p_unary(mut p)
+        if right < 0 { return -1 }
+        left = jq_node(mut p, JqN { op: "cmp", txt: op.clone(), a: left, b: right })
+    }
+}
+
+priv fn jq_p_unary(mut p: JqParse) -> i64 {
+    jq_skip_ws(mut p)
+    if jq_peek(p) == '-' {
+        p.depth += 1
+        if p.depth > 200 { p.ok = false; return -1 }
+        p.at += 1
+        let inner = jq_p_unary(mut p)
+        p.depth -= 1
+        if inner < 0 { return -1 }
+        return jq_node(mut p, JqN { op: "neg", a: inner })
+    }
+    jq_p_postfix(mut p)
+}
+
+/// A term with its `.field`, `[index]`, `[]`, `[a:b]` and `?` steps. A leading `.` is the identity
+/// with its first step written without a dot (`.foo`, `."key"`, `.[0]`).
+priv fn jq_p_postfix(mut p: JqParse) -> i64 {
+    jq_skip_ws(mut p)
+    let node: i64 = 0
+    if jq_peek(p) == '.' {
+        p.at += 1
+        node = jq_node(mut p, JqN { op: "id" })
+        let c = jq_peek(p)
+        if jq_ident_start(c) {
+            let name = jq_scan_ident(mut p)
+            node = jq_node(mut p, JqN { op: "field", txt: name.clone(), a: node })
+        } else if c == '"' {
+            let name = jq_scan_string(mut p) ?? { p.ok = false; return -1 }
+            node = jq_node(mut p, JqN { op: "field", txt: name.clone(), a: node })
+        }
+    } else {
+        node = jq_p_atom(mut p)
+        if node < 0 { return -1 }
+    }
+    loop {
+        jq_skip_ws(mut p)
+        let c = jq_peek(p)
+        if c == '?' {
+            p.at += 1
+            node = jq_node(mut p, JqN { op: "opt", a: node })
+            continue
+        }
+        if c == '.' {
+            p.at += 1
+            let d = jq_peek(p)
+            if jq_ident_start(d) {
+                let name = jq_scan_ident(mut p)
+                node = jq_node(mut p, JqN { op: "field", txt: name.clone(), a: node })
+                continue
+            }
+            if d == '"' {
+                let name = jq_scan_string(mut p) ?? { p.ok = false; return -1 }
+                node = jq_node(mut p, JqN { op: "field", txt: name.clone(), a: node })
+                continue
+            }
+            if d == '[' { continue }
+            p.ok = false
+            return -1
+        }
+        if c == '[' {
+            p.at += 1
+            jq_skip_ws(mut p)
+            if jq_peek(p) == ']' {
+                p.at += 1
+                node = jq_node(mut p, JqN { op: "iter", a: node })
+                continue
+            }
+            if jq_peek(p) == ':' {
+                p.at += 1
+                let hi = jq_p_slice_bound(mut p)
+                if hi < -1 { return -1 }
+                jq_skip_ws(mut p)
+                if jq_peek(p) != ']' { p.ok = false; return -1 }
+                p.at += 1
+                node = jq_node(mut p, JqN { op: "slice", a: node, b: -1, c: hi })
+                continue
+            }
+            let first = jq_p_unary(mut p)
+            if first < 0 { return -1 }
+            jq_skip_ws(mut p)
+            if jq_peek(p) == ':' {
+                p.at += 1
+                let hi = jq_p_slice_bound(mut p)
+                if hi < -1 { return -1 }
+                jq_skip_ws(mut p)
+                if jq_peek(p) != ']' { p.ok = false; return -1 }
+                p.at += 1
+                node = jq_node(mut p, JqN { op: "slice", a: node, b: first, c: hi })
+                continue
+            }
+            if jq_peek(p) != ']' { p.ok = false; return -1 }
+            p.at += 1
+            node = jq_node(mut p, JqN { op: "index", a: node, b: first })
+            continue
+        }
+        return node
+    }
+}
+
+/// One slice bound: a unary expression, or -1 when `]` follows at once (bound absent).
+priv fn jq_p_slice_bound(mut p: JqParse) -> i64 {
+    jq_skip_ws(mut p)
+    if jq_peek(p) == ']' { return -1 }
+    jq_p_unary(mut p)
+}
+
+/// An atom: literal, `(...)`, `[...]` constructor, `{...}` constructor, or a builtin call.
+priv fn jq_p_atom(mut p: JqParse) -> i64 {
+    jq_skip_ws(mut p)
+    let c = jq_peek(p)
+    if c == '(' {
+        p.at += 1
+        p.depth += 1
+        if p.depth > 200 { p.ok = false; return -1 }
+        let inner = jq_p_pipe(mut p, true)
+        p.depth -= 1
+        if inner < 0 { return -1 }
+        jq_skip_ws(mut p)
+        if jq_peek(p) != ')' { p.ok = false; return -1 }
+        p.at += 1
+        return inner
+    }
+    if c == '[' {
+        p.at += 1
+        p.depth += 1
+        if p.depth > 200 { p.ok = false; return -1 }
+        jq_skip_ws(mut p)
+        if jq_peek(p) == ']' {
+            p.at += 1
+            p.depth -= 1
+            return jq_node(mut p, JqN { op: "arr" })
+        }
+        let inner = jq_p_pipe(mut p, true)
+        p.depth -= 1
+        if inner < 0 { return -1 }
+        jq_skip_ws(mut p)
+        if jq_peek(p) != ']' { p.ok = false; return -1 }
+        p.at += 1
+        return jq_node(mut p, JqN { op: "arr", a: inner })
+    }
+    if c == '{' {
+        p.at += 1
+        p.depth += 1
+        if p.depth > 200 { p.ok = false; return -1 }
+        let count: u64 = 0
+        let local_keys: Vec<str> = []
+        let local_nodes: Vec<i64> = []
+        loop {
+            jq_skip_ws(mut p)
+            if jq_peek(p) == '}' {
+                p.at += 1
+                break
+            }
+            let key: str = ""
+            let shorthand_node: i64 = -1
+            let d = jq_peek(p)
+            if d == '"' {
+                let k = jq_scan_string(mut p) ?? { p.ok = false; return -1 }
+                key = k.clone()
+            } else if d == '.' { p.ok = false; return -1
+            } else if jq_ident_start(d) {
+                key = jq_scan_ident(mut p)
+            } else { p.ok = false; return -1 }
+            jq_skip_ws(mut p)
+            let value_node: i64 = 0
+            if jq_peek(p) == ':' {
+                if shorthand_node >= 0 { p.ok = false; return -1 }
+                p.at += 1
+                value_node = jq_p_pipe(mut p, false)
+                if value_node < 0 { return -1 }
+            } else if shorthand_node >= 0 {
+                value_node = shorthand_node
+            } else {
+                let idn = jq_node(mut p, JqN { op: "id" })
+                value_node = jq_node(mut p, JqN { op: "field", txt: key.clone(), a: idn })
+            }
+            local_keys.push(key.clone())
+            local_nodes.push(value_node)
+            count += 1
+            jq_skip_ws(mut p)
+            if jq_peek(p) == ',' { p.at += 1; continue }
+            if jq_peek(p) == '}' { p.at += 1; break }
+            p.ok = false
+            return -1
+        }
+        p.depth -= 1
+        let first = p.entries.len().to_i64()
+        for j in 0..local_keys.len() { p.entries.push(JqEntry { key: local_keys[j].clone(), node: local_nodes[j] }) }
+        return jq_node(mut p, JqN { op: "obj", a: first, b: count.to_i64() })
+    }
+    if c == '"' {
+        let s = jq_scan_string(mut p) ?? { p.ok = false; return -1 }
+        return jq_node(mut p, JqN { op: "lit", lit: .Str(s.clone()) })
+    }
+    if c >= '0' && c <= '9' {
+        let at = p.at
+        let num_o: Option<std.json.Number> = try { .Some(std.json.Number.from_json(p.src.view_of(), mut at)?) } catch { _ => .None }
+        let .Some(num) = num_o else { p.ok = false; return -1 }
+        p.at = at
+        let norm = jq_num_norm(num.text.clone()) ?? { p.ok = false; return -1 }
+        return jq_node(mut p, JqN { op: "lit", lit: .Num(norm) })
+    }
+    if jq_ident_start(c) {
+        let name = jq_scan_ident(mut p)
+        if name == "null" { return jq_node(mut p, JqN { op: "lit", lit: .Null }) }
+        if name == "true" { return jq_node(mut p, JqN { op: "lit", lit: .Bool(true) }) }
+        if name == "false" { return jq_node(mut p, JqN { op: "lit", lit: .Bool(false) }) }
+        if has(["and", "or", "as", "if", "then", "elif", "else", "end", "try", "catch", "def", "reduce", "foreach", "import", "include", "module", "modulemeta", "label", "break", "now", "getpath"], name.clone()) { p.ok = false; return -1 }
+        jq_skip_ws(mut p)
+        if jq_peek(p) != '(' { return jq_node(mut p, JqN { op: "call", txt: name.clone(), c: 0 }) }
+        p.at += 1
+        p.depth += 1
+        if p.depth > 200 { p.ok = false; return -1 }
+        let arg: i64 = -1
+        let argc: u64 = 0
+        loop {
+            jq_skip_ws(mut p)
+            if jq_peek(p) == ')' {
+                p.at += 1
+                break
+            }
+            let one = jq_p_pipe(mut p, true)
+            if one < 0 { return -1 }
+            if argc == 0 { arg = one }
+            argc += 1
+            jq_skip_ws(mut p)
+            if jq_peek(p) == ';' { p.at += 1; continue }
+            if jq_peek(p) == ')' { p.at += 1; break }
+            p.ok = false
+            return -1
+        }
+        p.depth -= 1
+        return jq_node(mut p, JqN { op: "call", txt: name.clone(), a: arg, c: argc.to_i64() })
+    }
+    p.ok = false
+    -1
+}
+
+priv fn jq_ok(move outs: Vec<JqV>) -> JqRes { JqRes { outs } }
+priv fn jq_one(move v: JqV) -> JqRes { jq_ok([v].to_vec()) }
+priv fn jq_err_res() -> JqRes { JqRes { outs: [], err: true } }
+priv fn jq_punt_res() -> JqRes { JqRes { outs: [], punt: true } }
+
+/// Runs one filter node over one input value. Generators produce every output in order.
+priv fn jq_eval(p: JqProg, idx: i64, inp: JqV) -> JqRes {
+    if idx < 0 || idx.to_u64() >= p.nodes.len() { return jq_punt_res() }
+    let n = p.nodes[idx.to_u64()].clone()
+    if n.op == "id" { return jq_ok([inp.clone()].to_vec()) }
+    if n.op == "lit" { return jq_ok([n.lit.clone()].to_vec()) }
+    if n.op == "arr" {
+        if n.a < 0 { return jq_one(JqV.Arr([])) }
+        let r = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [JqV.Arr(r.outs.clone())], err: r.err, punt: r.punt }
+        return res
+    }
+    if n.op == "obj" {
+        let objs: Vec<JqV> = [JqV.Obj([], [])]
+        let res = JqRes { outs: [], err: false, punt: false }
+        for e in 0..n.b.to_u64() {
+            let entry = p.entries[(n.a + e.to_i64()).to_u64()].clone()
+            let vr = jq_eval(p.clone(), entry.node, inp.clone())
+            if vr.punt { return jq_punt_res() }
+            if vr.err { res.err = true }
+            let next: Vec<JqV> = []
+            for o in objs.clone() {
+                for v in vr.outs.clone() {
+                    let ks = jq_obj_keys(o.clone())
+                    let vs = jq_obj_vals(o.clone())
+                    jq_obj_set(mut ks, mut vs, entry.key.clone(), v.clone())
+                    next.push(.Obj(ks, vs))
+                }
+            }
+            objs = next
+        }
+        res.outs = objs
+        return res
+    }
+    if n.op == "pipe" {
+        let left = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [], err: left.err, punt: left.punt }
+        for v in left.outs {
+            let r = jq_eval(p.clone(), n.b, v.clone())
+            if r.punt { res.punt = true }
+            if r.err { res.err = true }
+            for o in r.outs { res.outs.push(o.clone()) }
+        }
+        return res
+    }
+    if n.op == "comma" {
+        let l = jq_eval(p.clone(), n.a, inp.clone())
+        let r = jq_eval(p.clone(), n.b, inp.clone())
+        let res = JqRes { outs: [], err: l.err || r.err, punt: l.punt || r.punt }
+        for v in l.outs { res.outs.push(v.clone()) }
+        for v in r.outs { res.outs.push(v.clone()) }
+        return res
+    }
+    if n.op == "alt" {
+        let l = jq_eval(p.clone(), n.a, inp.clone())
+        if l.punt { return l }
+        let kept: Vec<JqV> = []
+        for v in l.outs.clone() { if jq_truthy(v.clone()) { kept.push(v.clone()) } }
+        if kept.len() > 0 && !l.err { return jq_ok(kept) }
+        if l.err && kept.len() == 0 {
+            let rr = jq_eval(p.clone(), n.b, inp.clone())
+            return JqRes { outs: rr.outs.clone(), err: true, punt: rr.punt }
+        }
+        if kept.len() > 0 { return JqRes { outs: kept, err: l.err } }
+        return jq_eval(p.clone(), n.b, inp.clone())
+    }
+    if n.op == "and" || n.op == "or" {
+        let l = jq_eval(p.clone(), n.a, inp.clone())
+        if l.punt { return l }
+        let r = jq_eval(p.clone(), n.b, inp.clone())
+        if r.punt { return r }
+        let res = JqRes { outs: [], err: l.err || r.err }
+        for va in l.outs.clone() {
+            for vb in r.outs.clone() {
+                res.outs.push(.Bool(if n.op == "and" { jq_truthy(va.clone()) && jq_truthy(vb.clone()) } else { jq_truthy(va.clone()) || jq_truthy(vb.clone()) }))
+            }
+        }
+        return res
+    }
+    if n.op == "cmp" {
+        let l = jq_eval(p.clone(), n.a, inp.clone())
+        if l.punt { return l }
+        let r = jq_eval(p.clone(), n.b, inp.clone())
+        if r.punt { return r }
+        let res = JqRes { outs: [], err: l.err || r.err }
+        for va in l.outs.clone() {
+            for vb in r.outs.clone() {
+                let c = jq_cmp_val(va.clone(), vb.clone())
+                if c is .None { return jq_punt_res() }
+                let .Some(cv) = c else { return jq_punt_res() }
+                let t = if n.txt == "==" { cv == 0 } else if n.txt == "!=" { cv != 0 } else if n.txt == "<" { cv < 0 } else if n.txt == "<=" { cv <= 0 } else if n.txt == ">" { cv > 0 } else { cv >= 0 }
+                res.outs.push(.Bool(t))
+            }
+        }
+        return res
+    }
+    if n.op == "neg" {
+        let r = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [], err: r.err, punt: r.punt }
+        for v in r.outs.clone() {
+            if v.clone() is .Num(t) { res.outs.push(.Num(jq_num_neg(t.clone()))) } else { res.err = true }
+        }
+        return res
+    }
+    if n.op == "opt" {
+        let r = jq_eval(p.clone(), n.a, inp.clone())
+        return JqRes { outs: r.outs.clone(), err: false, punt: r.punt }
+    }
+    if n.op == "field" {
+        let base = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [], err: base.err, punt: base.punt }
+        for v in base.outs.clone() {
+            let got = jq_field_of(v.clone(), n.txt.clone())
+            if got is .Some(o) { res.outs.push(o.clone()) } else { res.err = true }
+        }
+        return res
+    }
+    if n.op == "index" {
+        let base = jq_eval(p.clone(), n.a, inp.clone())
+        let bounds = jq_eval(p.clone(), n.b, inp.clone())
+        if bounds.punt { return jq_punt_res() }
+        let res = JqRes { outs: [], err: base.err || bounds.err, punt: base.punt }
+        for v in base.outs.clone() {
+            for bv in bounds.outs.clone() {
+                let got = jq_index_of(v.clone(), bv.clone())
+                if got is .Some(o) { res.outs.push(o.clone()) } else { res.err = true }
+            }
+        }
+        return res
+    }
+    if n.op == "iter" {
+        let base = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [], err: base.err, punt: base.punt }
+        for v in base.outs.clone() {
+            match v.clone() {
+                .Arr(xs) => { for x in xs { res.outs.push(x.clone()) } },
+                .Obj(_, vs) => { for x in vs { res.outs.push(x.clone()) } },
+                _ => { res.err = true },
+            }
+        }
+        return res
+    }
+    if n.op == "slice" {
+        let base = jq_eval(p.clone(), n.a, inp.clone())
+        let res = JqRes { outs: [], err: base.err, punt: base.punt }
+        let lo = jq_slice_bound(p.clone(), n.b, inp.clone(), true)
+        let hi = jq_slice_bound(p.clone(), n.c, inp.clone(), false)
+        if lo.punt || hi.punt { return jq_punt_res() }
+        if lo.err || hi.err { res.err = true }
+        let lov = lo.outs.clone()
+        let hiv = hi.outs.clone()
+        for v in base.outs.clone() {
+            for lv in lov.clone() {
+                for hv in hiv.clone() {
+                    let got = jq_slice_of(v.clone(), lv, hv)
+                    if got is .Some(o) { res.outs.push(o.clone()) } else { res.err = true }
+                }
+            }
+        }
+        return res
+    }
+    if n.op == "call" { return jq_call(p.clone(), n.txt.clone(), n.a, n.c, inp.clone()) }
+    jq_punt_res()
+}
+
+/// `.name` on a value: the member, null on null or when absent, error (`None`) on anything else.
+priv fn jq_field_of(v: JqV, name: str) -> Option<JqV> {
+    match v.clone() {
+        .Null => .Some(.Null),
+        .Obj(ks, vs) => {
+            let got = jq_obj_get(ks.clone(), vs.clone(), name.clone())
+            if got is .Some(x) { return got }
+            .Some(.Null)
+        },
+        _ => .None,
+    }
+}
+
+/// `.[expr]` on a value with its bound value: string bounds act like fields, integral number bounds
+/// index arrays (negative from the end, out of range is null), null input stays null.
+priv fn jq_index_of(v: JqV, bound: JqV) -> Option<JqV> {
+    if v.clone() is .Null { return .Some(.Null) }
+    if bound.clone() is .Str(s) { return jq_field_of(v.clone(), s.clone()) }
+    if bound.clone() is .Num(t) {
+        let i = jq_num_to_i64(t.clone()) ?? return .None
+        if v.clone() is .Arr(xs) {
+            let len = xs.len().to_i64()
+            let at = if i < 0 { len + i } else { i }
+            if at < 0 || at >= len { return .Some(.Null) }
+            return .Some(xs[at.to_u64()].clone())
+        }
+        return .None
+    }
+    .None
+}
+
+/// Evaluates one slice bound node into zero or one bound values (`.Null` for absent), as a JqRes
+/// whose outs hold at most the one bound; errors and non-singleton outputs are reported, not hidden.
+priv fn jq_slice_bound(p: JqProg, idx: i64, inp: JqV, is_start: bool) -> JqRes {
+    if idx < 0 { return jq_one(JqV.Null) }
+    let r = jq_eval(p.clone(), idx, inp.clone())
+    if r.punt { return r }
+    if r.err || r.outs.len() != 1 { return JqRes { outs: [], err: true, punt: r.punt } }
+    let v = r.outs[0].clone()
+    if v.clone() is .Null { return jq_one(JqV.Null) }
+    if v.clone() is .Num(t) {
+        let f = jq_num_f64(t.clone()) ?? return jq_err_res()
+        if f != f.to_i64().to_f64() {
+            // Fractional bounds: start floors, end ceils (as jq 1.7 does).
+            let whole = f.to_i64().to_f64()
+            let adj = if is_start { if f < whole { whole - 1.0 } else { whole } } else { if f > whole { whole + 1.0 } else { whole } }
+            let it = jq_fmt_f64(adj) ?? return jq_err_res()
+            return jq_one(JqV.Num(it))
+        }
+        return jq_ok([v.clone()].to_vec())
+    }
+    jq_err_res()
+}
+
+/// `.[lo:hi]` on a value with bound values (already floored/ceiled where fractional).
+priv fn jq_slice_of(v: JqV, lo_b: JqV, hi_b: JqV) -> Option<JqV> {
+    if v.clone() is .Null { return .Some(.Null) }
+    let lo_v: i64 = if lo_b.clone() is .Null { 0 } else { jq_num_to_i64(jq_num_of(lo_b.clone())) ?? return .None }
+    let has_hi = !(hi_b.clone() is .Null)
+    let hi_v: i64 = if has_hi { jq_num_to_i64(jq_num_of(hi_b.clone())) ?? return .None } else { 0 }
+    if v.clone() is .Arr(xs) {
+        let len = xs.len().to_i64()
+        let lo = jq_clamp_bound(lo_v, len, 0)
+        let hi = if has_hi { jq_clamp_bound(hi_v, len, len) } else { len }
+        let out: Vec<JqV> = []
+        let j = lo
+        while j < hi { out.push(xs[j.to_u64()].clone()); j += 1 }
+        return .Some(.Arr(out))
+    }
+    if v.clone() is .Str(s) {
+        let len = jq_cp_len(s.clone()).to_i64()
+        let lo = jq_clamp_bound(lo_v, len, 0)
+        let hi = if has_hi { jq_clamp_bound(hi_v, len, len) } else { len }
+        if hi <= lo { return .Some(.Str("".clone())) }
+        return .Some(.Str(jq_cp_slice(s.clone(), lo.to_u64(), hi.to_u64())))
+    }
+    .None
+}
+
+/// A slice bound made absolute: negative counts from the end, then clamped into `0..len`.
+priv fn jq_clamp_bound(v: i64, len: i64, at_end: i64) -> i64 {
+    let x = v
+    if x < 0 { x += len }
+    if x < 0 { x = 0 }
+    if x > len { x = len }
+    let _ = at_end
+    x
+}
+
+/// Builtin calls. `map`, `select` and generator `first`/`last` need the filter, so they are special
+/// here; the rest work on the input value with at most one argument value.
+priv fn jq_call(p: JqProg, name: str, arg: i64, argc: i64, inp: JqV) -> JqRes {
+    if name == "map" && argc == 1 {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        let out: Vec<JqV> = []
+        let res = JqRes { outs: [], err: false }
+        for x in xs.clone() {
+            let r = jq_eval(p.clone(), arg, x.clone())
+            if r.punt { return jq_punt_res() }
+            if r.err { res.err = true }
+            for o in r.outs.clone() { out.push(o.clone()) }
+        }
+        res.outs = [JqV.Arr(out)]
+        return res
+    }
+    if name == "select" && argc == 1 {
+        let r = jq_eval(p.clone(), arg, inp.clone())
+        if r.punt { return r }
+        let res = JqRes { outs: [], err: r.err }
+        for o in r.outs.clone() { if jq_truthy(o.clone()) { res.outs.push(inp.clone()) } }
+        return res
+    }
+    if (name == "first" || name == "last") && argc == 1 {
+        let r = jq_eval(p.clone(), arg, inp.clone())
+        if r.punt { return r }
+        let res = JqRes { outs: [], err: r.err }
+        if r.outs.len() > 0 {
+            res.outs = [if name == "first" { r.outs[0].clone() } else { r.outs[r.outs.len() - 1].clone() }].to_vec()
+        }
+        return res
+    }
+    if argc > 1 { return jq_punt_res() }
+    let argvals: Vec<JqV> = if argc == 1 {
+        let r = jq_eval(p.clone(), arg, inp.clone())
+        if r.punt { return r }
+        if r.err {
+            let res = JqRes { outs: [], err: true }
+            return res
+        }
+        r.outs.clone()
+    } else { [] }
+    let res = JqRes { outs: [], err: false }
+    if argc == 0 {
+        let one = jq_builtin0(name.clone(), inp.clone())
+        if one.punt { return jq_punt_res() }
+        if one.err { res.err = true }
+        for o in one.outs.clone() { res.outs.push(o.clone()) }
+        return res
+    }
+    for av in argvals.clone() {
+        let one = jq_builtin1(name.clone(), inp.clone(), av.clone())
+        if one.punt { return jq_punt_res() }
+        if one.err { res.err = true }
+        for o in one.outs.clone() { res.outs.push(o.clone()) }
+    }
+    res
+}
+
+/// Zero-argument builtins on the input value.
+priv fn jq_builtin0(name: str, inp: JqV) -> JqRes {
+    if name == "keys" || name == "keys_unsorted" {
+        let sorted = name == "keys"
+        if inp.clone() is .Obj(ks, _) {
+            let list = ks.clone()
+            if sorted { list.sort() }
+            let out: Vec<JqV> = []
+            for k in list { out.push(.Str(k.clone())) }
+            return jq_one(JqV.Arr(out))
+        }
+        if inp.clone() is .Arr(xs) {
+            let out: Vec<JqV> = []
+            for j in 0..xs.len() { out.push(.Num("${j}")) }
+            return jq_one(JqV.Arr(out))
+        }
+        return jq_err_res()
+    }
+    if name == "length" {
+        match inp.clone() {
+            .Null => return jq_one(JqV.Num("0".clone())),
+            .Bool(_) => return jq_err_res(),
+            .Num(t) => return jq_one(JqV.Num(jq_num_abs(t.clone()))),
+            .Str(s) => return jq_one(JqV.Num("${jq_cp_len(s.clone())}")),
+            .Arr(xs) => return jq_one(JqV.Num("${xs.len()}")),
+            .Obj(ks, _) => return jq_one(JqV.Num("${ks.len()}")),
+        }
+    }
+    if name == "type" { return jq_one(JqV.Str(jq_typeof(inp.clone()))) }
+    if name == "values" {
+        if inp.clone() is .Null { return jq_ok([]) }
+        return jq_ok([inp.clone()].to_vec())
+    }
+    if name == "empty" { return jq_ok([]) }
+    if name == "not" { return jq_one(JqV.Bool(!jq_truthy(inp.clone()))) }
+    if name == "tostring" {
+        if inp.clone() is .Str(_) { return jq_ok([inp.clone()].to_vec()) }
+        let text = jq_render(inp.clone(), true, false, false, 2, 0)
+        let s: Option<str> = try { .Some(std.bytes.to_str(text.view_of())?) } catch { _ => .None }
+        if s is .Some(x) { return jq_one(JqV.Str(x.clone())) }
+        return jq_punt_res()
+    }
+    if name == "tojson" {
+        let text = jq_render(inp.clone(), true, false, false, 2, 0)
+        let s: Option<str> = try { .Some(std.bytes.to_str(text.view_of())?) } catch { _ => .None }
+        if s is .Some(x) { return jq_one(JqV.Str(x.clone())) }
+        return jq_punt_res()
+    }
+    if name == "tonumber" {
+        if inp.clone() is .Num(_) { return jq_ok([inp.clone()].to_vec()) }
+        if inp.clone() is .Str(s) {
+            let b = std.bytes.of_str(s.clone())
+            let at = std.json.skip_ws(b.view_of(), 0)
+            let num_o: Option<std.json.Number> = try { .Some(std.json.Number.from_json(b.view_of(), mut at)?) } catch { _ => .None }
+            let .Some(num) = num_o else { return jq_err_res() }
+            if std.json.skip_ws(b.view_of(), at) != b.len() { return jq_err_res() }
+            let norm = jq_num_norm(num.text.clone()) ?? return jq_err_res()
+            return jq_one(JqV.Num(norm))
+        }
+        return jq_err_res()
+    }
+    if name == "reverse" {
+        if inp.clone() is .Arr(xs) {
+            let out: Vec<JqV> = []
+            for j in 0..xs.len() { out.push(xs[xs.len() - 1 - j].clone()) }
+            return jq_one(JqV.Arr(out))
+        }
+        return jq_err_res()
+    }
+    if name == "sort" || name == "unique" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        let sorted = jq_sort_vals(xs.clone())
+        if sorted is .None { return jq_punt_res() }
+        let .Some(list) = sorted else { return jq_punt_res() }
+        if name == "sort" { return jq_one(JqV.Arr(list)) }
+        let out: Vec<JqV> = []
+        for v in list.clone() {
+            if out.len() == 0 { out.push(v.clone()); continue }
+            let e = jq_eq_val(out[out.len() - 1].clone(), v.clone())
+            if e is .None { return jq_punt_res() }
+            if e is .Some(false) { out.push(v.clone()) }
+        }
+        return jq_one(JqV.Arr(out))
+    }
+    if name == "add" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        let acc = JqV.Null
+        for x in xs.clone() {
+            let r = jq_add_two(acc.clone(), x.clone())
+            if r is .None { return jq_err_res() }
+            let .Some(v) = r else { return jq_err_res() }
+            acc = v.clone()
+        }
+        return jq_ok([acc.clone()].to_vec())
+    }
+    if name == "min" || name == "max" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        if xs.len() == 0 { return jq_one(JqV.Null) }
+        let best = xs[0].clone()
+        for j in 1..xs.len() {
+            let c = jq_cmp_val(xs[j].clone(), best.clone())
+            if c is .None { return jq_punt_res() }
+            let .Some(cv) = c else { return jq_punt_res() }
+            if (name == "min" && cv < 0) || (name == "max" && cv > 0) { best = xs[j].clone() }
+        }
+        return jq_ok([best.clone()].to_vec())
+    }
+    if name == "flatten" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let out: Vec<JqV> = []
+        jq_flatten_into(jq_arr_of(inp.clone()), mut out)
+        return jq_one(JqV.Arr(out))
+    }
+    if name == "first" || name == "last" {
+        if inp.clone() is .Arr(xs) {
+            if xs.len() == 0 { return jq_one(JqV.Null) }
+            return jq_ok([if name == "first" { xs[0].clone() } else { xs[xs.len() - 1].clone() }].to_vec())
+        }
+        return jq_err_res()
+    }
+    if name == "ascii_downcase" || name == "ascii_upcase" {
+        if inp.clone() is .Str(s) {
+            let b = std.bytes.Bytes.new()
+            for ch in std.bytes.of_str(s.clone()) {
+                if name == "ascii_downcase" {
+                    if ch >= 'A' && ch <= 'Z' { b.push_byte(ch + 32) } else { b.push_byte(ch) }
+                } else if ch >= 'a' && ch <= 'z' { b.push_byte(ch - 32) } else { b.push_byte(ch) }
+            }
+            let t: Option<str> = try { .Some(std.bytes.to_str(b.view_of())?) } catch { _ => return jq_punt_res() }
+            if t is .Some(x) { return jq_one(JqV.Str(x.clone())) }
+            return jq_punt_res()
+        }
+        return jq_err_res()
+    }
+    if name == "to_entries" {
+        if inp.clone() is .Obj(ks, vs) {
+            let fixed: Vec<JqV> = []
+            for j in 0..ks.len() { fixed.push(JqV.Obj(["key".clone(), "value".clone()].to_vec(), [JqV.Str(ks[j].clone()), vs[j].clone()].to_vec())) }
+            return jq_one(JqV.Arr(fixed))
+        }
+        return jq_err_res()
+    }
+    if name == "from_entries" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        let ks: Vec<str> = []
+        let vs: Vec<JqV> = []
+        for e in xs.clone() {
+            let pair: Option<(str, JqV)> = jq_entry_pair(e.clone())
+            if pair is .None { return jq_err_res() }
+            let .Some(pr) = pair else { return jq_err_res() }
+            jq_obj_set(mut ks, mut vs, pr.0.clone(), pr.1.clone())
+        }
+        return jq_one(JqV.Obj(ks, vs))
+    }
+    jq_punt_res()
+}
+
+/// One-argument builtins, with the argument already evaluated on the same input.
+priv fn jq_builtin1(name: str, inp: JqV, arg: JqV) -> JqRes {
+    if name == "has" {
+        if inp.clone() is .Obj(ks, _) && arg.clone() is .Str(s) {
+            return jq_one(JqV.Bool(jq_obj_get(ks.clone(), jq_obj_vals(inp.clone()), s.clone()) is .Some(_)))
+        }
+        if inp.clone() is .Arr(xs) && arg.clone() is .Num(t) {
+            let i = jq_num_to_i64(t.clone()) ?? return jq_err_res()
+            return jq_one(JqV.Bool(i >= 0 && i.to_u64() < xs.len()))
+        }
+        return jq_err_res()
+    }
+    if name == "contains" {
+        let r = jq_contains_val(inp.clone(), arg.clone())
+        if r is .None { return jq_punt_res() }
+        let .Some(b) = r else { return jq_punt_res() }
+        return jq_one(JqV.Bool(b))
+    }
+    if name == "join" {
+        if !(inp.clone() is .Arr(_)) { return jq_err_res() }
+        let sep_o: Option<str> = if arg.clone() is .Str(s0) { .Some(s0) } else { .None }
+        if sep_o is .None { return jq_err_res() }
+        let .Some(sep) = sep_o else { return jq_err_res() }
+        let xs = jq_arr_of(inp.clone())
+        let parts: Vec<str> = []
+        for x in xs.clone() {
+            match x.clone() {
+                .Null => parts.push("".clone()),
+                .Bool(b) => parts.push(if b { "true".clone() } else { "false".clone() }),
+                .Num(t) => parts.push(t.clone()),
+                .Str(s) => parts.push(s.clone()),
+                _ => return jq_err_res(),
+            }
+        }
+        return jq_one(JqV.Str(std.text.join(parts, jq_str_of(arg.clone()))))
+    }
+    if name == "split" {
+        if !(inp.clone() is .Str(_)) { return jq_err_res() }
+        if !(arg.clone() is .Str(_)) { return jq_err_res() }
+        let sep = jq_str_of(arg.clone())
+        for ch in std.bytes.of_str(sep.clone()) {
+            if ch == '.' || ch == '\\' || ch == '+' || ch == '*' || ch == '?' || ch == '(' || ch == ')' || ch == '|' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == '^' || ch == '$' { return jq_punt_res() }
+        }
+        let s = jq_str_of(inp.clone())
+        let out: Vec<JqV> = []
+        if sep == "" {
+            let b = std.bytes.of_str(s.clone())
+            let start: u64 = 0
+            for i in 0..b.len() {
+                if (b[i] & 0xC0) != 0x80 {
+                    if i > start { out.push(.Str(s[start..i].clone())) }
+                    start = i
+                }
+            }
+            if b.len() > start { out.push(.Str(s[start..].clone())) }
+            return jq_one(JqV.Arr(out))
+        }
+        let parts = s.split(sep.clone())
+        for part in parts { out.push(.Str(part.clone())) }
+        return jq_one(JqV.Arr(out))
+    }
+    if name == "startswith" || name == "endswith" {
+        if inp.clone() is .Str(s) && arg.clone() is .Str(s2) {
+            let t = if name == "startswith" { s.starts_with(s2.clone()) } else { s.ends_with(s2.clone()) }
+            return jq_one(JqV.Bool(t))
+        }
+        return jq_err_res()
+    }
+    jq_punt_res()
+}
+
+/// One `from_entries` element as a key/value pair (objects by key/value-ish fields, or a 2-array).
+priv fn jq_entry_pair(e: JqV) -> Option<(str, JqV)> {
+    if e.clone() is .Arr(xs) {
+        if xs.len() == 2 && xs[0].clone() is .Str(k) { return .Some((k.clone(), xs[1].clone())) }
+        return .None
+    }
+    if e.clone() is .Obj(ks, vs) {
+        let key: Option<str> = .None
+        let val: Option<JqV> = .None
+        for j in 0..ks.len() {
+            if key is .None && (ks[j] == "key" || ks[j] == "Key" || ks[j] == "k") && vs[j].clone() is .Str(s) { key = .Some(s.clone()) }
+            if val is .None && (ks[j] == "value" || ks[j] == "Value" || ks[j] == "v") { val = .Some(vs[j].clone()) }
+        }
+        if key is .Some(k) && val is .Some(v) { return .Some((k.clone(), v.clone())) }
+        return .None
+    }
+    .None
+}
+
+/// Sorting with jq's order, stable for equal values; `.None` when a comparison cannot be settled.
+priv fn jq_sort_vals(xs: Vec<JqV>) -> Option<Vec<JqV>> {
+    let items: Vec<JqMini> = []
+    for j in 0..xs.len() { items.push(JqMini { i: j, v: xs[j].clone() }) }
+    items.sort_by(|a: JqMini, b: JqMini| -> std.Ordering {
+        if a.i == b.i { return .Equal }
+        let c = jq_cmp_val(a.v.clone(), b.v.clone())
+        if c is .None { return .Equal }
+        let .Some(cv) = c else { return .Equal }
+        if cv != 0 { return if cv < 0 { .Less } else { .Greater } }
+        if a.i < b.i { .Less } else { .Greater }
+    })
+    // A comparison the closure could not settle returns Equal there; re-check neighbours honestly.
+    for j in 1..items.len() {
+        if jq_cmp_val(items[j - 1].v.clone(), items[j].v.clone()) is .None { return .None }
+    }
+    let out: Vec<JqV> = []
+    for it in items { out.push(it.v.clone()) }
+    .Some(out)
+}
+
+struct JqMini {
+    i: u64
+    v: JqV
+}
+
+/// Appends the flattened elements of `xs` (arrays all the way down) to `out`.
+priv fn jq_flatten_into(xs: Vec<JqV>, mut out: Vec<JqV>) {
+    for x in xs.clone() {
+        if x.clone() is .Arr(inner) { jq_flatten_into(inner.clone(), mut out) } else { out.push(x.clone()) }
+    }
+}

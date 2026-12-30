@@ -97,11 +97,22 @@ try:
                       ('rg yo f.txt', (0, 'yo\n', '')), ('cat f.txt | rg hi', (0, 'hi\n', '')), ('python -c "print(5)" | cat', (0, '5\n', '')), ('for i in 1 2; do echo $i | tr 1 9; done', (0, '9\n2\n', '')),
                       ('mkdir -p d/e && cp f.txt d/e && ls d/e && rm -r d', (0, 'f.txt\n', '')), ("ls -l f.txt | awk '{print $3, $4, $5}'", (0, 'Me Us 6\n', ''))):
         got = run(a, cmd, {'LOCALAPPDATA': os.path.join(top, 'local')}); check(cmd, got == want, got)
-    got = run(a, 'declare -A m; m[a]=1'); check('what needs Bash is refused', got[0] == 199 and 'associative arrays' in got[2], got)
+    got = run(a, 'declare -A m; m[a]=1; echo ${m[a]}'); check('associative arrays in the sandbox', got == (0, '1\n', ''), got)
+    got = run(a, 'getopts ab: o'); check('what needs Bash is refused', got[0] == 199 and 'unsupported builtin: getopts' in got[2], got)
     got = run(a, 'tar -czf f.tgz f.txt && tar -tzf f.tgz && mkdir -p x && tar -xzf f.tgz -C x && cat x/f.txt', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar', got == (0, 'f.txt\nhi\nyo\n', ''), got)
     got = run(a, 'gzip -k f.txt && ls && zcat f.txt.gz', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: gzip', got == (0, 'f.tgz\nf.txt\nf.txt.gz\ntmp\nx\nhi\nyo\n', ''), got)
     got = run(a, "printf 'zz\\n' | zstd -c | zstdcat", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: zstd', got == (0, 'zz\n', ''), got)
     got = run(a, 'tar --zstd -cf f.tar.zst f.txt && tar -tf f.tar.zst', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar --zstd', got == (0, 'f.txt\n', ''), got)
+    head = subprocess.run(['git', '-C', a[0], 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout
+    short = subprocess.run(['git', '-C', a[0], 'rev-parse', '--short', 'HEAD'], capture_output=True, text=True).stdout
+    br = subprocess.run(['git', '-C', a[0], 'branch', '--show-current'], capture_output=True, text=True).stdout
+    got = run(a, 'git status --short', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: status clean', got[0] == 0 and got[1].splitlines() == [x for x in got[1].splitlines() if x.startswith('??')], got)
+    got = run(a, 'git rev-parse HEAD', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: rev-parse HEAD', got == (0, head, ''), got)
+    got = run(a, 'git branch --show-current', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: branch --show-current', got == (0, br, ''), got)
+    got = run(a, 'git log --oneline -1', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: log --oneline', got == (0, short.strip() + ' first\n', ''), got)
+    got = run(a, 'echo more >> f.txt; git status --short', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('git in the sandbox: status modified', got[0] == 0 and ' M f.txt' in got[1] and all(x.startswith('??') or x == ' M f.txt' for x in got[1].splitlines()), got)
+    got = run(a, "echo '{\"a\":7}' | jq -c .a", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('jq in the sandbox: pipe', got == (0, '7\n', ''), got)
+    got = run(a, "echo '{\"a\":7}' > j.json; jq -c .a j.json; rm j.json", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('jq in the sandbox: file', got == (0, '7\n', ''), got)
     out = os.path.join(top, 'out.txt')
     for cmd in (f"echo bad > '{slashes(out)}'", f"cp f.txt '{slashes(out)}'"):
         got = run(a, cmd); check('nothing is written outside: ' + cmd[:8], got[0] != 0 and not os.path.exists(out), got)

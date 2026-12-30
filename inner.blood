@@ -54,7 +54,7 @@ priv fn source_path(ctx: Ctx, name: str) -> str needs { std.sys.Fs } fails { Ski
 pub fn run_inner(ctx: Ctx, args: Vec<str>, s: Step, mut st: State, mut input: Input, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let .Some(i) = inner_of(ctx, args, st)? else { if !st.deaf { fail Skip { why: "source of a file that is not there: ${args[args.len() - 1]}" } }; st.code = 1; return }
     if i.list.len() == 0 { st.code = 0; return }
-    if !all_known(i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
+    if !all_known_ctx(ctx, i.list) || (ctx.sh.client != 0 && loops(i.list)) { fail Skip { why: "${args[0]} of what writes or starts programs, in this place" } }
     let outer = enter(i, s, mut st)
     run_list(ctx, i.list, mut st, mut input, "$tag-s", mut out)?
     leave(i, outer, mut st)
@@ -228,7 +228,12 @@ pub fn shown_folder(ctx: Ctx, args: Vec<str>) -> str needs { std.sys.Fs, Info } 
         if !a.starts_with("-") || a.len() < 2 { fail Skip { why: "pwd $a" } }
         for c in std.bytes.of_str(a)[1..] { if c != 'L' && c != 'P' && c != 'W' { fail Skip { why: "pwd $a" } }; how = c }
     }
-    if how == 'L' { return where_now(ctx)? }
+    if how == 'L' {
+        let at = where_now(ctx)?
+        // Git's pwd prints the logical folder with its first separator as given and `/` for the rest.
+        if at.len() > 3 && (at.byte(2) == '\\' || at.byte(2) == '/') { let head = at[..3].clone(); let tail = at[3..].clone().replace("\\", "/"); return "$head$tail" }
+        return at.replace("\\", "/")
+    }
     let room = std.buf.filled<u8>(3_100, 0)
     let n = Info.real(std.bytes.of_str(ctx.cwd.replace("/", "\\")), mut std.buf.slice_mut<u8>(mut room, 0, 3_100))
     if n == 0 { fail Skip { why: "pwd of an odd folder" } }

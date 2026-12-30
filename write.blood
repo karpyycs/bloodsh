@@ -510,7 +510,7 @@ priv fn bash_does(ctx: Ctx, script: str, cwd: str, mut st: State, tag: str, mut 
 const NESTED: str = "a program or a write inside $$(...)"
 
 /// Those we have ourselves that only read, are no part of Bash and never start anything: Git has them as programs.
-const REAL: [str; 43] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc"]
+const REAL: [str; 44] = ["base64", "xxd", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "tac", "paste", "join", "fold", "expand", "seq", "uniq", "wc", "jq"]
 
 /// Whether Git's own program can take over a step that ours can't do. Only for a shell: over MCP Bash has a way of its own.
 priv fn has_real(ctx: Ctx, s: Step) -> bool needs { std.sys.Fs } {
@@ -698,11 +698,13 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     if st.exits { s.push("set -e; ") }
     if st.sure { s.push("set -u; ") }
     if st.whole_pipe { s.push("set -o pipefail; ") }
+    if st.trap_exit is .Some(t) { s.push("trap -- ${in_quotes(t.clone())} EXIT; ") }
     s
 }
 
 /// `$?` as it is. Before `&&` it does not end a line with `set -e`.
 priv fn with_code(st: State) -> str {
+    let head = if st.trap_exit is .Some(t) { "trap -- ${in_quotes(t.clone())} EXIT; " } else { "" }
     if st.tells && st.each.len() > 0 && (st.each.len() > 1 || st.each[0] != 0 || st.code != 0) {
         // The same pipeline once more, which does nothing but end like it.
         let all: Vec<str> = []
@@ -712,9 +714,9 @@ priv fn with_code(st: State) -> str {
         let worst = last
         if st.whole_pipe { for c in st.each { if c != 0 { worst = c } } }
         if (worst == 0) != (st.code == 0) { s = "! $s" }
-        return if st.code == 0 { "$s || :; " } else { "$s && :; " }
+        return if st.code == 0 { "$head$s || :; " } else { "$head$s && :; " }
     }
-    if st.code != 0 { "(exit ${st.code}) && :; " } else { "" }
+    if st.code != 0 { "$head(exit ${st.code}) && :; " } else { head }
 }
 
 /// What the first `n` steps of a pipeline printed, for Bash to go on with, and how they ended if that counts.
@@ -1989,7 +1991,7 @@ pub fn quoted_name(ctx: Ctx, n: str) -> Option<str> {
 
 /// `mkdir`, `rmdir`, `touch`, `rm`, `cp`, `mv` and `sed -i`. First everything is checked, then done. Returns what it
 /// has to complain about.
-priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) -> str needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+priv fn write_tool(ctx: Ctx, args: Vec<str>, mut g: Got) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if args[0] == "sed" { sed_in_place(ctx, args, mut g)?; return "" }
     let said = ""
     let flags = ""
@@ -2152,11 +2154,22 @@ priv fn all_in(dir: str, mut files: Vec<str>, mut dirs: Vec<str>) needs { std.sy
 }
 
 /// `sed -i 's/a/b/' f`: each file on its own. Files with Windows line ends are the real one's.
-priv fn sed_in_place(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+priv fn sed_in_place(ctx: Ctx, args: Vec<str>, mut g: Got) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let a: Vec<str> = []
     let seen = false
     for x in args { if x == "-i" && !seen { seen = true } else if x.starts_with("-i") { fail Skip {} } else { a.push(x.clone()) } }
-    if !seen || !sed_reads(a) { fail Skip {} }
+    if !seen { fail Skip {} }
+    if !sed_reads(a) {
+        // The mini sed declines this script: the real one edits in place itself. It is marked written
+        // first, so a failure partway cannot rerun it over its own edits.
+        for x in args.clone() { if x == "-" { fail Skip {} } }
+        g.wrote = true
+        let exe0 = "${ctx.sh.unix}\\sed.exe"
+        let exe = bloody_exe(ctx, exe0.clone())
+        let o = spawn_keep(ctx, exe.clone(), args.clone(), std.bytes.Bytes.new(), .None, "sed")?
+        if o.code != 0 || o.err != "" { fail Skip { why: fixed_sed_name(move o, exe).err } }
+        return
+    }
     let from: u64 = 1
     let given = false
     while from < a.len() && a[from].starts_with("-") { if a[from] == "-e" { given = true; from += 1 }; from += 1 }
