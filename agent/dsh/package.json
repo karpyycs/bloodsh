@@ -1,6 +1,6 @@
 {
   "name": "bloodsh-dsh-shell",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "bloodsh as the shell of DSH on Windows",
   "private": true,
   "type": "module",
