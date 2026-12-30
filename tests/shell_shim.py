@@ -215,9 +215,10 @@ def claude():
     win = d.replace('/', '\\')
     for c in ('ls -la', 'pwd', 'echo $PWD', 'env | grep ^PWD$', 'pwd -PW >| cwdfile; cat cwdfile'):
         same(['-c', wrap(c)], env={'PWD': win})
-    stop_host(); run(SH, ['-c', 'echo'], env={'PWD': win})
+    e_named = {'PWD': win, 'BLOODSH_QUICK': 'only'}
+    stop_host(); run(SH, ['-c', 'echo'], env=e_named)
     with Watch(os.getpid(), host()) as seen:
-        r = run(SH, ['-c', wrap('ls -la')], env={'PWD': win})
+        r = run(SH, ['-c', wrap('ls -la')], env=e_named)
     check('claude: a named PWD needs no Bash', not seen.seen and seen.n > 5 and r[0] == 0, (seen.seen, seen.n, r[0], r[2][:200]))
     same(['-c', '-l', 'echo hi'])
     # What it does when it has no snapshot, first with another folder to go to. `-l` makes that Bash's, unless there may be none.
