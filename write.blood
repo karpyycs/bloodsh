@@ -1475,14 +1475,20 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 for name in own.shared {
                     let raw = value(own, name) ?? continue
                     if name == "PATH" && own.path != "" { env.push("PATH=${own.path}"); continue }
-                    let val = if git { raw.clone() } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
+                    let val = if git { raw.clone() } else if name == "PATH" && raw.starts_with("/") { new_path(here, own.clone(), raw.clone())? } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
                     env.push("$name=$val")
+                }
+                // A plain `PATH=...` (not exported) still decides where the next program is found.
+                if own.path != "" {
+                    let have_path = false
+                    for e in env { if e.starts_with("PATH=") { have_path = true } }
+                    if !have_path { env.push("PATH=${own.path}") }
                 }
                 let trace_sets: Vec<str> = []
                 for w in q.sets {
                     let v = one(here, w.word.bits, mut own, tag)?
                     trace_sets.push("${w.name}=$v")
-                    let val = if git { v.clone() } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
+                    let val = if git { v.clone() } else if w.name == "PATH" { new_path(here, own.clone(), v.clone())? } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
                     env.push("${w.name}=$val")
                 }
                 let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
@@ -1499,7 +1505,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                     if e.pathless { fail Skip { why: "env -u PATH" } }
                     // Taking a variable away is its name alone in `env` here; setting one keeps even an empty value.
                     for u in e.unsets.clone() { env.push(u.clone()) }
-                    for x in env_entries(e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                    for x in env_entries(here, own.clone(), e.assigns.clone(), git, fast)? { env.push(x.clone()) }
                     args = e.cmd.clone()
                 }
                 if args.len() > 3 && args[0] == "timeout" && args[2] == "env" {
@@ -1512,7 +1518,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                     if e.pathless { fail Skip { why: "env -u PATH" } }
                     if e.cmd.len() > 0 {
                         for u in e.unsets.clone() { env.push(u.clone()) }
-                        for x in env_entries(e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                        for x in env_entries(here, own.clone(), e.assigns.clone(), git, fast)? { env.push(x.clone()) }
                         let head: Vec<str> = [args[0].clone(), args[1].clone()]
                         args = head
                         for c in e.cmd.clone() { args.push(c.clone()) }
@@ -1683,7 +1689,7 @@ priv fn quotes_of(ctx: Ctx) -> Option<(str, str)> {
 }
 
 /// What Bash says of a program that is not there, and `$?`. None when there is one, or it is not certain.
-priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs } fails { Skip } {
+priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let name = fixed(s.words[0]) ?? return .None
     if name == "timeout" && s.words.len() > 2 && time_of(s) is .Some(_) {
         // Only a plain name: `./x` may be there and be no program.
@@ -1720,6 +1726,18 @@ priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.
     }
     let sh = ctx.sh.clone()
     if st.path != "" { sh.direct = with_vars(sh.direct, ["PATH=${st.path}"]) }
+    // A `PATH=...` in front of the command is where it is looked for.
+    let has_path = false
+    for w in s.sets { if w.name == "PATH" && w.how == 0u8 && !w.bare { has_path = true } }
+    if has_path {
+        let look_st = st.clone()
+        for w in s.sets {
+            if w.how != 0u8 || w.bare { continue }
+            let v = one(ctx, w.word.bits, mut look_st, "missing")?
+            if w.name == "PATH" { let converted = new_path(ctx, look_st.clone(), v.clone())?; sh.direct = with_vars(sh.direct, ["PATH=$converted"]) }
+            set_raw(mut look_st, w.name.clone(), v)
+        }
+    }
     let path = of_vars(sh.direct, "PATH") ?? return .None
     for dir in path.split(";") {
         if dir == "" { continue }
@@ -1754,12 +1772,12 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
 }
 
 /// `env` assignments as entries for a program's own environment, valued as `sets` values are.
-priv fn env_entries(assigns: Vec<str>, git: bool, fast: bool) -> Vec<str> needs { std.sys.Fs, Info } fails { Skip } {
+priv fn env_entries(ctx: Ctx, st: State, assigns: Vec<str>, git: bool, fast: bool) -> Vec<str> needs { std.sys.Fs, Info } fails { Skip } {
     let out: Vec<str> = []
     for a in assigns {
         let at = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
         let v = a[at + 1..].clone()
-        let val = if git { v.clone() } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
+        let val = if git { v.clone() } else if a[..at].clone() == "PATH" { new_path(ctx, st.clone(), v.clone())? } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
         out.push("${a[..at].clone()}=$val")
     }
     out

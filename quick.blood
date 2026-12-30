@@ -1824,19 +1824,27 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     // Bash expands the command's words before the assignments in front of it take effect.
     let pre_args = expand(ctx, s.words, mut st, tag)?
     let saved: Vec<(str, Option<str>, bool)> = []
-    for w in s.sets {
-        if w.how != 0u8 || w.bare || w.name == "PATH" || w.name.starts_with("BLOODSH_") { fail Skip {} }
-        let v = one(ctx, w.word.bits, mut st, tag)?
-        if st.xtrace { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
-        let seen = has(saved_names(saved.clone()), w.name.clone())
-        if !seen { saved.push((w.name.clone(), raw_value(st, w.name.clone()), has(st.shared, w.name.clone()))) }
-        set_raw(mut st, w.name.clone(), v)
-        if !has(st.shared, w.name.clone()) { st.shared.push(w.name.clone()) }
-    }
+    let saved_path = st.path.clone()
+    // A set that fails partway through must leave nothing of the earlier ones behind.
+    let looped = try {
+        for w in s.sets {
+            if w.how != 0u8 || w.bare || w.name.starts_with("BLOODSH_") || is_assoc(st, w.name.clone()) { fail Skip {} }
+            let v = one(ctx, w.word.bits, mut st, tag)?
+            let converted = if w.name == "PATH" { new_path(ctx, st, v.clone())? } else { "" }
+            if st.xtrace { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
+            let seen = has(saved_names(saved.clone()), w.name.clone())
+            if !seen { saved.push((w.name.clone(), raw_value(st, w.name.clone()), has(st.shared, w.name.clone()))) }
+            if w.name == "PATH" { st.path = converted }
+            set_raw(mut st, w.name.clone(), v)
+            if !has(st.shared, w.name.clone()) { st.shared.push(w.name.clone()) }
+        }
+        true
+    } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); st.path = saved_path.clone(); fail Skip { late, lost, why } } }
     let bare = s.clone()
     bare.sets = []
-    let done = try { run_known_inner(ctx, bare, mut st, mut input, sorted, tag, .Some(pre_args), mut out)?; true } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); fail Skip { late, lost, why } } }
+    let done = try { run_known_inner(ctx, bare, mut st, mut input, sorted, tag, .Some(pre_args), mut out)?; true } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); st.path = saved_path.clone(); fail Skip { late, lost, why } } }
     restore_inline(mut st, saved)
+    st.path = saved_path
 }
 priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, pre: Option<Vec<str>>, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if s.words.len() == 0 {

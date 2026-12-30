@@ -484,7 +484,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
                 p.saw = false
                 if !ends_word(b, p.i) { w = word_of(b, mut p, depth)? }
                 if p.saw && (s.shared || s.own) { fail Skip {} }
-                if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) { fail Skip { why: "a change of $name" } }
+                if name != "IFS" && !may_set(name) && !(s.shared && may_share(name)) && !(name == "PATH" && !more && !s.own) { fail Skip { why: "a change of $name" } }
                 for x in w.bits { if x is .Text { s: t, live } { if live && t.contains("~") { fail Skip {} } } }
                 s.sets.push(Set { name, word: w, how: if more { 4u8 } else { 0u8 } })
                 continue

@@ -178,7 +178,8 @@ static int setup_is_daemon(HANDLE p) {
                 if (text[i] == L'-' && text[i + 1] == L'-' && text[i + 2] == L'd' && text[i + 3] == L'a' &&
                     text[i + 4] == L'e' && text[i + 5] == L'm' && text[i + 6] == L'o' && text[i + 7] == L'n') {
                     wchar_t after = i + 8 < n ? text[i + 8] : L'\0';
-                    if (after == L'\0' || after == L' ' || after == L'\"' || after == L'\t') { has = 1; break; }
+                    int before = i > 0 && (text[i - 1] == L' ' || text[i - 1] == L'\t' || text[i - 1] == L'"');
+                    if (before && (after == L'\0' || after == L' ' || after == L'\"' || after == L'\t')) { has = 1; break; }
                 }
             }
         }

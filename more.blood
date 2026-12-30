@@ -641,7 +641,7 @@ priv fn real_path(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } 
     .None
 }
 
-/// `which x` and `command -v x`: the first in PATH, written as Bash does.
+/// `which x`, `which -a x` and `command -v x`: the first in PATH (every one with `-a`), written as Bash does.
 priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     let ask = args[0] == "command"
     if args.len() < 2 { return .None }
@@ -650,17 +650,41 @@ priv fn which(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     let hit = false
     let gone: u64 = 0
     let from: u64 = if ask { 2 } else { 1 }
-    for name in args[from..] {
+    let all = false
+    let seen = false
+    let names: Vec<str> = []
+    let idx: u64 = from
+    while idx < args.len() {
+        let a = args[idx].clone()
+        idx += 1
+        if !ask && !seen && a == "--" { seen = true; continue }
+        if !ask && !seen && a.len() > 1 && a.starts_with("-") {
+            let only = true
+            for c in std.bytes.of_str(a)[1..] { if c != 'a' { only = false } }
+            if only { all = true; continue }
+        }
+        names.push(a)
+    }
+    if names.len() == 0 { return .None }
+    for name in names {
         if name.len() == 0 || name.starts_with("-") { return .None }
         for c in std.bytes.of_str(name) { if !(letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' || c == '+') { return .None } }
         let mine = false
         if ask { for b in BUILTINS { if b == name { mine = true } } }
         if mine { s.push("$name\n"); hit = true; continue }
         if ask { for w in ["if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done", "case", "esac", "in", "function", "select", "time", "coproc", "mapfile", "readarray", "shopt", "suspend", "times", "trap", "typeset", "ulimit", "umask", "unalias", "unset", "."] { if name == w { return .None } } }
-        let .Some(p) = path_of(ctx, name, ask) else { return .None }
-        if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask {
-            gone += 1
-            err.push("which: no $name in (${unix_path(ctx, of_vars(ctx.sh.direct, "PATH") ?? return .None, true) ?? return .None})\n")
+        if all {
+            let .Some(list) = path_of_all(ctx, name) else { return .None }
+            if list.len() > 0 { for p in list { s.push("$p\n"); hit = true } } else if !ask {
+                gone += 1
+                err.push("which: no $name in (${unix_path(ctx, of_vars(ctx.sh.direct, "PATH") ?? return .None, true) ?? return .None})\n")
+            }
+        } else {
+            let .Some(p) = path_of(ctx, name, ask) else { return .None }
+            if p.len() > 0 { s.push("$p\n"); hit = true } else if !ask {
+                gone += 1
+                err.push("which: no $name in (${unix_path(ctx, of_vars(ctx.sh.direct, "PATH") ?? return .None, true) ?? return .None})\n")
+            }
         }
     }
     let out = std.bytes.Bytes.new()
@@ -731,6 +755,34 @@ priv fn path_of(ctx: Ctx, name: str, ask: bool) -> Option<str> needs { std.sys.F
     .Some("")
 }
 
+/// Every match in PATH, in order, duplicates included, as `which -a` prints them. Empty when nowhere;
+/// `None` when Bash should say.
+priv fn path_of_all(ctx: Ctx, name: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let git = folder(folder(ctx.sh.unix))
+    let ending = name_ending(name)
+    let out: Vec<str> = []
+    for e in ctx.sh.direct {
+        if !e.starts_with("PATH=") { continue }
+        for dir in e[5..].clone().split(";") {
+            if dir.len() == 0 { continue }
+            let p = dir.replace("\\", "/")
+            if p.ends_with("/") { p = p[..p.len() - 1].clone() }
+            let there = "$p/$name"
+            let hit = false
+            if std.sys.Fs.exists(there) catch { _ => false } {
+                if is_script(there) { hit = true } else if is_file(there) && ending == "exe" { hit = true }
+            } else if std.sys.Fs.exists("$there.exe") catch { _ => false } { hit = true }
+            if !hit { continue }
+            let b = std.bytes.of_str(p)
+            if p.ends_with("/") || p.contains("//") || b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' { return .None }
+            let low = std.text.ascii_lower_str(p)
+            let g = std.text.ascii_lower_str(git).replace("\\", "/")
+            if low == g { return .None }
+            out.push("${unix_path(ctx, p, false) ?? return .None}/$name")
+        }
+    }
+    .Some(out)
+}
 /// Only as long as the whole line may take.
 priv fn sleep(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Clock, Info } fails { Skip } {
     if args.len() < 2 { fail Skip {} }
