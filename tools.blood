@@ -626,8 +626,11 @@ pub fn spawn_keep(ctx: Ctx, exe: str, args: Vec<str>, input: std.bytes.Bytes, fe
         let had = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { kind, .. } => { if !(kind is .Denied) { fail Skip { late: kind is .TimedOut } }; .None } }
         if had is .Some(r) {
             if r.truncated { fail Skip {} }
+            let outb = std.bytes.Bytes.from_vec(r.stdout.clone())
             let errt = lossy_bytes(std.bytes.Bytes.from_vec(r.stderr.clone()))
-            return Out { data: std.bytes.Bytes.from_vec(r.stdout.clone()), code: exit_code(r.status), err: errt.clone(), mix: errt, bloody: bundled }
+            // Merged (2>&1) output must not lose what the program printed to stdout.
+            let mix = if errt != "" && outb.len() > 0 { "${lossy_bytes(outb.clone())}$errt" } else { errt.clone() }
+            return Out { data: move outb, code: exit_code(r.status), err: errt, mix, bloody: bundled }
         }
     }
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
@@ -643,7 +646,8 @@ pub fn spawn_keep(ctx: Ctx, exe: str, args: Vec<str>, input: std.bytes.Bytes, fe
         std.sys.Fs.read_into("$log.err", mut errb)?
     } catch { _ => fail Skip {} }
     let errt = lossy_bytes(errb)
-    Out { data: move outb, code, err: errt.clone(), mix: errt, bloody: bundled }
+    let mix = if errt != "" && outb.len() > 0 { "${lossy_bytes(outb.clone())}$errt" } else { errt.clone() }
+    Out { data: move outb, code, err: errt, mix, bloody: bundled }
 }
 
 /// `sed` as a step: the mini built-in where it reaches, else the real sed (Git's, or `bsed` in

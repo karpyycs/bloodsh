@@ -698,11 +698,13 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     if st.exits { s.push("set -e; ") }
     if st.sure { s.push("set -u; ") }
     if st.whole_pipe { s.push("set -o pipefail; ") }
+    if st.trap_exit is .Some(t) { s.push("trap -- ${in_quotes(t.clone())} EXIT; ") }
     s
 }
 
 /// `$?` as it is. Before `&&` it does not end a line with `set -e`.
 priv fn with_code(st: State) -> str {
+    let head = if st.trap_exit is .Some(t) { "trap -- ${in_quotes(t.clone())} EXIT; " } else { "" }
     if st.tells && st.each.len() > 0 && (st.each.len() > 1 || st.each[0] != 0 || st.code != 0) {
         // The same pipeline once more, which does nothing but end like it.
         let all: Vec<str> = []
@@ -712,9 +714,9 @@ priv fn with_code(st: State) -> str {
         let worst = last
         if st.whole_pipe { for c in st.each { if c != 0 { worst = c } } }
         if (worst == 0) != (st.code == 0) { s = "! $s" }
-        return if st.code == 0 { "$s || :; " } else { "$s && :; " }
+        return if st.code == 0 { "$head$s || :; " } else { "$head$s && :; " }
     }
-    if st.code != 0 { "(exit ${st.code}) && :; " } else { "" }
+    if st.code != 0 { "$head(exit ${st.code}) && :; " } else { head }
 }
 
 /// What the first `n` steps of a pipeline printed, for Bash to go on with, and how they ended if that counts.

@@ -190,7 +190,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
             let fine = try { run_list(ctx, list, mut st, mut input, "", mut out)?; true } catch { Skip { late: l, .. } => { if l { late = true }; l } }
             if fine {
                 flush_early(mut st, mut out)
-                run_trap(ctx, mut st, mut input, mut out)
+                if rest == "" { run_trap(ctx, mut st, mut input, mut out) }
                 flush_early(mut st, mut out)
                 return Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, bloody: st.bloody_used, apart: st.errs.clone(), why: because, args: st.args.clone() }
             }
@@ -211,7 +211,7 @@ pub fn quick_with(sh: Shell, job: Job, zero: Option<str>, args: Vec<str>, move i
         } else if l { late = true } else { fail Skip { why } }
     } }
     flush_early(mut st, mut out)
-    run_trap(ctx, mut st, mut input, mut out)
+    if rest == "" { run_trap(ctx, mut st, mut input, mut out) }
     flush_early(mut st, mut out)
     Out { data: move out, code: st.code, late, rest, cwd: st.cwd.clone(), wrote, bloody: st.bloody_used, apart: st.errs.clone(), why: because, args: st.args.clone() }
 }
@@ -1079,6 +1079,7 @@ priv fn assoc_remove_key(mut st: State, name: str, key: str) {
         if !(st.apairs[j * 3] == name && st.apairs[j * 3 + 1] == key) { pairs.push(st.apairs[j * 3].clone()); pairs.push(st.apairs[j * 3 + 1].clone()); pairs.push(st.apairs[j * 3 + 2].clone()) }
     }
     st.apairs = pairs
+    if !has(st.dirty, name.clone()) { st.dirty.push(name.clone()) }
 }
 
 /// The key an associative subscript stands for: a single-quoted one literally, any other as a word

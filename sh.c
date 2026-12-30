@@ -432,7 +432,7 @@ static int root_folder(wchar_t *dir, DWORD room) {
     static int ready;
     if (ready) { if (room <= wcslen(cache)) return 0; wcscpy(dir, cache); return 1; }
     if (room > 600 || !our_folder(dir, room)) return 0;
-    if (there(wcscat(wcscpy(up, dir), L"bloodsh.exe"))) return 1;
+    if (there(wcscat(wcscpy(up, dir), L"bloodsh.exe"))) { if (wcslen(dir) < 640) wcscpy(cache, dir), ready = 1; return 1; }
     size_t n = wcslen(dir) - 1;
     while (n && dir[n - 1] != '\\') n--;
     if (n && there(wcscat(wcsncat(wcscpy(up, L""), dir, n), L"bloodsh.exe"))) dir[n] = 0;

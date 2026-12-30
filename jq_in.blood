@@ -401,7 +401,7 @@ priv fn jq_num_norm(text: str) -> Option<str> {
     let zeros = ""
     let z: u64 = 0
     while z < (0 - adj - 1).to_u64() { zeros.push("0"); z += 1 }
-    .Some("$sign${sign}0.${zeros}$digits".clone())
+    .Some("${sign}0.${zeros}$digits".clone())
 }
 
 /// The f64 a number text stands for, or `.None` when it does not parse.

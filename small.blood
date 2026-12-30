@@ -184,7 +184,7 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
         let named = ctx.sh.named.replace("\\", "/")
         let low = std.text.ascii_lower_str(named.clone())
         let here = std.text.ascii_lower_str(ctx.cwd.replace("\\", "/"))
-        let there = if low.len() > 2 && low.byte(0) == '/' && letter(low.byte(1)) && low.byte(2) == '/' { "${low[..1]}:${low[2..]}" } else { low.clone() }
+        let there = if low.len() > 2 && low.byte(0) == '/' && letter(low.byte(1)) && low.byte(2) == '/' { "${low[1..2]}:${low[2..]}" } else { low.clone() }
         if there == here { return ctx.sh.named.clone() }
         // `/tmp` is how Git Bash spells the temporary folder.
         if low == "/tmp" || low.starts_with("/tmp/") {

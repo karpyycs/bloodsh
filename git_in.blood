@@ -725,7 +725,8 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
                 out.push_str("$letter\t${fd.path.clone()}\n")
             }
         }
-        return .Some(Out { data: move out, code: 0, err: errt.clone(), mix: errt.clone() })
+        let mix = if errt == "" { "" } else { "$errt${(try out.to_str()).ok() ?? ""}" }
+        return .Some(Out { data: move out, code: 0, err: errt, mix })
     }
     // Patch: one file at a time, exactly as git prints it.
     for j in 0..fds.len() {
@@ -752,5 +753,6 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
         let patch = git.diff.format_file_patch(fd.path.clone(), fd.old_mode, fd.new_mode, fd.old_oid, new_oid_use, old_data.view_of(), new_data.view_of(), 3)
         out.push_bytes(patch.view_of())
     }
-    .Some(Out { data: move out, code: 0, err: errt.clone(), mix: errt.clone() })
+    let mix = if errt == "" { "" } else { "$errt${(try out.to_str()).ok() ?? ""}" }
+    .Some(Out { data: move out, code: 0, err: errt, mix })
 }

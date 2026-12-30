@@ -230,13 +230,13 @@ def claude():
 
 def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
-    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
-    OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"')]
+    OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>', 
@@ -884,6 +884,9 @@ def git_in():
     DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff'], ['diff', '--cached']]
     for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
         for a in DIRTY: both(a, cwd)
+    # 2>&1: the CRLF warnings and the diff itself both survive the merge.
+    G('config', 'core.autocrlf', 'true')
+    same(['-c', 'git diff 2>&1'], cwd=repo); same(['-c', 'git diff --name-only 2>&1'], cwd=repo)
     at = '/' + repo[0].lower() + repo[2:].replace('\\', '/')
     same(['-c', f'git -C {at} status --short'], cwd=d)
     # In strict mode the known forms need no Bash at all (answers computed with Git Bash beforehand).
@@ -938,7 +941,7 @@ def jq_in():
         (["-c", "."], b'{"a":7}'), (["-c", ".a"], b'{"a":7}'), (["."], b'[1,2]'),
         (["-r", ".a"], b'{"a":"hi"}'), (["-S", "."], b'{"b":1,"a":2}'),
         (["--tab", "."], b'{"a":[1]}'), (["--indent", "4", "."], b'{"a":[1]}'), (["--indent=0", "."], b'{"a":1}'),
-        (["-n", "-c", "1,2"], b'ignored'), (["-s", "-c", "."], b'1 2 3'), (["-s", "-c", "length"], b'1 2'),
+        (["-n", "-c", "1,2"], b'ignored'), (["-s", "-c", "."], b'1 2 3'), (["-s", "-c", "length"], b'1 2'), (["-c", "."], b'-0.5'), (["-c", "."], b'-0.001'), (["-c", "."], b'-0.0000001'),
         (["-c", ".foo.bar"], b'{"foo":{"bar":9}}'), (["-c", ".foo"], b'{}'), (["-c", ".foo"], b'null'),
         (["-c", ".[0]"], b'[10,20]'), (["-c", ".[-1]"], b'[10,20]'), (["-c", ".[10]"], b'[10]'),
         (["-c", ".[]"], b'[1,2]'), (["-c", ".[]"], b'{"b":1,"a":2}'), (["-c", ".[1:3]"], b'[0,1,2,3,4]'),
@@ -1003,6 +1006,11 @@ def jq_in():
             check(f'jq_in strict: {cmd}', got == wants[cmd], (got, wants[cmd]))
         time.sleep(1.5)
     check('jq_in strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # 2>&1 keeps both streams: the values jq printed, then its error.
+    mg = subprocess.run([BGen, '-c', '.[] , error'], input=b'[1,2]\n', capture_output=True, timeout=60, cwd=d)
+    want_m = (mg.returncode, mg.stdout + mg.stderr, b'')
+    got_m = run(SH, ['--strict-nobash', '-c', "jq -c '.[] , error' 2>&1"], env=P32, data=b'[1,2]\n')
+    check('jq_in 2>&1 keeps both streams', got_m == want_m, (got_m, want_m))
 
 
 PARTS = (answers, inner, natively, quotes, order, scripts, claude, strict, own_rg, allowed, refused, command_lines, stdin, variables, life, sudden_end, with_mcp, bloody, win_argv, diffs, archives, git_in, jq_in)
