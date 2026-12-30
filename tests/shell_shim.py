@@ -702,7 +702,7 @@ def sudden_end():
 
 def with_mcp():
     """An MCP server answers shells as well: one process, one memory."""
-    e = {'BLOODSH_PIPE': NAME + '-mcp', 'BLOODSH_STATS': 'off'}; name = e['BLOODSH_PIPE']
+    e = {'BLOODSH_PIPE': NAME + '-mcp', 'BLOODSH_STATS': 'off', 'BLOODSH_QUICK': '0'}; name = e['BLOODSH_PIPE']
     m = Mcp([EXE], env=e); other = Mcp([EXE], env=e)
     try:
         m.call('run', cmd='grep -rn foo .', cwd=d); r = run(SH, ['-c', 'grep -rn foo .'], env=e)
