@@ -241,7 +241,7 @@ def strict():
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     NPM = ('npm ls -g --depth=0', 'npm ls -g --depth=0 2>/dev/null | grep -i claude; echo rc=$?')
     TIME = ('time true', 'time -p true', 'time sleep 0.02')
-    REDIR = ('> none.txt; echo rc=$?', '< missing.txt; echo rc=$?', '> /nope/x.txt; echo rc=$?', '2> err.txt; echo rc=$?')
+    REDIR = ('> none.txt; echo rc=$?', '< missing.txt; echo rc=$?', '> /nope/x.txt; echo rc=$?', '2> err.txt; echo rc=$?', '< missing.txt 2>/dev/null; echo rc=$?', '2>/dev/null < missing.txt; echo rc=$?')
     OK = [(['-c', c], None) for c in ('echo hi', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'nosuch | cat; echo $?', 'set -o pipefail; nosuch | cat; echo $?', 'nosuch 2>/dev/null | grep x; echo $?', 'env -u ZEDX ZEDY=1 BAZQ= python env.py ZEDX ZEDY BAZQ', 'env --unset=ZEDX python env.py ZEDX', 'env --unset ZEDX python env.py ZEDX', 'env -uZEDX python env.py ZEDX',
           'env ZEDY=bar bash -c "python env.py ZEDY"', 'for i in 1 2; do env ZEDY=$i python env.py ZEDY; done', 'env ZEDY=1 nosuch; echo rc=$?',
@@ -262,6 +262,8 @@ def strict():
           'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never', 'exec ./s.sh; echo never',
           'echo "$COMSPEC"', 'echo "$PROGRAMFILES"', 'echo "$PROGRAMDATA"', 'echo "$SYSTEMROOT"',
           'ls -lt nope; echo $?', 'ls -la a.txt nope; echo $?')]
+    # A `<` from a file that is not there: Bash's complaint and 1, and the command does not run.
+    OK += [(['-c', c], None) for c in ('tr a b < nope; echo $?', 'cat < nope; echo $?', 'wc -l < nope; echo $?', 'grep foo < nope; echo $?', 'python in.py < nope; echo $?', 'tr a b < nope 2>/dev/null; echo $?', 'tr a b 2>/dev/null < nope; echo $?', 'echo hi | cat < nope; echo $?', 'cat < nope | wc -l; echo $?')]
     # `grep` forms ours declines (context, `-P`) and speaking programs (`whoami` there included) keep
     # Git's own words and exit code here, with no Bash in between: `2>&1` puts the matches before the
     # file that is not there, as Git's grep writes them.

@@ -258,6 +258,12 @@ def no_bash():
             for c, why in ((REFUSE, 'trap INT'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
             r = (call(ARRAY), call("trap 'echo a' EXIT; echo hi")); check('strict: associative arrays and an EXIT trap work', r == ('2\n', 'hi\na\n'), r)
+            # `export PATH=...`, inline `PATH=... cmd`, `env`, and a `<` from a file that is not there answer natively.
+            r = (call('export PATH="/c/nonexistent:$PATH"; echo ok'), call('PATH="$PWD:$PATH" echo inline'), call("echo \"$PATH\" | tr ':' '\\n' | head -3"), call('env | grep -i PATH | head -1'), call("export FOO=bar; env | grep '^FOO='"))
+            check('strict: PATH and env', r[0] == 'ok\n' and r[1] == 'inline\n' and '/usr/bin' in r[2].splitlines() and 'PATH=' in r[3] and r[4] == 'FOO=bar\n', r)
+            miss = '/usr/bin/bash: line 1: nope: No such file or directory\n'
+            r = (call('tr a b < nope; echo $?'), call('cat < nope; echo $?'), call('wc -l < nope; echo $?'), call('tr a b < nope 2>/dev/null; echo $?'), call('echo hi | cat < nope; echo $?'), call('cat < .; echo $?'))
+            check('strict: a < from missing', r == (miss + '1\n', miss + '1\n', miss + '1\n', miss + '1\n', miss + '1\n', '/usr/bin/bash: line 1: .: Is a directory\n1\n'), r)
             r = call('bash -c "trap \'echo bye\' INT"'); check('strict: nested bash stays strict', '[exit 199' in r and 'trap INT' in r, r)
             r = call('diff <(echo a) <(echo b); bash -c "echo $((1+2)); exit 3"; echo $?'); check('strict: <(...) and bash -c', r == '1c1\n< a\n---\n> b\n3\n3\n', r)
             r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)

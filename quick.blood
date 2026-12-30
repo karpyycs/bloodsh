@@ -866,14 +866,27 @@ priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool
             let text = one(ctx, w.bits, mut st, tag)?
             if text == "/dev/null" { continue }
             let path = winpath(ctx, text.clone()) catch { _ => continue }
-            std.sys.Fs.stat(path) catch { _ => { grumble(complaint(ctx, st, s, "$text: No such file or directory")?, s, mut st, mut out)?; if s.sets.len() == 0 { st.code = 1; return }; let shut = Input { data: std.bytes.Bytes.new(), feed: .Pipe }; run_open(ctx, s, mut st, mut shut, sorted, tag, mut out)?; st.code = 1; return } }
+            std.sys.Fs.stat(path) catch { _ => { let loud = s.clone(); if s.late_quiet { loud.quiet = false }; grumble(complaint(ctx, st, loud, "$text: No such file or directory")?, loud, mut st, mut out)?; if s.sets.len() == 0 { st.code = 1; return }; let shut = Input { data: std.bytes.Bytes.new(), feed: .Pipe }; run_open(ctx, s, mut st, mut shut, sorted, tag, mut out)?; st.code = 1; return } }
         }
         if s.sets.len() == 0 { st.code = 0; return }
     }
     if s.input.len() > 0 {
         let text = one(ctx, s.input[0].bits, mut st, tag)?
         let data = std.bytes.Bytes.new()
-        if s.here { data.push_str(text) } else if text != "/dev/null" { data = read(ctx, text)? }
+        if s.here { data.push_str(text) } else if text != "/dev/null" {
+            // A file that is not there to open ends the step as it stands, with Bash's word for it.
+            try { data = read(ctx, text)? } catch { Skip { late, lost, why } => {
+                let bad = input_bad(ctx, text.clone())
+                if bad is .Some(w) {
+                    let loud = s.clone()
+                    if s.late_quiet { loud.quiet = false }
+                    grumble(complaint(ctx, st, loud, "$text: $w")?, loud, mut st, mut out)?
+                    st.code = 1
+                    return
+                }
+                fail Skip { late, lost, why }
+            } }
+        }
         let shut = !s.here && text == "/dev/null"
         let own = Input { data: move data, feed: if s.here && text.len() < 4096 { .Pipe } else if shut { .None } else { .File }, shut }
         run_open(ctx, s, mut st, mut own, sorted, tag, mut out)?

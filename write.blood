@@ -1047,7 +1047,19 @@ priv fn write_act(ctx: Ctx, src: str, s: Step, call: Option<Func>, mut st: State
     let text = if fed { one(here, s.input[0].bits, mut st, "$tag-i")? } else { "" }
     let from = Input { data: std.bytes.Bytes.new(), feed: .None }
     if fed {
-        if s.here { from.data.push_str(text); from.feed = .Pipe } else if text == "/dev/null" { from.shut = true } else { from.data = read(here, text)?; from.feed = .File }
+        if s.here { from.data.push_str(text); from.feed = .Pipe } else if text == "/dev/null" { from.shut = true } else {
+            // A file that is not there to open ends the step as it stands, with Bash's word for it.
+            try { from.data = read(here, text)?; from.feed = .File } catch { Skip { late, lost, why } => {
+                if input_bad(here, text.clone()) is .Some(w) {
+                    let loud = s.clone()
+                    if s.late_quiet { loud.quiet = false }
+                    grumble(complaint(here, st, loud, "$text: $w")?, loud, mut st, mut out)?
+                    st.code = 1
+                    return ""
+                }
+                fail Skip { late, lost, why }
+            } }
+        }
     }
     let hot = g.hot.clone()
     if to != "" || notes != "" {
@@ -1507,12 +1519,34 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             for w in s.input { words.push(one(here, w.bits, mut peek, "$tag-h")?) }
             if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
         }
+        // A file that is not there to open ends the step as it stands, with Bash's word for it.
+        let bad_in: Option<(str, str)> = .None
+        if (starts(s) || writer(s) || tees(s)) && p.steps[k].input.len() > 0 && !p.steps[k].here {
+            let peek = own.clone()
+            let t = one(here, p.steps[k].input[0].bits, mut peek, "$tag-i$k")?
+            if t != "/dev/null" {
+                // As below: a program the client starts takes the file by name, the rest by reading it.
+                let bad: Option<str> = .None
+                if ctx.sh.client != 0 && starts(s) { bad = input_gone(here, t.clone()) } else {
+                    try { let read_in = read(here, t.clone())? } catch { Skip { .. } => { bad = input_bad(here, t.clone()) } }
+                }
+                if bad is .Some(w) { bad_in = .Some((t, w)) }
+            }
+        }
         if exec_gone is .Some(g) {
             let xwords = expand(here, s.words, mut own, "$tag-x$k")?
             if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
             flush_early(mut own, mut made)
             grumble(complaint(here, own, s, g.0)?, s, mut own, mut made)?
             own.code = g.1
+        } else if bad_in is .Some(b) {
+            let xwords = expand(here, s.words, mut own, "$tag-x$k")?
+            if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
+            flush_early(mut own, mut made)
+            let loud = p.steps[k].clone()
+            if loud.late_quiet { loud.quiet = false }
+            grumble(complaint(here, own, loud, "${b.0}: ${b.1}")?, loud, mut own, mut made)?
+            own.code = 1
         } else if lost is .Some(l) {
             let xwords = expand(here, s.words, mut own, "$tag-x$k")?
             if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }

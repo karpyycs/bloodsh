@@ -376,7 +376,10 @@ pub fn own_vars_shown(ctx: Ctx, args: Vec<str>, st: State, at: u64, ran: bool) -
         if name == "" || up == "PWD" || up == "OLDPWD" || has(st.gone, name) { continue }
         if name == "_" { mine = true; continue }
         if up == "SHLVL" { level = .Some(v); continue }
-        if name.contains("%") || up == "BASH_ENV" || up == "SHELLOPTS" { fail Skip { why: "env in this place" } }
+        // A name with a `%` in it is an exported function (`BASH_FUNC_grep%%`, ours): Bash prints it, but
+        // without Bash it is not a variable to show, and its body would speak for every search.
+        if name.contains("%") { if !ctx.sh.strict { fail Skip { why: "env in this place" } }; continue }
+        if (up == "BASH_ENV" || up == "SHELLOPTS") && !ctx.sh.strict { fail Skip { why: "env in this place" } }
         if name == "HOME" { home_there = true }
         names.push(name.clone())
         values.push(if has(st.shared, name) { value(st, name) ?? as_shown_var(ctx, name, v)? } else { as_shown_var(ctx, name, v)? })

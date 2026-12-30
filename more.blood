@@ -109,6 +109,40 @@ pub fn what_is(ctx: Ctx, f: str) -> str needs { std.sys.Fs } fails { Skip } {
     NO_FILE
 }
 
+/// Why `text`, `< text`, is not there to open, in Bash's words, or nothing when it is there (a file that will
+/// not open is `input_bad`'s to say, once reading it has failed).
+pub fn input_gone(ctx: Ctx, text: str) -> Option<str> needs { std.sys.Fs } {
+    if text == "" || text.starts_with("/dev/") { return .None }
+    let path = winpath(ctx, text.clone()) catch { _ => return .None }
+    if std.sys.Fs.exists(path.clone()) catch { _ => false } {
+        let info = std.sys.Fs.stat(path.clone()) catch { _ => return .None }
+        // A folder opens in Bash: the program then fails reading it, in its own words. Only without Bash is
+        // it for the redirect to say so.
+        if info.kind is .Dir && ctx.sh.strict { return .Some("Is a directory") }
+        return .None
+    }
+    let why = what_is(ctx, text.clone()) catch { _ => return .None }
+    if why == "" { return .None }
+    .Some(why)
+}
+
+/// Why `text`, `< text`, cannot be opened, in Bash's words, or nothing when it can (or when what is odd about it
+/// is for Bash to say): a folder, a file that will not open, or one that is not there below a folder that is.
+pub fn input_bad(ctx: Ctx, text: str) -> Option<str> needs { std.sys.Fs } {
+    if input_gone(ctx, text.clone()) is .Some(why) { return .Some(why) }
+    if text == "" || text.starts_with("/dev/") { return .None }
+    let path = winpath(ctx, text.clone()) catch { _ => return .None }
+    if std.sys.Fs.exists(path.clone()) catch { _ => false } {
+        let info = std.sys.Fs.stat(path.clone()) catch { _ => return .None }
+        if info.kind is .File {
+            // `read` also says no to what is too large, and leave that for Bash.
+            if info.len > 67_108_864 { return .None }
+            return .Some("Permission denied")
+        }
+    }
+    .None
+}
+
 priv fn text_out(s: str) -> Option<Out> {
     let out = std.bytes.Bytes.new()
     out.push_str(s)
