@@ -28,6 +28,10 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          fixture of its own (median of N runs, default 5, plus a warm-up).
                          The fixture and its private daemon are removed when it ends, and
                          no stats or refusals are written
+  --update [--check]     reads the newest release; when it is newer, downloads
+                         bloodsh-setup.exe, checks its SHA-256 when the release names
+                         one, and runs it with --install. --check only says whether
+                         there is an update (BLOODSH_UPDATE_URL overrides the address)
   --quick                skips extra Bash compatibility checks for speed
   --strict-nobash        never starts Git Bash; what only Bash can do is an error:
                          signal traps, >(...), background &
@@ -53,6 +57,7 @@ Variables:
   BLOODSH_MSYS_ARGV=1    bloodsh-sh reads its command line as Git Bash does (halving
                          backslashes in quotes); unset, they stand as written
   BLOODSH_GIT            the folder of Git for Windows, if it isn't found
+  BLOODSH_UPDATE_URL     where --update reads releases from, instead of GitHub
   BLOODSH_STATS          a file for the numbers, or `off`
   BLOODSH_REFUSED_LOG    a file for what --strict-nobash refused, or `off`
 
@@ -77,6 +82,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         if a == "--help" || a == "-h" { tell("bloodsh $VERSION\n$HELP\n"); return 0 }
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
         if a == "--report" { provide { Info, Client } { return print_report(std.sys.Env.arg(1) ?? "") } }
+        if a == "--update" { return run_update() }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
         let k: u64 = 0
         while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick", "--bloody"], f) {

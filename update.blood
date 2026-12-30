@@ -1,0 +1,202 @@
+/// `bloodsh --update`: look at the newest GitHub release, and when it is newer, download its
+/// `bloodsh-setup.exe`, check it against the SHA-256 the release names (when it names one), and
+/// run it with `--install`. Downloading is Windows' own `curl.exe`, so TLS is Schannel's, and
+/// nothing is run before the checksum says yes. `BLOODSH_UPDATE_URL` names where releases are
+/// read from instead, which is how the tests run it against a local server.
+namespace bloodsh
+
+/// What a release says: numbers and the installer asset.
+pub struct Release {
+    tag: str
+    latest: str
+    html_url: str
+    asset_url: str
+    digest: str
+}
+
+/// `v0.15.2` as `0.15.2`.
+priv fn unbump(tag: str) -> str {
+    if tag.starts_with("v") || tag.starts_with("V") { return tag[1..].clone() }
+    tag.clone()
+}
+
+/// The core and the rest of `v` as written, split at the first `-`.
+priv fn semver_parts(v: str) -> (str, str) {
+    let s = unbump(v)
+    let at = s.find("-") catch { _ => s.len() }
+    if at < s.len() { let head = s[..at].clone(); let tail = s[at + 1..].clone(); return (head, tail) }
+    (s, "".clone())
+}
+
+/// A dotted part as a number, or nothing when it is not one.
+priv fn num_part(p: str) -> Option<u64> {
+    if p == "" { return .None }
+    let n = std.text.parse_u64(p) catch { _ => return .None }
+    .Some(n)
+}
+
+/// One part against another: numbers by value, words as written, a number before a word.
+priv fn part_cmp(a: str, b: str) -> i32 {
+    if a == b { return 0 }
+    let na = num_part(a.clone())
+    let nb = num_part(b.clone())
+    if na is .Some(x) && nb is .Some(y) { return if x < y { -1 } else { 1 } }
+    if na is .Some(_) { return -1 }
+    if nb is .Some(_) { return 1 }
+    if a < b { -1 } else { 1 }
+}
+
+/// Dotted parts against each other, missing ones as nothing.
+priv fn dotted_cmp(a: str, b: str) -> i32 {
+    let pa = a.split(".")
+    let pb = b.split(".")
+    let n = std.num.max(pa.len(), pb.len())
+    for i in 0..n {
+        let x = if i < pa.len() { parts_at(pa.clone(), i) } else { "".clone() }
+        let y = if i < pb.len() { parts_at(pb.clone(), i) } else { "".clone() }
+        // A missing numeric part counts as 0; a missing word part counts as less than any word.
+        let c: i32 = 0
+        if x == "" && y == "" { c = 0 } else if x == "" {
+            if num_part(y.clone()) is .Some(m) { c = if m == 0 { 0 } else { -1 } } else { c = -1 }
+        } else if y == "" {
+            if num_part(x.clone()) is .Some(m) { c = if m == 0 { 0 } else { 1 } } else { c = 1 }
+        } else { c = part_cmp(x, y) }
+        if c != 0 { return c }
+    }
+    0
+}
+
+priv fn parts_at(parts: Vec<str>, i: u64) -> str { parts[i].clone() }
+
+/// -1, 0 or 1 as `a` stands to `b` in `x.y.z` order: cores first, then a release over its
+/// pre-releases (`1.0.0` over `1.0.0-rc.1`), then the pre-release parts.
+pub fn semver_cmp(a: str, b: str) -> i32 {
+    let pa = semver_parts(a.clone())
+    let pb = semver_parts(b.clone())
+    let core = dotted_cmp(pa.0.clone(), pb.0.clone())
+    if core != 0 { return core }
+    if pa.1 == "" && pb.1 == "" { return 0 }
+    if pa.1 == "" { return 1 }
+    if pb.1 == "" { return -1 }
+    dotted_cmp(pa.1.clone(), pb.1.clone())
+}
+
+/// Whether `latest` is newer than `current` (`0.15.10` over `0.15.2`, `v` prefixes aside).
+pub fn semver_gt(latest: str, current: str) -> bool { semver_cmp(latest, current) > 0 }
+
+/// The release in `text`, as the GitHub API writes it.
+pub fn release_parse(text: str) -> Release fails { std.json.Bad } {
+    let root = std.json.Cursor.new(text)
+    let tag = root.str_or("tag_name", "")?
+    let out = Release { tag: tag.clone(), latest: unbump(tag), html_url: root.str_or("html_url", "")?, asset_url: "".clone(), digest: "".clone() }
+    if root.get_field("assets")? is .Some(first) {
+        let list = first
+        while list.next_elem()? is .Some(a) {
+            if a.str_or("name", "")? == "bloodsh-setup.exe" {
+                out.asset_url = a.str_or("browser_download_url", "")?
+                out.digest = a.str_or("digest", "")?
+            }
+        }
+    }
+    out
+}
+
+/// The SHA-256 of `data` as hex.
+pub fn sha256_hex(data: std.bytes.Bytes) -> str {
+    let s = ""
+    for x in std.crypto.sha256(data.view_of()) {
+        let d = "0123456789abcdef"
+        s.push(d[(x / 16).to_u64()..(x / 16).to_u64() + 1])
+        s.push(d[(x % 16).to_u64()..(x % 16).to_u64() + 1])
+    }
+    s
+}
+
+/// Windows' own curl, or `curl.exe` from PATH when there is none.
+priv fn update_curl() -> str needs { std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let own = "$root\\System32\\curl.exe"
+    if std.sys.Fs.exists(own.clone()) catch { _ => false } { return own }
+    "curl.exe".clone()
+}
+
+/// Downloads `url` to `path` with curl: what it prints is the file, and failure says so.
+priv fn update_fetch(curl: str, url: str, path: str) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(curl.clone())
+    let args: Vec<str> = ["-fsSL", "--connect-timeout", "10", "--max-time", "60", "-H", "User-Agent: bloodsh/$VERSION", "-H", "Accept: application/vnd.github+json", url.clone(), "-o", path.clone()]
+    c.args = args
+    c.timeout_ns = 90_000_000_000
+    let r = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(got) = r else { return false }
+    exit_code(got.status) == 0
+}
+
+/// Runs the downloaded installer with `--install`: its exit code, and what it said.
+priv fn update_install(path: str) -> (u64, str) needs { std.sys.Process } {
+    let c = std.sys.command(path.clone())
+    let args: Vec<str> = ["--install"]
+    c.args = args
+    c.timeout_ns = 600_000_000_000
+    let r = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(got) = r else { return (255, "".clone()) }
+    let said = "${std.sys.decode_utf8_lossy(got.stdout.clone())}${std.sys.decode_utf8_lossy(got.stderr.clone())}"
+    (exit_code(got.status), said)
+}
+
+/// `bloodsh --update [--check]`
+pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let check = false
+    let i: u64 = 1
+    while std.sys.Env.arg(i) is .Some(a) {
+        if a == "--check" { check = true } else { tell("bloodsh --update [--check]\n"); return 2 }
+        i += 1
+    }
+    let url = std.sys.Env.var("BLOODSH_UPDATE_URL") ?? "https://api.github.com/repos/karpyycs/bloodsh/releases/latest"
+    let url = if url == "" { "https://api.github.com/repos/karpyycs/bloodsh/releases/latest".clone() } else { url }
+    let tmp = "${std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"}\\bloodsh-update-${std.sys.Process.pid()}"
+    let json_path = "$tmp.json"
+    let exe_path = "$tmp.exe"
+    defer { std.sys.Fs.remove(json_path.clone()) catch { _ => {} }; std.sys.Fs.remove(exe_path.clone()) catch { _ => {} } }
+    let curl = update_curl()
+    if !update_fetch(curl.clone(), url.clone(), json_path.clone()) {
+        tell("bloodsh --update: could not read $url\n")
+        return 1
+    }
+    let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(json_path.clone()) catch { _ => return 1 })
+    let rel = release_parse(text) catch { std.json.Bad { .. } => { tell("bloodsh --update: $url did not answer with a release\n"); return 1 } }
+    if rel.latest == "" { tell("bloodsh --update: $url did not answer with a release\n"); return 1 }
+    if !semver_gt(rel.latest.clone(), VERSION.clone()) {
+        tell("bloodsh $VERSION is up to date.\n")
+        return 0
+    }
+    if check {
+        tell("Update available: $VERSION -> ${rel.latest}\n${rel.html_url}\nRun `bloodsh --update` to install.\n")
+        return 0
+    }
+    if rel.asset_url == "" {
+        tell("bloodsh --update: release ${rel.latest} has no bloodsh-setup.exe asset\n")
+        return 1
+    }
+    if !update_fetch(curl.clone(), rel.asset_url.clone(), exe_path.clone()) {
+        tell("bloodsh --update: could not download ${rel.asset_url}\n")
+        return 1
+    }
+    if rel.digest != "" {
+        let want = if rel.digest.starts_with("sha256:") { rel.digest[7..].clone() } else { rel.digest.clone() }
+        let want = std.text.ascii_lower_str(want)
+        let raw = std.sys.Fs.read(exe_path.clone()) catch { _ => return 1 }
+        let got = sha256_hex(std.bytes.Bytes.from_vec(move raw))
+        if want.len() != 64 || got != want {
+            tell("bloodsh --update: checksum mismatch for bloodsh-setup.exe: expected $want, got $got; refusing to run it\n")
+            return 1
+        }
+    }
+    let installed = update_install(exe_path.clone())
+    if installed.0 != 0 {
+        if installed.1 != "" { tell(installed.1.clone()) }
+        tell("bloodsh --update: the installer failed (${installed.0})\n")
+        return if installed.0 == 255 { 1 } else { installed.0.to_u8() }
+    }
+    tell("Updated bloodsh $VERSION -> ${rel.latest}.\n")
+    0
+}

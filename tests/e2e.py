@@ -305,6 +305,36 @@ def benchmark():
     check('benchmark: nothing left behind', after == before, (before, after))
 
 
+def update():
+    """`--update` against a local server: up to date, available, and a wrong checksum refused."""
+    import hashlib, http.server, threading
+    fake = b'MZ fake bloodsh-setup.exe for tests\n'; good = hashlib.sha256(fake).hexdigest()
+    hits = []
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(s):
+            hits.append(s.path)
+            rel = lambda tag, digest: json.dumps({'tag_name': tag, 'html_url': f'http://127.0.0.1:{s.server.server_port}/rel', 'assets': [{'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/bloodsh-setup.exe', 'digest': 'sha256:' + digest}]}).encode()
+            body = {'/latest': rel('v0.15.2', good), '/latest-new': rel('v0.99.0', good), '/latest-bad': rel('v0.99.0', '0' * 64), '/dl/bloodsh-setup.exe': fake}.get(s.path)
+            if body is None: s.send_response(404); s.end_headers(); return
+            s.send_response(200); s.send_header('Content-Type', 'application/json'); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
+        def log_message(s, *a): pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    leftovers = lambda: {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-update-')}
+    before = leftovers()
+    def run(path, *extra):
+        return subprocess.run([EXE, '--update', *extra], capture_output=True, text=True, timeout=120, env={**os.environ, 'BLOODSH_UPDATE_URL': f'http://127.0.0.1:{port}{path}'})
+    try:
+        t = run('/latest', '--check'); check('update: up to date', t.returncode == 0 and 'bloodsh 0.15.2 is up to date.' in t.stdout, t)
+        t = run('/latest-new', '--check'); check('update: available (--check downloads nothing)', t.returncode == 0 and 'Update available: 0.15.2 -> 0.99.0' in t.stdout and '/rel' in t.stdout and 'Run `bloodsh --update` to install.' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
+        t = run('/latest-bad'); check('update: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to run' in t.stdout, t)
+        check('update: temp files deleted', leftovers() == before, (before, leftovers()))
+        t = run('/latest', '--nope'); check('update: usage', t.returncode == 2 and '--update [--check]' in t.stdout, t)
+    finally:
+        srv.shutdown()
+    check('update: --help says it', '--update' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
+
+
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
     key, d = r'Software\bloodsh-path-test', temp_dir('new prog ')
@@ -361,6 +391,7 @@ new_program()
 warm()
 no_bash()
 benchmark()
+update()
 quick_mode()
 seen_before()
 load()

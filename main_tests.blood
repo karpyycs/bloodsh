@@ -240,6 +240,30 @@ test "the benchmark's median and tenths of a millisecond" {
     assert bench_tenths(0) == 0
 }
 
+test "versions, as --update compares them" {
+    assert semver_gt("0.15.10", "0.15.2")
+    assert !semver_gt("0.15.2", "0.15.10")
+    assert semver_gt("0.16.0", "0.15.9")
+    assert !semver_gt("0.15.2", "0.15.2")
+    assert semver_cmp("0.15.2", "0.15.2") == 0
+    assert semver_gt("v0.16.0", "0.15.9")
+    assert semver_gt("0.15.3", "v0.15.2")
+    assert !semver_gt("v0.15.2", "0.15.2")
+    assert semver_gt("1.0.0", "1.0.0-rc.1")
+    assert !semver_gt("1.0.0-rc.1", "1.0.0")
+    assert semver_gt("1.0.0-alpha.1", "1.0.0-alpha")
+    assert semver_gt("0.15.2.1", "0.15.2")
+    assert semver_cmp("0.15.2", "0.15.2.0") == 0
+}
+
+test "a release as --update reads it" {
+    let r = release_parse("{\"tag_name\":\"v0.16.0\",\"html_url\":\"https://example.test/r\",\"assets\":[{\"name\":\"other.zip\",\"browser_download_url\":\"https://example.test/z\"},{\"name\":\"bloodsh-setup.exe\",\"browser_download_url\":\"https://example.test/s.exe\",\"digest\":\"sha256:abc\"}]}")?
+    assert r.tag == "v0.16.0" && r.latest == "0.16.0" && r.html_url == "https://example.test/r"
+    assert r.asset_url == "https://example.test/s.exe" && r.digest == "sha256:abc"
+    let bare = release_parse("{\"tag_name\":\"0.15.2\",\"assets\":[]}")?
+    assert bare.latest == "0.15.2" && bare.asset_url == "" && bare.digest == "" && bare.html_url == ""
+}
+
 test "env parsing and timeout over env" {
     let ea = env_parse(["env", "-u", "FOO", "BAR=1", "BAZ=", "python", "x"])
     assert ea.unsets.len() == 1 && ea.unsets[0] == "FOO"
