@@ -43,7 +43,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "head" => head(ctx, args, input)?,
         "tail" => tail(ctx, args, input)?,
         "wc" => wc(ctx, args, input, feed)?,
-        "ls" => ls(ctx, args)?,
+        "ls" => .Some(ls_maybe(ctx, args, input, feed, tag)?),
         "sort" => sort(ctx, args, input)?,
         "uniq" => uniq(ctx, args, input)?,
         "cut" => cut(ctx, args, input)?,
@@ -72,6 +72,32 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
     if args[0] == "ls" { learn_owner(ctx, o) }
     if same && o.code == 0 { let none = std.buf.filled<u8>(1, 0); let _ = Info.known(std.bytes.of_str(key), o.data.view_of(), mut std.buf.slice_mut<u8>(mut none, 0, 0)) }
     o
+}
+
+/// Our `ls`, or Git's where ours declines the form: theirs keeps its own words and exit code, as `sed`'s
+/// fallback does, so a form ours cannot even look at is never a refusal where Git's `ls` would have answered.
+priv fn ls_maybe(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let mine: Option<Out> = try { ls(ctx, args)? } catch { Skip { late, lost, .. } => { if late || lost { fail Skip { late, lost } }; .None } }
+    if mine is .Some(v) { return v }
+    let exe0 = "${ctx.sh.unix}\\ls.exe"
+    let exe = bloody_exe(ctx, exe0.clone())
+    let got = spawn_keep(ctx, exe.clone(), args, input, feed, tag)?
+    let got = fixed_ls_name(move got, exe.clone())
+    // As our `ls` mixes them: what it could not read is said before what it listed.
+    if got.err != "" && got.data.len() > 0 { got.mix = "${got.err}${lossy_bytes(got.data.clone())}" }
+    got
+}
+
+/// Git's `ls` names itself by the path it was started with (`/usr/bin/ls: ...`); Bash starts it as `ls`,
+/// so its errors say `ls:`.
+priv fn fixed_ls_name(move v0: Out, exe: str) -> Out {
+    let v = move v0
+    if exe.ends_with("\\usr\\bin\\ls.exe") || exe.ends_with("/usr/bin/ls.exe") {
+        v.err = v.err.replace("/usr/bin/ls.exe:", "ls:").replace("/usr/bin/ls:", "ls:")
+        v.mix = v.mix.replace("/usr/bin/ls.exe:", "ls:").replace("/usr/bin/ls:", "ls:")
+        v.apart = v.apart.replace("/usr/bin/ls.exe:", "ls:").replace("/usr/bin/ls:", "ls:")
+    }
+    v
 }
 
 priv fn own_awk(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, sorted: bool, tag: str) -> Option<Out> needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {

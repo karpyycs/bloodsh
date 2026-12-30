@@ -436,7 +436,7 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
         match s.act {
             .Plain => {
                 let name = if s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-                if s.call || has(["cd", "break", "sleep", "exit", "return", "set", "shift", "unset", "shopt", "alias", "unalias", "hash", "typeset", "declare", "trap", "env", "printenv", "eval", "source", "."], name) { sets.push("/at") }
+                if s.call || has(["cd", "break", "sleep", "exit", "return", "set", "shift", "unset", "shopt", "alias", "unalias", "hash", "typeset", "declare", "trap", "env", "printenv", "eval", "source", ".", "exec"], name) { sets.push("/at") }
                 if name == "continue" { sets.push("/go") }
                 if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
@@ -2412,7 +2412,24 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     if raw_value(st, name) is .Some(_) { return .None }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { return .None }
     if name == "PWD" { let there = ctx.clone(); there.cwd = st.cwd.clone(); there.sh.far = st.far; return .Some(where_now(there)?) }
-    if name == "PATH" && ctx.sh.raw { return var_shown(ctx, st, name)? }
+    if name == "PATH" {
+        if st.path != "" { if unix_path(ctx, st.path.clone(), true) is .Some(u) { return .Some(u) } }
+        if ctx.sh.raw { return var_shown(ctx, st, name)? }
+        // As Git Bash shows it: its own folders and ~/bin first, then the PATH it was started with, as Unix paths.
+        let p = of_vars(ctx.sh.direct, "PATH") ?? fail Skip { why: "the variable $name" }
+        let shown = unix_path(ctx, p, true) ?? fail Skip { why: "an odd folder in PATH" }
+        let homebin = "${home(ctx)?}/bin"
+        let parts: Vec<str> = []
+        for part in shown.split(":") { parts.push(part.clone()) }
+        let want = parts.len() > 1 && parts[1] == "/usr/bin" && (parts.len() <= 2 || parts[2] != homebin)
+        if want {
+            let out: Vec<str> = []
+            for i in 0..parts.len() { if i == 2 { out.push(homebin.clone()) }; out.push(parts[i].clone()) }
+            if parts.len() <= 2 { out.push(homebin.clone()) }
+            return .Some(std.text.join(out, ":"))
+        }
+        return .Some(shown)
+    }
     if name == "HOME" { return .Some(home(ctx)?) }
     if name == "0" { if ctx.sh.client == 0 { fail Skip {} }; return .Some(if st.zero is .Some(z) { z.clone() } else { "/usr/bin/bash" }) }
     if has(st.gone, name) { return .None }
@@ -2433,12 +2450,33 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         }
         return there
     }
-    if !may_set(name) { fail Skip { why: "the variable $name" } }
+    // Windows variables Bash itself shows as they stand, and TEMP/TMP/TMPDIR, which it shows as Unix paths:
+    // both are known exactly, so neither is Bash's to say.
+    let ext = has(["LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "USERNAME", "OS", "TEMP", "TMP", "TMPDIR"], std.text.ascii_upper_str(name))
+    if !may_set(name) && !ext { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
         let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')
         let key = std.text.ascii_upper_str(e[..n].clone())
-        if key == up || key == "BASH_ENV" { if ctx.sh.raw && key == up && e[..n] == name && (name == up || ctx.sh.strict) { return var_shown(ctx, st, name)? }; fail Skip { why: "the variable $name from outside" } }
+        if key == up || key == "BASH_ENV" {
+            // The known Windows variables stand as they are (TEMP and friends as Unix paths, as Bash shows them);
+            // `var_shown` would refuse WINDIR among them, so they are answered here, before it.
+            if ext && key == up && e[..n] == name {
+                if name == "TEMP" || name == "TMP" || name == "TMPDIR" { return var_shown(ctx, st, name)? }
+                return .Some(e[n + 1..].clone())
+            }
+            if ctx.sh.raw && key == up && e[..n] == name && (name == up || ctx.sh.strict) { return var_shown(ctx, st, name)? }
+            if ext && key == up {
+                // Bash's runtime stores a few of these upper-case however Windows spells them (ComSpec,
+                // ProgramFiles, SystemRoot, WinDir — checked against Git Bash), so an upper-case name
+                // asked for one of those is answered from any casing. TEMP and TMP are its temp folder
+                // either way. No other variable is answered from a casing it was not stored under.
+                if name == up && has(["COMSPEC", "PROGRAMFILES", "SYSTEMROOT", "WINDIR"], name) { return .Some(e[n + 1..].clone()) }
+                if name == up && (name == "TEMP" || name == "TMP") { return unix_path(ctx, e[n + 1..].clone(), false) }
+                return .None
+            }
+            fail Skip { why: "the variable $name from outside" }
+        }
     }
     .None
 }

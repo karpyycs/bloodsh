@@ -184,6 +184,7 @@ priv fn path_now(ctx: Ctx, st: State) -> Vec<str> {
 pub fn new_path(ctx: Ctx, st: State, v: str) -> str needs { std.sys.Fs } fails { Skip } {
     if !ctx.sh.raw { fail Skip { why: "a change of PATH" } }
     let git = folder(folder(ctx.sh.unix))
+    let own_tools = std.text.ascii_lower_str(ctx.sh.tools.replace("\\", "/"))
     let all: Vec<str> = []
     let own = false
     for p in v.split(":") {
@@ -194,8 +195,11 @@ pub fn new_path(ctx: Ctx, st: State, v: str) -> str needs { std.sys.Fs } fails {
         let w = if q.len() == 2 && letter(q.byte(1)) { "${std.text.ascii_upper_str(q[1..].clone())}:\\" } else if q.len() > 2 && letter(q.byte(1)) && q.byte(2) == '/' { "${std.text.ascii_upper_str(q[1..2].clone())}:${q[2..]}" } else if q == "/bin" || q.starts_with("/bin/") { "$git/usr$q" } else if q == "/tmp" || q.starts_with("/tmp/") { "${folder(ctx.sh.tmp)}${q[4..]}" } else if q == "/" { git.clone() } else { "$git$q" }
         w = w.replace("/", "\\")
         if same_path(w, ctx.sh.unix) { own = true }
-        // One of these before Git's would be another program than ours.
-        if !own && !std.text.ascii_lower_str(w).starts_with(std.text.ascii_lower_str("$git\\")) {
+        // One of these before Git's would be another program than ours. Our own tools, which `--bloody` puts
+        // first in PATH, are the exception: they are spelled to be there, and shadow nothing of Git's by surprise.
+        let low = std.text.ascii_lower_str(w.replace("\\", "/"))
+        let mine_tools = own_tools != "" && (low == own_tools || low == "$own_tools/bloody")
+        if !own && !mine_tools && !std.text.ascii_lower_str(w).starts_with(std.text.ascii_lower_str("$git\\")) {
             for e in std.sys.Fs.list(w) catch { _ => [] } {
                 let n = std.text.ascii_lower_str(e.name)
                 if n.ends_with(".exe") { n = n[..n.len() - 4].clone() }

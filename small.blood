@@ -246,6 +246,17 @@ pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
     .Some(std.text.join(out, ":"))
 }
 
+/// A Unix path as a Windows program gets it in its environment (`SHELL` and the like): Git's folders keep
+/// their names under Git's folder, a drive keeps its letter, and a program there gains its `.exe`.
+pub fn win_of_unix(ctx: Ctx, v: str) -> str needs { std.sys.Fs } {
+    if !v.starts_with("/") { return v.clone() }
+    let git = folder(folder(ctx.sh.unix))
+    let w = if v == "/tmp" || v.starts_with("/tmp/") { "${folder(ctx.sh.tmp)}${v[4..]}" } else if v.len() > 2 && letter(v.byte(1)) && v.byte(2) == '/' { "${std.text.ascii_upper_str(v[1..2].clone())}:${v[2..]}" } else { "$git$v" }
+    w = w.replace("/", "\\")
+    if !std.text.ascii_lower_str(w).ends_with(".exe") && (std.sys.Fs.exists("$w.exe") catch { _ => false }) { return "$w.exe" }
+    w
+}
+
 /// An exported variable as `printenv` says it.
 pub fn var_shown(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs } fails { Skip } {
     if name.starts_with("-") || name.contains("=") { fail Skip { why: "options of printenv" } }

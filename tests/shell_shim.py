@@ -13,7 +13,9 @@ BASH = os.path.join(GIT, 'bin', 'bash.exe')
 sys.stdout.reconfigure(encoding='utf-8')
 bad, checks, NAME = [], [0], f'bloodsh-test-{os.getpid()}'
 WORKERS = max(3, min(8, os.cpu_count() or 4))  # the waves in package.sh run several of these at once: do not fight over the cores
-BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH')}, 'BLOODSH_PIPE': NAME, 'BLOODSH_IDLE_MS': '60000', 'BLOODSH_STATS': 'off', 'BLOODSH_REFUSED_LOG': 'off'}
+# A SHELL naming bloodsh itself (the shell a bloodsh-configured harness runs us under) is not inherited: Git Bash
+# keeps it verbatim and we do not, so every environment dump would differ by construction.
+BASE = {**{k: v for k, v in os.environ.items() if not k.startswith('BLOODSH') and not (k == 'SHELL' and 'bloodsh' in v.lower())}, 'BLOODSH_PIPE': NAME, 'BLOODSH_IDLE_MS': '60000', 'BLOODSH_STATS': 'off', 'BLOODSH_REFUSED_LOG': 'off'}
 def check(name, ok, seen=''):
     checks[0] += 1
     if not ok: bad.append(name); print('FAIL', name, repr(seen)[:900], flush=True)
@@ -240,7 +242,7 @@ def strict():
     NPM = ('npm ls -g --depth=0', 'npm ls -g --depth=0 2>/dev/null | grep -i claude; echo rc=$?')
     TIME = ('time true', 'time -p true', 'time sleep 0.02')
     REDIR = ('> none.txt; echo rc=$?', '< missing.txt; echo rc=$?', '> /nope/x.txt; echo rc=$?', '2> err.txt; echo rc=$?')
-    OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
+    OK = [(['-c', c], None) for c in ('echo hi', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'nosuch | cat; echo $?', 'set -o pipefail; nosuch | cat; echo $?', 'nosuch 2>/dev/null | grep x; echo $?', 'env -u ZEDX ZEDY=1 BAZQ= python env.py ZEDX ZEDY BAZQ', 'env --unset=ZEDX python env.py ZEDX', 'env --unset ZEDX python env.py ZEDX', 'env -uZEDX python env.py ZEDX',
           'env ZEDY=bar bash -c "python env.py ZEDY"', 'for i in 1 2; do env ZEDY=$i python env.py ZEDY; done', 'env ZEDY=1 nosuch; echo rc=$?',
           'timeout 5 env ZEDY=1 cat a.txt; echo rc=$?', 'env ZEDY=1 timeout 5 cat a.txt; echo rc=$?', 'x=$(env ZEDY=bar python env.py ZEDY); echo "[$x]"',
@@ -251,6 +253,15 @@ def strict():
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None), (['crlf.sh'], None)]
     OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
+    # Reading `$PATH` and the Windows variables Bash starts with, `SHELL` set or exported, a missing program by
+    # its path (also in a pipeline), `ls` forms ours declines, and `exec`.
+    OK += [(['-c', c], None) for c in ('echo "$PATH" | tr \':\' \'\\n\' | head -3', 'echo "$LOCALAPPDATA"', 'echo "$USERPROFILE"', 'echo "$APPDATA"', 'echo "$TEMP"', 'echo "$WINDIR"',
+          'export SHELL=/usr/bin/bash; echo "$SHELL"', 'SHELL=/custom/x python env.py SHELL', 'export SHELL=/custom/x; python env.py SHELL',
+          '/c/no_such_dir_xyz/blood; echo $?', './no_such_prog_xyz; echo $?', '/c/no_such_dir_xyz/blood | cat; echo $?',
+          'ls -la a.txt nope 2>/dev/null | head',
+          'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never', 'exec ./s.sh; echo never',
+          'echo "$COMSPEC"', 'echo "$PROGRAMFILES"', 'echo "$PROGRAMDATA"', 'echo "$SYSTEMROOT"',
+          'ls -lt nope; echo $?', 'ls -la a.txt nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -261,7 +272,7 @@ def strict():
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
           'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
-    # Made before `ls -la` is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
+    # Made before anything is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
         for a in (['init'], ['config', 'user.name', 'Blood Test'], ['config', 'user.email', 'blood@example.com']): subprocess.run(['git', *a], cwd=repo, check=True, capture_output=True)
@@ -270,7 +281,12 @@ def strict():
     norm = lambda r: (r[0], re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[1]), re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[2]))
     own = os.path.join(top, 'nobash'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); shutil.copy(SH, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash); open(os.path.join(own, 'nobash'), 'w').close()
     # These change the folder that `ls -la` shows: never beside the others.
-    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
+    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new', 'echo a > ex1.txt; exec cat ex1.txt; echo never']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
+    # `ls -la` and friends of a folder nothing else touches, answered by Git before the watcher starts.
+    LSLA = ('ls -la lsla', 'ls -lt lsla', 'ls -lS lsla')
+    lsla = os.path.join(d, 'lsla'); os.makedirs(lsla)
+    for f in ('f1.txt', 'f2.txt'): open(os.path.join(lsla, f), 'w').write('x\n')
+    lsla_as = [run(BASH, ['-c', c]) for c in LSLA]
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
     npm_as = [run(BASH, ['-c', c]) for c in NPM] if shutil.which('npm') else []
     time_as = [run(BASH, ['-c', c]) for c in TIME]
@@ -297,6 +313,13 @@ def strict():
             for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
         for c, want in zip(WRITES, wrote_as): r = run(SH, [FLAG, '-c', c]); check(f'strict: {c}', r == want, (want, r))
+        p = os.path.join(d, 'ex1.txt')
+        if os.path.exists(p): os.remove(p)
+        # The folder's own shown minute is the one thing that can move between two runs, so it is not compared.
+        norm_la = lambda r: (r[0], re.sub(rb'\w{3} +\d+ +\d\d:\d\d', b'DATE', r[1]), r[2])
+        for c, want_la in zip(LSLA, lsla_as):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', norm_la(r) == norm_la(want_la), (want_la, r))
+        shutil.rmtree(lsla)
         norm_time = lambda r: (r[0], r[1], re.sub(rb'(?m)^(real|user|sys)(\t\d+m[\d.]+s|\s+[\d.]+)$', rb'\1 TIME', r[2]))
         for c, want in zip(TIME, time_as):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', norm_time(r) == norm_time(want), (want, r))
@@ -327,6 +350,7 @@ def strict():
         pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
         for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n'), ('env -u ZEDX tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n')):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict: {c}', r == (0, want, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', 'exec tool.cmd --depth=0; echo never'], env=pe); check('strict: exec tool.cmd', r == (3, b'""--depth=0"||||"\r\n', b''), r)
         for c in ('tool.cmd "a&b"; echo rc=$?', 'tool.cmd "100%"; echo rc=$?'):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict refuses unsafe .cmd words: {c}', r[0] == 199 and r[1] == b'' and b'tool.cmd: there is no such program' in r[2], r)
         for c, want in zip(NPM, npm_as):
@@ -737,6 +761,7 @@ def bloody():
         for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
+        r = run(SH, ['--bloody', '--strict-nobash', '-c', 'export PATH="/c/nonexistent:$PATH"; echo ok']); check('bloody strict: our own tools first in PATH', r == (0, b'ok\n', b''), r)
     check('bloody strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     # Without it, the tools only Git has are not there: parity is the default.
     # PATH is this folder alone, as for jq above: a machine whose PATH already has the bundled tools

@@ -1196,3 +1196,21 @@ echo "[$BASH_SOURCE]"
 printf 'a\nb' | { mapfile -t arr; echo "${arr[0]}|${arr[1]}|${#arr[@]}"; }
 %%
 set -x; x=1; FOO=$x echo hi
+%%
+exec echo hi; echo never
+%%
+exec -- echo hi; echo never
+%%
+trap 'echo bye' EXIT; exec echo hi
+%%
+exec python -c "import sys; print('ok'); sys.exit(4)"
+%%
+export FOO=1; exec python -c "import os; print(os.environ.get('FOO'))"
+%%
+exec nosuch_xyz; echo never
+%%
+echo a > ex1.txt; exec cat ex1.txt; echo never
+%%
+exec ./s.sh; echo never
+%%
+exec tool.cmd --depth=0; echo never
