@@ -150,6 +150,7 @@ os.remove(at(r'.local\bin\claude.exe'))
 code, out = run(env, '--shell-compact', 'on'); check('shell: nothing to make compact yet', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: nor to keep Bash out of', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-quick', 'on'); check('shell: nor to make quick', code == 1 and not os.path.exists(at('.bloodsh')), out)
+code, out = run(env, '--shell-exact', 'on'); check('shell: nor to make exact', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-bloody', 'on'); check('shell: nor to make bloody', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
@@ -175,9 +176,14 @@ check('life: stopped', life('--status') == (0, 'daemon: stopped\nsettings: none\
 code, out = life('--start'); pid = int(re.search(r'PID (\d+)', out)[1]) if 'PID' in out else 0
 check('life: started', code == 0 and out.startswith('started (PID ') and [p for p, n in ours()] == [pid], (out, ours()))
 check('life: not twice', life('--start') == (0, f'already running (PID {pid})\n') and len(ours()) == 1, ours())
-for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
-check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: quick, compact, bloody, nobash\n'), life('--status'))
-for s in ('quick', 'compact', 'bloody', 'nobash'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
+for s in ('compact', 'bloody', 'nobash', 'exact'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
+check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: compact, bloody, nobash, exact\n'), life('--status'))
+for s in ('compact', 'bloody', 'nobash', 'exact'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
+# `--shell-quick` stays as the inverse of `--shell-exact`: quick is on by default, so off makes it exact.
+code, out = run(env, '--shell-exact', 'on'); check('shell: exact on, again', code == 0 and os.path.exists(at(r'.bloodsh\exact')), out)
+code, out = run(env, '--shell-quick', 'on'); check('shell: quick on takes exact off', code == 0 and os.path.exists(at(r'.bloodsh\quick')) and not os.path.exists(at(r'.bloodsh\exact')), out)
+code, out = run(env, '--shell-quick', 'off'); check('shell: quick off makes exact', code == 0 and os.path.exists(at(r'.bloodsh\exact')) and not os.path.exists(at(r'.bloodsh\quick')), out)
+code, out = run(env, '--shell-exact', 'off'); check('shell: exact off again', code == 0 and not os.path.exists(at(r'.bloodsh\exact')), out)
 for _ in range(4): subprocess.run([SH, '-c', 'trap "echo bye" INT; echo hi'], env=env, capture_output=True, stdin=subprocess.DEVNULL)  # now a Bash waits
 end = time.time() + 5
 while time.time() < end and not any(n == 'bash.exe' for p, n in ours()): time.sleep(.05)
@@ -218,18 +224,24 @@ m = subprocess.Popen([B], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE
 while PIPE not in os.listdir('\\\\.\\pipe\\') and time.time() < end: time.sleep(.05)
 code, out = life('--stop'); check('life: an MCP server stays', code == 0 and out.startswith('stopped answering shells') and m.poll() is None and PIPE not in os.listdir('\\\\.\\pipe\\'), out)
 m.stdin.write(b'{"jsonrpc":"2.0","id":1,"method":"ping"}\n'); m.stdin.flush(); check('life: and works', b'"id":1' in m.stdout.readline()); m.stdin.close(); m.wait(10)
-# The file `quick`, and BLOODSH_QUICK before it.
-open(at(r'.bloodsh\quick'), 'w').close(); put(at('n.py'), 'import sys\nprint(sys.argv[1:])\n')
-seen = lambda **k: subprocess.run([SH, '-c', 'cat nope.txt; printf "a\\0b" > z.bin; grep -c a z.bin'], cwd=h, env={**env, **k}, capture_output=True, stdin=subprocess.DEVNULL).returncode
-check('quick: runs with it', seen() == seen(BLOODSH_QUICK='0') == 0)
-os.remove(at(r'.bloodsh\quick')); life('--stop')
+# Quick is on by default; the file `exact` turns it off, and BLOODSH_QUICK beats it either way.
+# The stats say whether the `/c/` words were turned without Bash (field 5 is 1) or Bash did it all.
+open(at(r'.bloodsh\exact'), 'w').close(); put(at('n.py'), 'import sys\nprint(sys.argv[1:])\n')
+def seen(**k):
+    one = at('qstats.txt')
+    if os.path.exists(one): os.remove(one)
+    subprocess.run([SH, '-c', 'python n.py --flag=/c/x'], cwd=h, env={**env, 'BLOODSH_STATS': one, **k}, capture_output=True, stdin=subprocess.DEVNULL)
+    rows = open(one).read().strip().split('\t') if os.path.exists(one) else []
+    return rows[4] if len(rows) > 4 else 'none'
+check('exact: the file turns quick off, the variable beats it', seen() == '0' and seen(BLOODSH_QUICK='1') == '1' and seen(BLOODSH_QUICK='0') == '0', (seen(),))
+os.remove(at(r'.bloodsh\exact')); life('--stop')
 SAY = lambda **k: subprocess.run([SH, '-c', 'trap "echo bye" INT; echo 2'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: no Bash on', code == 0 and os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: and then there is none', r.returncode == 199 and r.stderr.startswith(b'bloodsh (--strict-nobash): '), r)
 r = SAY(BLOODSH_NOBASH='0'); check('shell: BLOODSH_NOBASH=0 beats the file', (r.returncode, r.stdout) == (0, b'2\n'), r)
 code, out = run(env, '--shell-nobash', 'off'); check('shell: no Bash off', code == 0 and not os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: Bash is back', (r.returncode, r.stdout) == (0, b'2\n'), r)
-check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-quick')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-bloody')[0] == 2 and run(env, '--shell-what')[0] == 2)
+check('shell: wrong words', run(env, '--shell-nobash')[0] == 2 and run(env, '--shell-nobash', 'maybe')[0] == 2 and run(env, '--shell-quick')[0] == 2 and run(env, '--shell-exact')[0] == 2 and run(env, '--shell-exact', 'maybe')[0] == 2 and run(env, '--shell-compact')[0] == 2 and run(env, '--shell-bloody')[0] == 2 and run(env, '--shell-what')[0] == 2)
 # MCP comes and goes without touching the shell, and the other way round.
 code, out = run(env, '--install'); both = load(OC)
 check('shell: MCP beside it', code == 0 and both['shell'] == SH and 'bloodsh' in both['mcp']['servers'], both)
