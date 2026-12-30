@@ -53,6 +53,32 @@ pub fn git_in(ctx: Ctx, all: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     .None
 }
 
+/// Whether there is no repository for `all` to open: the same environment and `-C` handling as `git_in`.
+/// Then the real `git` can only say so, in its own words and exit code, however it is asked.
+pub fn git_no_repo(ctx: Ctx, all: Vec<str>) -> bool needs { std.sys.Fs } {
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_PARAMETERS", "GIT_PREFIX", "GIT_QUARANTINE_PATH"] {
+        if of_vars(ctx.sh.direct, name) is .Some(_) { return false }
+    }
+    let start = ctx.cwd.clone()
+    let i: u64 = 1
+    while i < all.len() {
+        let a = all[i].clone()
+        if a == "--no-pager" { i += 1; continue }
+        if a == "-C" {
+            if i + 1 >= all.len() { return false }
+            let d = try { git_dir_arg(all[i + 1].clone())? } catch { _ => return false }
+            start = git_join_abs(start.clone(), d)
+            i += 2
+            continue
+        }
+        if a == "-c" || a.starts_with("--git-dir") || a.starts_with("--work-tree") || a.starts_with("--namespace") || a.starts_with("--super-prefix") || a.starts_with("--config-env") || a.starts_with("--html-path") || a.starts_with("--man-path") || a.starts_with("--info-path") { return false }
+        break
+    }
+    if i >= all.len() { return false }
+    let repo_o: Option<git.Repo> = try { .Some(git.open(start)?) } catch { _ => .None }
+    repo_o is .None
+}
+
 /// A folder for `-C`: absolute as given, else under the folder the command started in.
 priv fn git_join_abs(base: str, p: str) -> str {
     if p.len() >= 2 && p.byte(1) == ':' { return p.clone() }

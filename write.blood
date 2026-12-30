@@ -126,15 +126,18 @@ priv fn stop_after(p: Pipe, k: u64) -> Option<Stop> {
                 if open { return .None }
                 let .Some(g) = grep_args(a) else { return .None }
                 if g.recursive || g.files.len() > 0 || g.rest.len() > 0 { if stops(q) { return .None }; return .Some(Stop {}) }
-                // Lines that don't fit are dropped as they come, so a search that never ends stays small. That
-                // needs the first place in line, and no numbers or lines around a hit.
-                if i > k + 1 || g.number || g.count || g.invert { return .None }
                 if g.hush || g.list || g.most > 0 {
-                    if g.only { return .None }
+                    // A search that stops at its first hit has its lines dropped as they come, so a search
+                    // that never ends stays small. That needs the first place in line, and no numbers or
+                    // lines around a hit.
+                    if i > k + 1 || g.only || g.number || g.count || g.invert { return .None }
                     s.hits = if g.hush || g.list { 1 } else { g.most }
                     s.grep = a
                     return .Some(s)
                 }
+                // Any other search reads to the end, numbers and inverted lines included: the steps after
+                // it say how much is enough. A count is only known at the end, so it says nothing here.
+                if g.count { return .None }
             },
             "cat" | "cut" => { if open || (a[0] == "cat" && a.len() > 1) { return .None }; for x in a[1..] { if x.starts_with("-s") || x.starts_with("--") { return .None } } },
             // It must leave the line ends alone.
@@ -1834,11 +1837,11 @@ priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.
         let (open, close) = quotes_of(ctx) ?? return .None
         return .Some(("\u{1}env: $open${e.cmd[0]}$close: No such file or directory", 127))
     }
-    if name == "timeout" || name == "git" || name.contains("\\") { return .None }
+    if name == "timeout" || name == "git" || (name.contains("\\") && !can_start(name)) { return .None }
     for f in st.funcs { if f.name == "command_not_found_handle" { return .None } }
-    if name.contains("/") {
+    if name.contains("/") || name.contains("\\") {
         if name.ends_with("/") || name.contains("//") { return .None }
-        let path = winpath(ctx, name) catch { _ => return .None }
+        let path = winpath(ctx, name.replace("\\", "/")) catch { _ => return .None }
         if (std.sys.Fs.exists(path) catch { _ => return .None }) && (std.sys.Fs.stat(path)?.kind catch { _ => return .None }) is .Dir { return .Some(("$name: Is a directory", 126)) }
         return if first_gone(path) is .Some(why) { if why == "No such file or directory" { .Some(("$name: $why", 127)) } else { .None } } else { .None }
     }
@@ -2176,12 +2179,40 @@ priv fn forget(mut b: std.bytes.Bytes, from: u64, to: u64) {
     b.push_bytes(tail)
 }
 
+/// Takes `from..to` out but leaves a blank line for each line there: a search that numbers its
+/// hits then counts the lines that are gone when it runs over what is kept a second time.
+priv fn blank_lines(mut b: std.bytes.Bytes, from: u64, to: u64) -> u64 {
+    let k = std.bytes.count_byte(b.view_of()[from..to], '\n')
+    let tail = b.view_of()[to..].to_vec()
+    b.truncate(from)
+    for _ in 0..k { b.push_byte('\n') }
+    b.push_bytes(tail)
+    k
+}
+
 /// Reads what a program prints until it ends or `stop` has enough.
 priv fn listen(ctx: Ctx, run: u64, stop: Stop, end: u64, tag: str, mut made: std.bytes.Bytes) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } {
     let room = std.buf.filled<u8>(HELD, 0)
     let seen: u64 = 0
     let lines: u64 = 0
     let passed: u64 = 0
+    // A numbered search in `through` runs again over what is kept at the end, so a chunk it passes
+    // over keeps its line breaks (as blank lines) for the numbering to stay true. That is only
+    // safe when the search cannot match a blank line itself.
+    let numbered = false
+    let blanks = false
+    if stop.through.len() > 0 && stop.through[0][0] == "grep" {
+        let go: Option<Grep> = grep_args(stop.through[0].clone())
+        if go is .Some(g) {
+            if g.number {
+                numbered = true
+                let probe = std.bytes.Bytes.new()
+                probe.push_byte('\n')
+                let o: Option<Out> = try { .Some(run_step(ctx, stop.through[0].clone(), probe, .Pipe, true, false, "${tag}b")?) } catch { Skip { .. } => .None }
+                if o is .Some(r) && r.data.len() == 0 { blanks = true }
+            }
+        }
+    }
     loop {
         let now = std.sys.Clock.now()
         if now >= end { return 2u8 }
@@ -2205,10 +2236,10 @@ priv fn listen(ctx: Ctx, run: u64, stop: Stop, end: u64, tag: str, mut made: std
                 part = try { run_step(ctx, stop.through[i], part.clone(), .Pipe, true, false, "$tag$i")?.data.clone() } catch { Skip { .. } => part.clone() }
             }
             passed += part.len()
-            if part.len() == 0 && stop.through.len() > 0 && stop.through[0][0] == "grep" { forget(mut made, seen, to); to = seen }
+            if part.len() == 0 && stop.through.len() > 0 && stop.through[0][0] == "grep" { if numbered && blanks { to = seen + blank_lines(mut made, seen, to) } else { forget(mut made, seen, to); to = seen } }
             if stop.hits > 0 && part.len() > 0 {
                 let o: Option<Out> = try { .Some(run_step(ctx, stop.grep, part.clone(), .Pipe, true, false, "${tag}g")?) } catch { Skip { .. } => .None }
-                if o is .Some(r) { if r.data.len() == 0 && r.code != 0 { forget(mut made, seen, to); to = seen }; lines += if r.data.len() == 0 && r.code == 0 { 1 } else { std.bytes.count_byte(r.data.view_of(), '\n') } }
+                if o is .Some(r) { if r.data.len() == 0 && r.code != 0 { if numbered && blanks { to = seen + blank_lines(mut made, seen, to) } else { forget(mut made, seen, to); to = seen } }; lines += if r.data.len() == 0 && r.code == 0 { 1 } else { std.bytes.count_byte(r.data.view_of(), '\n') } }
             } else { lines += std.bytes.count_byte(part.view_of(), '\n') }
             let full = if stop.hits > 0 { lines >= stop.hits } else if stop.bytes > 0 { passed >= stop.bytes } else { lines >= stop.lines }
             if full && (stop.through.len() == 0 || passed >= HELD) { break }

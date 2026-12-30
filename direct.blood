@@ -68,8 +68,23 @@ pub fn is_builtin(name: str) -> bool { for w in BUILTIN { if name == w { return 
 pub fn can_start(name: str) -> bool {
     if name.len() == 0 || name.starts_with("-") || (known(name) && name != "git") { return false }
     for w in BUILTIN { if name == w { return false } }
-    for c in std.bytes.of_str(name) { if c < ' ' || c == '=' || c == '"' || c == '\\' { return false } }
+    let slashed = false
+    for c in std.bytes.of_str(name) {
+        if c < ' ' || c == '=' || c == '"' { return false }
+        if c == '\\' { slashed = true }
+    }
+    // A `\` stands only in a Windows path to a program (`C:\folder\tool.cmd`): a name with one anywhere
+    // else is not a program this shell may start by itself.
+    if slashed && !win_path_program(name) { return false }
     true
+}
+
+/// A Windows path to a program: `C:\folder\tool.cmd`, `folder\tool.exe`, a drive with no ending.
+priv fn win_path_program(name: str) -> bool {
+    let low = std.text.ascii_lower_str(name.clone())
+    for end in [".exe", ".cmd", ".bat", ".com"] { if low.ends_with(end) { return true } }
+    let b = std.bytes.of_str(name.clone())
+    b.len() > 2 && letter(b[1]) && b[1] == ':' && (b[2] == '\\' || b[2] == '/')
 }
 
 /// Bash under any of its names. Only `Shell.own` may stand for it.
@@ -214,7 +229,7 @@ pub fn shell_of_windows(sh: Shell) -> str { "${of_vars(sh.direct, "SystemRoot") 
 pub fn batch(sh: Shell, name: str, cwd: str, given: Vec<str>) -> Option<Vec<str>> needs { std.sys.Fs } {
     if !sh.nobash || name == "" { return .None }
     let found = ""
-    if name.contains("/") { found = (at(cwd, name) catch { _ => return .None }).replace("/", "\\") } else {
+    if name.contains("/") || name.contains("\\") { found = (at(cwd, name.replace("\\", "/")) catch { _ => return .None }).replace("/", "\\") } else {
         for e in sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") {
             if found == "" && dir.len() > 0 && !(dir == sh.unix) {
                 // `npm` beside its `npm.cmd`, `tool.cmd` as written, and a `.bat` where there is no `.cmd`.
@@ -341,7 +356,7 @@ pub fn find_shebang(sh: Shell, name: str, cwd: str) -> Option<(str, Vec<str>)> n
     let low = std.text.ascii_lower_str(name.clone())
     if low.ends_with(".exe") || low.ends_with(".cmd") || low.ends_with(".bat") || low.ends_with(".com") { return .None }
     if name.contains("/") || name.contains("\\") {
-        let path = at(cwd, name.clone()) catch { _ => return .None }
+        let path = at(cwd, name.replace("\\", "/")) catch { _ => return .None }
         let win = path.replace("/", "\\")
         let .Some(tokens) = shebang_tokens(win.clone()) else { return .None }
         return shebang_dispatch(sh, cwd, win.clone(), tokens)
@@ -361,8 +376,8 @@ pub fn find_shebang(sh: Shell, name: str, cwd: str) -> Option<(str, Vec<str>)> n
     .None
 }
 priv fn look_for(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
-    if name.contains("/") {
-        let path = at(cwd, name) catch { _ => return .None }
+    if name.contains("/") || name.contains("\\") {
+        let path = at(cwd, name.replace("\\", "/")) catch { _ => return .None }
         if name.starts_with("/") && !(name.len() > 3 && name.byte(2) == '/') { return .None }
         // As Bash does: `blood` there is `blood.exe` when that is the program.
         let tried: Vec<str> = []

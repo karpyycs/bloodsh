@@ -60,6 +60,17 @@ priv fn the_owner(ctx: Ctx) -> Option<str> needs { std.sys.Fs, Info } {
     .Some(b.to_str() catch { _ => return .None })
 }
 
+/// `path` with every link in it settled, `/` separators, or nothing when it cannot be told.
+pub fn real_of(path: str) -> Option<str> needs { Info } {
+    let room = std.buf.filled<u8>(3_100, 0)
+    let n = Info.real(std.bytes.of_str(path.replace("/", "\\")), mut std.buf.slice_mut<u8>(mut room, 0, 3_100))
+    if n == 0 { return .None }
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(std.buf.slice<u8>(room, 0, n))
+    let text = (std.bytes.Bytes.into_str(move b) catch { _ => return .None }).replace("\\", "/")
+    .Some(text)
+}
+
 /// The lines for `names`, which are in the folder `ctx.cwd` or, with `dir`, in that. `total` for a whole folder.
 pub fn long_list(ctx: Ctx, dir: str, names: Vec<str>, total: bool, human: bool) -> Option<Out> needs { std.sys.Fs, Info } {
     if names.len() > LONG_MOST { return .None }
@@ -153,6 +164,7 @@ pub fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.C
     let files: Vec<Item> = []
     let dirs: Vec<Item> = []
     let err = ""
+    let errs: Vec<str> = []
     let asked = names.len()
     if asked == 0 { names.push(".") }
     for n in names {
@@ -173,21 +185,31 @@ pub fn ls(ctx: Ctx, args: Vec<str>) -> Option<Out> needs { std.sys.Fs, std.sys.C
     let heads = o.deep || !(files.len() == 0 && asked <= 1 && dirs.len() == 1)
     let first = files.len() == 0
     let left: u64 = 2_000
-    for d in dirs { if !one_folder(ctx, o, d.name, winpath(ctx, d.name)?, heads, mut first, mut left, mut out)? { return .None } }
-    if err == "" { return .Some(Out { data: move out, code: 0 }) }
-    let mix = "$err${out.to_str() catch { _ => return .None }}"
-    .Some(Out { data: move out, code: 2, err, mix })
+    for d in dirs {
+        let dir_path = winpath(ctx, d.name)?
+        if !one_folder(ctx, o, d.name, dir_path.clone(), heads, mut first, mut left, mut out, mut errs, real_of(dir_path.clone()) ?? "")? { return .None }
+    }
+    let err_all = "$err${std.text.join(errs.clone(), "")}"
+    if err_all == "" { return .Some(Out { data: move out, code: 0 }) }
+    let mix = "$err_all${out.to_str() catch { _ => return .None }}"
+    .Some(Out { data: move out, code: 2, err: err_all, mix })
 }
 
-priv fn one_folder(ctx: Ctx, o: Ls, shown: str, dir: str, heads: bool, mut first: bool, mut left: u64, mut out: std.bytes.Bytes) -> bool needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
+priv fn one_folder(ctx: Ctx, o: Ls, shown: str, dir: str, heads: bool, mut first: bool, mut left: u64, mut out: std.bytes.Bytes, mut errs: Vec<str>, real_here: str) -> bool needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
     if left == 0 || std.sys.Clock.now() > ctx.until { return false }
     left -= 1
+    let list = std.sys.Fs.list(dir.clone()) catch { _ => {
+        // GNU `ls` says so for this folder and goes on with the rest, rather than not at all.
+        let why = if std.sys.Fs.exists(dir.clone()) catch { _ => false } { "Permission denied" } else { "No such file or directory" }
+        errs.push("ls: cannot open directory '$shown': $why\n")
+        return true
+    } }
     if !first { out.push_byte('\n') }
     first = false
     if heads { out.push_str("$shown:\n") }
     let v: Vec<Item> = []
     if o.ends { for e in [".", ".."] { let .Some(i) = item(o, e, "$dir/$e", true) else { return false }; v.push(i) } }
-    for e in std.sys.Fs.list(dir) catch { _ => return false } {
+    for e in list {
         // Git shows a shortcut that is a link under another name.
         if !std.bytes.is_ascii(std.bytes.of_str(e.name)) || std.text.ascii_lower_str(e.name).ends_with(".lnk") { return false }
         if !o.dots && e.name.starts_with(".") { continue }
@@ -200,7 +222,15 @@ priv fn one_folder(ctx: Ctx, o: Ls, shown: str, dir: str, heads: bool, mut first
     if !o.deep { return true }
     for i in v {
         if !i.dir || i.name == "." || i.name == ".." { continue }
-        if !one_folder(ctx, o, if shown.ends_with("/") { "$shown${i.name}" } else { "$shown/${i.name}" }, "$dir/${i.name}", heads, mut first, mut left, mut out)? { return false }
+        // A folder reached through a link is shown, not walked: `ls -R` does not follow it, and a link
+        // back into a folder above would never end.
+        let sub_real_o = real_of("$dir/${i.name}")
+        let follow = true
+        if real_here != "" && sub_real_o is .Some(r) {
+            if std.text.ascii_lower_str(r.clone()) != std.text.ascii_lower_str("$real_here/${i.name}") { follow = false }
+        }
+        if !follow { continue }
+        if !one_folder(ctx, o, if shown.ends_with("/") { "$shown${i.name}" } else { "$shown/${i.name}" }, "$dir/${i.name}", heads, mut first, mut left, mut out, mut errs, sub_real_o ?? "")? { return false }
     }
     true
 }
