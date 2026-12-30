@@ -273,6 +273,15 @@ def no_bash():
             tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    # A PATH with the quirks a real registry PATH has: doubled separators, a quoted folder, an 8.3 short name.
+    # None of it may refuse `$PATH` (or an `export PATH` built on it) where no Bash stands behind.
+    messy = os.environ['PATH'] + r';C:\Windows\\System32;"C:\Windows";C:\PROGRA~1\NonExistent'
+    with Watch() as seen:
+        a = Mcp([EXE, '--strict-nobash'], env={'PATH': messy}); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
+        r = (call('echo "$PATH"'), call('export PATH="/c/nonexistent:$PATH"; echo ok'), call('PATH="$PWD:$PATH" echo inline'))
+        check('strict: a messy PATH', '/c/PROGRA~1/NonExistent' in r[0] and '/c/Windows/System32' in r[0] and '"' not in r[0] and r[1] == 'ok\n' and r[2] == 'inline\n', r)
+        time.sleep(.5); check('strict messy: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
+    check('strict messy: no Bash was started', not seen.seen and seen.n > 2, (seen.seen, seen.n))
     for h in ('--help', '-h'):
         t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
