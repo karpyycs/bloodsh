@@ -272,7 +272,7 @@ def strict():
     OK += [(['-c', c], None) for c in ('grep -A2 foo a.txt', 'grep -B1 -A1 bar a.txt', 'grep -A2 foo nope; echo $?', 'grep -A2 foo a.txt nope 2>&1; echo $?', "grep -P 'foo' a.txt",
           'whoami', 'whoami /groups; echo $?', 'whoami /groups | grep -i x; echo $?',
           'date --badflag; echo $?', 'sort --badflag a.txt; echo $?', 'tail --badflag a.txt; echo $?',
-          'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?')]
+          'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?', 'cat -n nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -787,6 +787,8 @@ def bloody():
     # (an install with bloody on) must not make them appear without the flag.
     r = run(SH, ['--strict-nobash', '-c', 'fd --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no fd without it', r[0] == 127, r)
     r = run(SH, ['--strict-nobash', '-c', 'bat --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no bat without it', r[0] == 127, r)
+    # `b3sum` is not a Git program to hijack: without `--bloody` it is whatever PATH has (here, nothing: 127, never 199).
+    r = run(SH, ['--strict-nobash', '-c', 'b3sum --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no b3sum without it', r[0] == 127, r)
 
 def win_argv():
     """`bloodsh-sh.exe` reads its command line as Windows wrote it, not as MSYS2 rewrites it.

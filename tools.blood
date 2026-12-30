@@ -6,7 +6,7 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 58] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "xz", "unxz", "xzcat", "zip", "unzip", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq", "b3sum", "bgrep"]
+const PROGRAMS: [str; 56] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "xz", "unxz", "xzcat", "zip", "unzip", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
 const OWN: [str; 40] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "trap", "getopts", "mapfile", "readarray", "type", "time"]
 
 pub fn known(name: str) -> bool {
@@ -131,9 +131,12 @@ priv fn keeps_readonly(args: Vec<str>) -> bool {
 
 /// Whether `name` is a read-only program whose in-process handler may be passed over for Git's own:
 /// the `PROGRAMS` without the ones that have their own fallback (`ls`, `sed`, `grep`, `jq`), answer
-/// for themselves (`find`), or are programs of their own (`rg`, `git`). Shell builtins that the
-/// handlers above run (`echo`, `xargs`, `sleep`, ...) are not here, so their refusals stand.
+/// for themselves (`find`), or are programs of their own (`rg`, `git`). `cat` is here though it sits
+/// in `OWN`: our handler declines forms like `-n`, and then Git's `cat` has its say instead of a
+/// refusal. Other shell builtins that the handlers above run (`echo`, `xargs`, `sleep`, ...) are not
+/// here, so their refusals stand.
 priv fn reads_only(name: str) -> bool {
+    if name == "cat" { return true }
     for p in PROGRAMS {
         if p == name { return !(name == "ls" || name == "sed" || name == "grep" || name == "jq" || name == "find" || name == "rg" || name == "git") }
     }
@@ -603,8 +606,10 @@ priv fn sed_has_F(s: str) -> bool {
 /// `-n`/`-A` spellings and fd's arguments are not cat's or find's, so Git's programs still answer the
 /// forms our built-ins decline. `sort` is:
 /// bsort as `tools/bloody/sort.exe` takes words as a Windows program (see `of_bloody`), on the quick
-/// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`), and
-/// `b3sum` (which Git hasn't got) to bhash as it is, BLAKE3 by default.
+/// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`).
+/// `b3sum` and `bgrep` are not remapped: Git has neither, and `bloody_first` puts `tools\bloody`
+/// first on PATH in `--bloody` mode, so they run as themselves there - and as whatever PATH has
+/// without it (nothing, when PATH has no b3sum: 127, not a hijack to a Git exe that is not there).
 priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     if !ctx.sh.bloody || ctx.sh.tools == "" { return path.clone() }
     let flat = path.replace("\\", "/")
@@ -615,8 +620,6 @@ priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
         "sed.exe" => want = "bloody\\sed.exe",
         "sort.exe" => want = "bloody\\sort.exe",
         "sha256sum.exe" => want = "bloody\\bhash.exe",
-        "b3sum.exe" => want = "bloody\\bhash.exe",
-        "bgrep.exe" => want = "bloody\\bgrep.exe",
         "diff.exe" => want = "bloody\\diff.exe",
         "wc.exe" => want = "bloody\\wc.exe",
         "du.exe" => want = "bloody\\du.exe",
