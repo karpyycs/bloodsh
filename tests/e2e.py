@@ -249,10 +249,20 @@ def quick_mode():
 def no_bash():
     """`--strict-nobash`: no Bash waits, none starts, and what only Bash can do is an error that says so."""
     d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'declare -A m=([a]=2); echo ${m[a]}'; REFUSE = 'trap "echo bye" INT'
-    for how, env in ((['--strict-nobash'], {}), ([], {'BLOODSH_NOBASH': '1'})):
+    CMD_FWD = d.replace('\\', '/') + '/cmd/tool.cmd'; CMD_WIN = d + '\\cmd\\tool.cmd'
+    for how, env in ((['--strict-nobash'], {'CUSTOM_TEST_VAR': 'hello123', 'T3_ACP_MCP_NODE': 'nodeval', 'TEST_CMD_FWD': CMD_FWD, 'TEST_CMD_WIN': CMD_WIN}), ([], {'BLOODSH_NOBASH': '1', 'CUSTOM_TEST_VAR': 'hello123', 'T3_ACP_MCP_NODE': 'nodeval', 'TEST_CMD_FWD': CMD_FWD, 'TEST_CMD_WIN': CMD_WIN})):
         with Watch() as seen:
             a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
             check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
+            # An ordinary variable from outside, a command held in one, `git` outside a repository,
+            # and `ps`: none of them needs Bash behind bloodsh (#29, #30).
+            os.makedirs(os.path.join(d, 'cmd'), exist_ok=True); open(os.path.join(d, 'cmd', 'tool.cmd'), 'wb').write(b'@echo off\r\necho got %1\r\necho second hit\r\n')
+            r = (call('echo "NODE=$CUSTOM_TEST_VAR"'), call("printf '%s\\n' \"$CUSTOM_TEST_VAR\""), call('echo "[$T3_ACP_MCP_NODE]"'))
+            check('strict: an ordinary variable from outside', r == ('NODE=hello123\n', 'hello123\n', '[nodeval]\n'), r)
+            r = tuple(x.replace('\r', '') for x in (call('echo hi | "$TEST_CMD_WIN" arg'), call('"$TEST_CMD_FWD" arg'), call('"$TEST_CMD_WIN" arg 2>&1 | grep -n hit | head -1')))
+            check('strict: a command from a variable', r == ('got arg\nsecond hit\n', 'got arg\nsecond hit\n', '2:second hit\n'), r)
+            r = call('git status --porcelain; echo rc=$?'); check('strict: git outside a repository', 'not a git repository' in r and r.rstrip().endswith('rc=128') and 'exit 199' not in r, r)
+            r = call('ps aux | grep -v grep | head -2'); check('strict: ps runs', 'PID' in r and 'exit 199' not in r, r)
             # Forms ours declines, and read-only programs that speak on stderr, keep Git's own words
             # and exit code here instead of a refusal: there is no Bash to send them to.
             r = (call('grep -A2 foo a.txt nope 2>&1; echo $?'), call('grep -A2 foo nope; echo $?'), call("grep -P 'foo' a.txt; echo $?"), call('whoami /groups; echo $?'), call('sha256sum nope; echo $?'), call('sort nope; echo $?'))
@@ -273,6 +283,7 @@ def no_bash():
             r = call('python -c "print(5)"', keep=True); check('strict: keep', r.startswith('5'), r)
             r = a.call('run_batch', cmds=['echo 1', REFUSE, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'trap INT' in r and '3' in r, r)
             tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
+            shutil.rmtree(os.path.join(d, 'cmd'), ignore_errors=True)
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
     # A PATH with the quirks a real registry PATH has: doubled separators, a quoted folder, an 8.3 short name.
