@@ -237,7 +237,7 @@ def claude():
 
 def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
-    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('env.py', b'import os, sys\nprint([os.environ.get(k) for k in sys.argv[1:]])\n'); put('crlf.sh', b'echo one\r\necho two\r\nx=5\r\necho "x=$x"\r\n'); put('crlf-lib.sh', b'echo in-lib\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('env.py', b'import os, sys\nprint([os.environ.get(k) for k in sys.argv[1:]])\n'); put('crlf.sh', b'echo one\r\necho two\r\nx=5\r\necho "x=$x"\r\n'); put('crlf-lib.sh', b'echo in-lib\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n'); put('sp ace (x86)/winhttp.h', b'#define WINHTTP_PROTOCOL_FLAG_HTTP2 0x00000002\n// WINHTTP_PROTOCOL_FLAG_HTTP2 mentioned again\n')
     shutil.copy(sys.executable, os.path.join(d, 'prog.exe'))  # a real program for the PATH twins below
     put('pytool', b"#!/usr/bin/env python\nimport sys; print('pytool', sys.argv[1:])\n")  # a `#!` program found by PATH, not a shell script
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
@@ -274,9 +274,11 @@ def strict():
           'date --badflag; echo $?', 'sort --badflag a.txt; echo $?', 'tail --badflag a.txt; echo $?',
           'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?', 'cat -n nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
-    OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
+    OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2', 'python say.py | grep -n args | head -1', 'python say.py | grep -n args', 'python say.py | grep -v err | head -1', 'python -c "import sys; print(\'one\', flush=True); print(\'two hit\', flush=True)" | grep -n hit | head -1', 'python -c "import sys; print(\'skip\', flush=True); print(\'keep\', flush=True)" | grep -nv skip | head -1')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
     OK += [(['-c', c], None) for c in ('export PATH="$PWD:$PATH"; scripty', 'PATH="$PWD:$PATH" scripty a "b c"', 'export PATH="$PWD:$PATH"; pytool hi', 'PATH="$PWD:$PATH" pytool "a b"', 'env PATH="$PWD:$PATH" scripty', 'export PATH="$PWD:$PATH"; scripty | tr a-z A-Z')]
+    SDK = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/sp ace (x86)/winhttp.h'
+    OK += [(['-c', c], None) for c in ('grep WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)/winhttp.h"', 'grep -rn WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)"', 'grep WINHTTP_PROTOCOL_FLAG_HTTP2 "' + SDK + '"')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
@@ -316,6 +318,20 @@ def strict():
         mine.append((c, e, None, run(BASH, ['-c', c], env=e)))
     for c in (f'git -C {repo_unix} status --short; echo rc=$?', 'git -C . status --short; echo rc=$?'):
         mine.append((c, {}, os.path.join(top, 'git-sh'), run(BASH, ['-c', c], cwd=os.path.join(top, 'git-sh'))))
+    # An ordinary variable from outside stands as it is, with no Bash behind to change it (#30).
+    for c, e in (('echo "NODE=$CUSTOM_TEST_VAR"', {'CUSTOM_TEST_VAR': 'hello123'}), ("printf '%s\\n' \"$CUSTOM_TEST_VAR\"", {'CUSTOM_TEST_VAR': 'hello123'}), ('echo "[$Custom_Test_Var]"', {'Custom_Test_Var': 'mixed'})):
+        mine.append((c, e, None, run(BASH, ['-c', c], env=e)))
+    # Outside a repository `git` itself says so (128), here as in Git Bash (#30).
+    plain = os.path.join(d, 'plain'); os.makedirs(plain)
+    for c in ('git status --porcelain; echo rc=$?', 'git rev-parse --git-dir; echo rc=$?'):
+        mine.append((c, {}, plain, run(BASH, ['-c', c], cwd=plain)))
+    # Junctions are named but not descended into, so a folder that points at itself (or at one that
+    # may not be read) ends the walk instead of the walk ending it (#29, #30).
+    for name, target in (('svi', r'C:\System Volume Information'), ('loopself', d)):
+        link = os.path.join(d, name)
+        if not os.path.lexists(link): subprocess.run(['cmd', '/c', 'mklink', '/J', link, target], capture_output=True)
+    for c, name in (('find . -maxdepth 1 -name svi; echo rc=$?', 'svi'), ('find svi; echo rc=$?', 'svi'), ('find loopself; echo rc=$?', 'loopself'), ('grep -rn foo loopself; echo rc=$?', 'loopself')):
+        if os.path.lexists(os.path.join(d, name)): mine.append((c, {}, None, run(BASH, ['-c', c])))
     # The daemon does not descend from this test, so the watcher is told of it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
@@ -362,6 +378,11 @@ def strict():
         for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n'), ('env -u ZEDX tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n')):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict: {c}', r == (0, want, b''), r)
         r = run(SH, ['--strict-nobash', '-c', 'exec tool.cmd --depth=0; echo never'], env=pe); check('strict: exec tool.cmd', r == (3, b'""--depth=0"||||"\r\n', b''), r)
+        # A command held in a variable from outside, a `.cmd` piped into a numbered search, and `ps` (#29, #30).
+        du = '/' + d[0].lower() + d[2:].replace('\\', '/')
+        for c, e, want in (('"$TEST_CMD_FWD" arg; echo rc=$?', {'TEST_CMD_FWD': du + '/tool.cmd'}, b'"arg||||"\r\nrc=3\n'), ('"$TEST_CMD_WIN" arg; echo rc=$?', {'TEST_CMD_WIN': d + '\\tool.cmd'}, b'"arg||||"\r\nrc=3\n'), ('echo hi | "$TEST_CMD_WIN" arg; echo rc=$?', {'TEST_CMD_WIN': d + '\\tool.cmd'}, b'"arg||||"\r\nrc=3\n'), ('"$TEST_CMD_WIN" arg 2>&1 | grep -n arg | head -1; echo rc=$?', {'TEST_CMD_WIN': d + '\\tool.cmd'}, b'1:"arg||||"\nrc=0\n'), ('./tool.cmd arg 2>&1 | grep -n arg | head -1; echo rc=$?', {}, b'1:"arg||||"\nrc=0\n')):
+            r = run(SH, ['--strict-nobash', '-c', c], env=e); check(f'strict: {c}', r == (0, want, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', 'ps aux | grep -v grep | head -2; echo rc=$?']); check('strict: ps runs', r[0] == 0 and b'PID' in r[1] and r[1].endswith(b'rc=0\n') and r[2] == b'', r)
         for c in ('tool.cmd "a&b"; echo rc=$?', 'tool.cmd "100%"; echo rc=$?'):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict refuses unsafe .cmd words: {c}', r[0] == 199 and r[1] == b'' and b'tool.cmd: there is no such program' in r[2], r)
         for c, want in zip(NPM, npm_as):

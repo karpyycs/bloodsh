@@ -586,7 +586,7 @@ const FEW_FILES: u64 = 150
 const FEW_BYTES: u64 = 3_000_000
 
 /// `grep -r` in a small folder, right here.
-priv fn grep_small(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys.Fs, std.sys.Clock } fails { Skip } {
+priv fn grep_small(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, Info } fails { Skip } {
     if g.word || (g.hush && (g.list || g.count)) { return .None }
     let rules: Vec<str> = []
     let i: u64 = 0
@@ -596,30 +596,48 @@ priv fn grep_small(ctx: Ctx, g: Grep, kind: Kind) -> Option<Out> needs { std.sys
         i += 2
     }
     let files: Vec<str> = []
+    let errs: Vec<str> = []
     let left = FEW_BYTES
-    if g.files.len() == 0 { if !small_walk(ctx, rules, "", ctx.cwd, mut files, mut left) { return .None } }
+    if g.files.len() == 0 { if !small_walk(ctx, rules, "", ctx.cwd, mut files, mut left, mut errs, real_of(ctx.cwd.clone()) ?? "") { return .None } }
     for f in g.files {
         if !plain_folder(ctx, f) { return .None }
         let dir = winpath(ctx, f) catch { _ => return .None }
-        if !small_walk(ctx, rules, if f.ends_with("/") { f.clone() } else { "$f/" }, dir, mut files, mut left) { return .None }
+        if !small_walk(ctx, rules, if f.ends_with("/") { f.clone() } else { "$f/" }, dir.clone(), mut files, mut left, mut errs, real_of(dir.clone()) ?? "") { return .None }
     }
-    if files.len() == 0 { return .Some(Out { data: std.bytes.Bytes.new(), code: 1 }) }
+    if files.len() == 0 {
+        if errs.len() == 0 { return .Some(Out { data: std.bytes.Bytes.new(), code: 1 }) }
+        let err_text = std.text.join(errs.clone(), "")
+        return .Some(Out { data: std.bytes.Bytes.new(), code: 2, err: err_text.clone(), mix: err_text })
+    }
     let own = g.clone()
     own.recursive = false
     own.files = files
     own.rest = []
     if g.names == 0 { own.names = 1 }
     // What can't be read as text is for the others.
-    try { grep_here(ctx, own, kind, std.bytes.Bytes.new())? } catch { Skip { late } => if late { fail Skip { late: true } } else { .None } }
+    let done: Option<Out> = try { grep_here(ctx, own, kind, std.bytes.Bytes.new())? } catch { Skip { late } => if late { fail Skip { late: true } } else { .None } }
+    let .Some(o) = done else { return .None }
+    if errs.len() == 0 { return .Some(o) }
+    // A folder that could not be read: GNU `grep` says so and exits 2, matches and all.
+    let err_text = std.text.join(errs.clone(), "")
+    let have = if o.err == "" { std.sys.decode_utf8_lossy(o.data.view_of().to_vec()) } else { o.mix.clone() }
+    let err_all = "$err_text${o.err}"
+    let mix_all = "$err_text$have"
+    .Some(Out { data: o.data, code: 2, err: err_all, mix: mix_all })
 }
 
 /// Adds the files under `dir` in the order grep meets them. False when there is too much.
-priv fn small_walk(ctx: Ctx, rules: Vec<str>, shown: str, dir: str, mut files: Vec<str>, mut left: u64) -> bool needs { std.sys.Fs, std.sys.Clock } {
-    let list = std.sys.Fs.list(dir) catch { _ => return false }
+priv fn small_walk(ctx: Ctx, rules: Vec<str>, shown: str, dir: str, mut files: Vec<str>, mut left: u64, mut errs: Vec<str>, real_here: str) -> bool needs { std.sys.Fs, std.sys.Clock, Info } {
+    let list = std.sys.Fs.list(dir.clone()) catch { _ => {
+        // GNU `grep` says so for this folder and goes on with the rest, rather than not at all.
+        let shown_dir = if shown == "" { ".".clone() } else if shown.len() > 1 && shown.ends_with("/") { shown[..shown.len() - 1].clone() } else { shown.clone() }
+        let why = if std.sys.Fs.exists(dir.clone()) catch { _ => false } { "Permission denied" } else { "No such file or directory" }
+        errs.push("grep: $shown_dir: $why\n")
+        return true
+    } }
     if list.len() > FEW_FILES || std.sys.Clock.now() > ctx.until { return false }
     list.sort_by { a, b => upper_cmp(a.name, b.name) }
     for e in list {
-        if !std.bytes.is_ascii(std.bytes.of_str(e.name)) { return false }
         let name = std.bytes.of_str(e.name)
         let keep = true
         for r in rules {
@@ -633,7 +651,15 @@ priv fn small_walk(ctx: Ctx, rules: Vec<str>, shown: str, dir: str, mut files: V
         if asked && !any && !(e.kind is .Dir) { keep = false }
         if !keep { continue }
         if e.kind is .Dir {
-            if !small_walk(ctx, rules, "$shown${e.name}/", "$dir/${e.name}", mut files, mut left) { return false }
+            // A folder reached through a link is not walked into: `grep -r` does not follow it, and a
+            // link back into a folder above would never end.
+            let sub_real_o = real_of("$dir/${e.name}")
+            let follow = true
+            if real_here != "" && sub_real_o is .Some(r) {
+                if !same_child_real(real_here.clone(), e.name.clone(), r.clone()) { follow = false }
+            }
+            if !follow { continue }
+            if !small_walk(ctx, rules, "$shown${e.name}/", "$dir/${e.name}", mut files, mut left, mut errs, sub_real_o ?? "") { return false }
         } else if e.kind is .File {
             let size = std.sys.Fs.stat("$dir/${e.name}")?.len catch { _ => return false }
             if size > left || files.len() == FEW_FILES { return false }

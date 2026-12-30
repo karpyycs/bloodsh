@@ -2457,10 +2457,14 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     if name == "OPTIND" { return .Some(value(st, name) ?? "1") }
     if name.starts_with("BLOODSH_") {
         // Only the caller sets them, and they are shown as they are. `direct` has none of our own.
+        // Outside strict mode a `BASH_ENV` in the environment, or the same name in another case, is Bash's to
+        // say: it may set this one, or Windows may have kept either spelling. Without Bash, neither says it.
         let there: Option<str> = .None
+        let clash = false
         for e in ctx.sh.direct {
-            if e.starts_with("$name=") { there = .Some(e[name.len() + 1..].clone()) } else if e.starts_with("BASH_ENV=") || std.text.ascii_upper_str(e.split("=")[0].clone()) == std.text.ascii_upper_str(name) { fail Skip { why: "the variable $name from outside" } }
+            if e.starts_with("$name=") { if there is .None { there = .Some(e[name.len() + 1..].clone()) } } else if e.starts_with("BASH_ENV=") || std.text.ascii_upper_str(e.split("=")[0].clone()) == std.text.ascii_upper_str(name) { clash = true }
         }
+        if clash && !(ctx.sh.strict || ctx.sh.nobash) { fail Skip { why: "the variable $name from outside" } }
         return there
     }
     // Windows variables Bash itself shows as they stand, and TEMP/TMP/TMPDIR, which it shows as Unix paths:
@@ -2487,6 +2491,27 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
                 if name == up && has(["COMSPEC", "PROGRAMFILES", "SYSTEMROOT", "WINDIR"], name) { return .Some(e[n + 1..].clone()) }
                 if name == up && (name == "TEMP" || name == "TMP") { return unix_path(ctx, e[n + 1..].clone(), false) }
                 return .None
+            }
+            if ctx.sh.strict || ctx.sh.nobash {
+                // No Bash will say it, so an ordinary variable from outside stands as it is: MSYS2 passes
+                // those through word for word (only the folders above are rewritten). A `BASH_ENV` here is
+                // never read without Bash, and the name in another case is not this name.
+                if key == up && e[..n] == name {
+                    if name == "LD_LIBRARY_PATH" { return unix_path(ctx, e[n + 1..].clone(), true) }
+                    return .Some(e[n + 1..].clone())
+                }
+                continue
+            }
+            if key == up && e[..n] == name && name == up && name != "LD_LIBRARY_PATH" {
+                // The same, word for word, where Bash would say the same: no `BASH_ENV` to change it, and no
+                // other spelling of the name for Windows to have kept instead.
+                let clash = false
+                for f in ctx.sh.direct {
+                    let m = std.bytes.find_byte(std.bytes.of_str(f), 0, f.len(), '=')
+                    let k2 = std.text.ascii_upper_str(f[..m].clone())
+                    if k2 == "BASH_ENV" || (k2 == up && f[..m] != name) { clash = true }
+                }
+                if !clash { return .Some(e[n + 1..].clone()) }
             }
             fail Skip { why: "the variable $name from outside" }
         }
@@ -2879,7 +2904,8 @@ pub fn at(cwd: str, p: str) -> str fails { Skip } {
     if b.len() == 0 || p.starts_with("~") { fail Skip {} }
     for c in b { if c == '\\' || c < ' ' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' { fail Skip {} } }
     if b[0] == '/' {
-        // `/c/code` is a drive; `/tmp`, `/usr` and the like are Git's own.
+        // `/c/code` is a drive; `/tmp`, `/usr` and the like are Git's own. A bare `/c` is its root.
+        if b.len() == 2 && letter(b[1]) { return "${p[1..2]}:/" }
         if b.len() < 3 || b[2] != '/' || !letter(b[1]) { fail Skip {} }
         return "${p[1..2]}:${p[2..]}"
     }
