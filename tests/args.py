@@ -16,7 +16,7 @@ if len(sys.argv) > 2: W += json.load(open(sys.argv[2], encoding='utf-8'))
 W = [w for w in W if len(w) < 7000 and '\r' not in w]
 STATS = os.path.join(top, 'stats.txt')
 os.environ['BLOODSH_PLAIN'] = '1'
-off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); on = Mcp([EXE], env={'BLOODSH_QUICK': '', 'BLOODSH_STATS': STATS})
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); on = Mcp([EXE], env={'BLOODSH_QUICK': '0', 'BLOODSH_STATS': STATS})
 bad = []; base = Baselines('args', temp=top, fixture=fixture_of_dir(top))
 def pair(cmd):
     run = lambda m: lambda: re.sub(r'\d+-\d+\.txt', 'N', m.call('run', cmd=cmd, cwd=top, timeout_ms=20000, t=60))

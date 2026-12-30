@@ -224,7 +224,8 @@ def warm():
 
 
 def quick_mode():
-    """`--quick`: what Bash is asked for otherwise, to be sure of every byte."""
+    """Quick mode is on by default (and with --quick): what Bash is asked for otherwise is done here.
+    With BLOODSH_QUICK=0, BLOODSH_QUICK=exact or --exact every byte is checked as Bash would."""
     d = temp_dir('bloodsh-fast-'); os.mkdir(os.path.join(d, 'sub'))
     open(os.path.join(d, 'args.py'), 'w').write('import os, sys\nprint(os.path.basename(os.getcwd()), *sys.argv[1:])\n')
     open(os.path.join(d, 'n.txt'), 'w', newline='\n').write('a 1\nb 2\na 3\nc 4\nb 5\n')
@@ -233,14 +234,15 @@ def quick_mode():
     asks = [('cd .. && python args.py up', 'sub', f'{top} up\n', True), ('python args.py --flag=/c/x -I/c/inc', '', f'{top} --flag=C:/x -IC:/inc\n', True),
             (loop, '', 'a 4\nb 7\nc 4\n', True), ('grep -rn "only here" .', '', '[exit 1]', True), ('grep -rn "a 3" .', '', './n.txt:3:a 3\n', True),
             ('shopt -q extglob; echo $BASHOPTS | grep -c .', '', '1\n', False)]
-    for how in ('--quick', ''):
-        log = os.path.join(d, f'stats{how}.tsv'); a = Mcp([EXE] + ([how] if how else []), env={'BLOODSH_STATS': log, 'BLOODSH_QUICK': ''})
+    for name, argv, qenv in (('default', [], ''), ('--quick', ['--quick'], ''), ('env0', [], '0'), ('envexact', [], 'exact'), ('--exact', ['--exact'], '')):
+        log = os.path.join(d, f'stats-{name}.tsv'); a = Mcp([EXE] + argv, env={'BLOODSH_STATS': log, 'BLOODSH_QUICK': qenv})
         for n, (cmd, sub, want, fast) in enumerate(asks, 1):
             r = a.call('run', cmd=cmd, cwd=os.path.join(d, sub)); row = stats_rows(log, n)[-1]
             r = r.replace('\r', '')
-            if how: check(f'quick: {cmd[:40]}', '\n'.join(sorted(r.split('\n'))) == '\n'.join(sorted(want.split('\n'))) and (row[4] == '1') == fast, (r, row))
-            elif 'only here' in cmd: check('without --quick a binary file is named', 'inary file' in r, r)
-            elif 'python' in cmd: check(f'without --quick the same: {cmd[:30]}', r == want, r)
+            if qenv in ('0', 'exact') or '--exact' in argv:
+                if 'only here' in cmd: check(f'{name}: a binary file is named', 'inary file' in r, r)
+                elif 'python' in cmd: check(f'{name}: the same: {cmd[:30]}', r == want, r)
+            else: check(f'quick ({name}): {cmd[:40]}', '\n'.join(sorted(r.split('\n'))) == '\n'.join(sorted(want.split('\n'))) and (row[4] == '1') == fast, (r, row))
         a.close()
 
 
@@ -283,12 +285,12 @@ def no_bash():
         time.sleep(.5); check('strict messy: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
     check('strict messy: no Bash was started', not seen.seen and seen.n > 2, (seen.seen, seen.n))
     for h in ('--help', '-h'):
-        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--exact', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_REFUSED_LOG': log}); call = lambda c: a.call('run', cmd=c, cwd=d)
     call('echo hi'); check('refused.log: nothing that worked', read() == '', read())
     call('curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'); call('if x'); a.call('run_batch', cmds=['echo 1', 'TOKEN=abc123 declare -A m=([k]=secret)', 'echo secret; trap "secret" EXIT'], cwd=d); a.close(); t = read()
-    check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
+    check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: quick, nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
     check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
     a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=REFUSE, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()

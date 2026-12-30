@@ -74,6 +74,8 @@ test "PATH segments are tidied as Git Bash tidies them" {
     let s = path_ctx(true)
     assert unix_path(s.clone(), "%SystemRoot%\\system32;.\\bin;\\\\server\\share\\dir;C:\\Windows", true) == .Some("%SystemRoot%/system32:./bin://server/share/dir:/c/Windows")
     assert unix_path(s.clone(), "C:\\foo:bar;C:\\Windows", true) == .Some("C:/foo:bar:/c/Windows")
+    // A Git folder spelled with other casing: as a drive segment, not raw `C:/...` in the list.
+    assert unix_path(s.clone(), "C:\\Program Files\\Git\\CMD", true) == .Some("/c/Program Files/Git/CMD")
 }
 
 priv fn new_path_cases() needs { std.sys.Fs } {

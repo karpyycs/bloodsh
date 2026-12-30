@@ -70,7 +70,7 @@ if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
 bad = []; base = Baselines('write_same', [], top, fixture=fixture_of(FILES))
 off = Later([EXE], env={'BLOODSH_QUICK': 'off'})
 STATS = os.path.join(top, 'stats.txt')
-os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''})
+os.environ['BLOODSH_QUICK'] = '0'; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': '0'})
 def tidy(s, d):
     for p in (d.replace('\\', '\\\\'), d, d.replace('\\', '/')): s = s.replace(p, 'HERE')
     s = re.sub(r'(?m)^(/[^ ]*bash(\.exe)?|bash|.*\.txt\.sh): (line \d+: )?|/tmp/bloodsh-write-\w+/\w+/\d+|/c/[^ ]*bloodsh-write-\w+/\w+/\d+', '', s)

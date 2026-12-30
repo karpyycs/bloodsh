@@ -28,6 +28,7 @@ const ASK_SCRIPT: u64 = 512
 const ASK_FED: u64 = 1024
 const ASK_BIG: u64 = 4096
 const ASK_BLOODY: u64 = 8192
+const ASK_EXACT: u64 = 16384
 const SAY_FEED: u64 = 8
 const SAY_OUT: u64 = 1
 const SAY_ERR: u64 = 2
@@ -291,7 +292,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     sh.login = asked(c, ASK_LOGIN)
     sh.client = c.client
     sh.old = old_folder(sh, text, cwd)
-    sh.mode = if asked(c, ASK_OFF) && !strict { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_QUICK) || strict { "quick" } else { "" }
+    sh.mode = if asked(c, ASK_OFF) && !strict { "off" } else if asked(c, ASK_ONLY) { "only" } else if asked(c, ASK_EXACT) && !strict { "" } else { "quick" }
     let id = "s${c.seq}"
     let log = "${sh.tmp}\\${sh.pid}-$id"
     let job = Job { cmd, cwd: cwd.clone(), timeout_ms: RAW_MS, keep: false, id }

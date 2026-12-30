@@ -29,6 +29,8 @@ def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
+    # Byte-for-byte parity with Git Bash is the exact mode: quick is on by default now, so ask for '0' unless a case says otherwise.
+    if 'BLOODSH_QUICK' not in k.get('env', {}): k['env'] = {'BLOODSH_QUICK': '0', **k.get('env', {})}
     a, b = run(BASH, args, **k), run(exe, args, **k)
     # Git Bash itself has two answers here: `python` may or may not be done before the pipe is closed. Ours must be one of them.
     for _ in range(40 if 'python say.py | nosuch' in str(args) else 0):
@@ -115,8 +117,8 @@ def twins(cases, native=(), env={}, workers=None):
     case in `native`, no Bash may take part in it."""
     def one(x):
         i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
-        for exe, more in ((BASH, {}), (SH, {}), (SH, {'BLOODSH_QUICK': 'only'})):
-            if more and i not in native: continue
+        for exe, more, only_leg in ((BASH, {}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
+            if only_leg and i not in native: continue
             t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
             for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
             r = run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN)
@@ -452,7 +454,7 @@ def refused():
     version = run(EXE, ['--version'])[1].decode().split()[1]
     report = lambda *a, **k: run(EXE, ['--report', *a], env={**e, **k})
     r = report(); check('report: nothing yet', r[0] == 0 and b'No strict-mode refusals logged yet.' in r[1] and not os.path.exists(log), r)
-    def entry(args, code, source, why, shape=None, settings='nobash', env={}, exe=SH, data=None):
+    def entry(args, code, source, why, shape=None, settings='quick, nobash', env={}, exe=SH, data=None):
         had = read(); r = run(exe, args, env={**e, **env}, data=data); new = read()[len(had):]
         want = rf'--- BLOODSH ERROR {code} ---\ntime:     \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nversion:  {re.escape(version)}\nsource:   {source}\nsettings: {settings}\nexit:     {code}\nreason:   {re.escape(why)}\n' + (rf'shape:    {re.escape(shape)}\n' if shape else '') + r'\n'
         check(f'refused.log: {args} {env}'[:200], r[0] == code and re.fullmatch(want, new), (r, new)); return r
@@ -475,7 +477,7 @@ def refused():
     for a, x in ((['-c', 'trap : EXIT'], {}), ([F, '-c', 'false'], {}), ([F, '-c', 'nosuch'], {}), ([F, '-c', 'trap x EXIT'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-i'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-c', 'trap : EXIT'], {'BLOODSH_NOBASH': '0'}), (['-i', '-c', 'exit 199'], {}), (['-c', 'if'], {})):
         run(SH, a, env={**e, **x}); check(f'refused.log: not for {a} {x}', read() == all, read()[len(all):])
     r = report(); t = r[1].decode()
-    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: none\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x process substitution >(...)\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
+    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: quick\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x process substitution >(...)\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
     check('report: settings', b'settings: quick, nobash\n' in report(BLOODSH_NOBASH='1', BLOODSH_QUICK='1')[1]); check('report: other words', report('--nope')[0] == 2)
     # Many at once, from both: none is lost or torn, and the last 200 stay.
     with ThreadPoolExecutor(8) as ex: list(ex.map(lambda i: run(SH, [F, *(['-i'] if i % 2 else ['-c', 'trap x EXIT'])], env=e), range(100)))
