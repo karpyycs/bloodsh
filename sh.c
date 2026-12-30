@@ -658,6 +658,17 @@ static int has_file(const wchar_t *name) {
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
+// Whether any bloody tool is beside this program: --bloody without the pack finds only Git's tools.
+static int bloody_packed(void) {
+    wchar_t file[620];
+    WIN32_FIND_DATAW found;
+    if (!root_folder(file, 600)) return 0;
+    HANDLE h = FindFirstFileW(wcscat(file, L"tools\\bloody\\*.exe"), &found);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    return 1;
+}
+
 // Whether every check runs. BLOODSH_QUICK beats the flag and the files, as in main.blood:
 // 0 and `exact` say so, 1, `quick` and `true` say the opposite, and `off`/`only` are their
 // own modes. Unset (or empty) is --exact or the file `exact`.
@@ -964,6 +975,7 @@ int32_t bloodsh_life(int32_t what) {
         int n = 0;
         for (int i = 0; i < 5; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
         line_of(n ? "\n" : " none\n");
+        if (has_file(L"bloody") && !bloody_packed()) line_of("bloody: pack not installed (run bloodsh --bloody-install)\n");
         return 0;
     }
     if (what == 1) {

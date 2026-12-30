@@ -1,5 +1,8 @@
 #!/bin/sh
-# Builds dist/bloodsh-setup.exe and dist/bloodsh-<version>-windows-x64.zip. BLOOD_SRC is a checkout of Blood at BLOOD_COMMIT (see .github/workflows/release.yml), for the bundled tools.
+# Builds dist/bloodsh-setup.exe, dist/bloodsh-<version>-windows-x64.zip (the core: bloodsh.exe,
+# bloodsh-sh.exe and tools/rg.exe, awk.exe, jq.exe) and dist/bloodsh-bloody-<version>-windows-x64.zip
+# (the experimental tools/bloody/*.exe, flat at its root, for `bloodsh --bloody-install`).
+# BLOOD_SRC is a checkout of Blood at BLOOD_COMMIT (see .github/workflows/release.yml), for the bundled tools.
 set -e
 . ./crt.sh
 sh build.sh
@@ -34,10 +37,17 @@ rm -f bloodsh-setup.exe
 # A new PC has none of the window library yet.
 (cd setup && blood pkg fetch && blood build setup.main -o ../bloodsh-setup.exe)
 v=$(./bloodsh.exe --version | cut -d' ' -f2)
+# The manifest's outputs split in two: the core three (no slash: rg, awk, jq) ship in the installer
+# and the core zip; the bloody/* ones ship only in the bloody zip, fetched on demand. Every tool is
+# still built and checked below, so the check here covers every exe in both zips.
+core_tools=; bloody_names=
+for t in $bloody_tools; do
+  case ${t##*:} in */*) bloody_names="$bloody_names ${t##*:}";; *) core_tools="$core_tools ${t##*:}";; esac
+done
 for f in bloodsh.exe bloodsh-setup.exe bloodsh-sh.exe $(for t in $bloody_tools; do echo "tools/${t##*:}.exe"; done); do
   if grep -qai vcruntime140 $f; then echo "$f needs a DLL that a new Windows does not have"; exit 1; fi
 done
-files="bloodsh.exe bloodsh-sh.exe $(for t in $bloody_tools; do echo "tools/${t##*:}.exe"; done) tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
+files="bloodsh.exe bloodsh-sh.exe $(for t in $core_tools; do echo "tools/$t.exe"; done) tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
 python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done) dsh/index.js=agent/dsh/index.js dsh/package.json=agent/dsh/package.json
 if command -v node >/dev/null; then node --test tests/dsh.mjs; else echo "no node: DSH's plugin is not tested"; fi
 # Waits for all that was started, then fails if one of them did.
@@ -68,14 +78,24 @@ for part in 0 1 2; do PART=$part python tests/quick_same.py & pids="$pids $!"; d
 all_done
 d=dist/bloodsh-$v
 rm -rf "$d"
-mkdir -p "$d/tools/bloody" "$d/sh"
+mkdir -p "$d/tools" "$d/sh"
 cp bloodsh-setup.exe dist/
 cp -r bloodsh.exe bloodsh-sh.exe LICENSE agent "$d/"
 # The same program under the only name some apps take.
 cp bloodsh-sh.exe "$d/sh/bash.exe"
 # DSH's plugin looks for that one beside its own folder.
 mv "$d/agent/dsh" "$d/dsh"
-for t in $bloody_tools; do cp "tools/${t##*:}.exe" "$d/tools/${t##*:}.exe"; done
+for t in $core_tools; do cp "tools/$t.exe" "$d/tools/$t.exe"; done
 cp tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt "$d/tools/"
 powershell -NoProfile -Command "Compress-Archive -Force '$d\\*' 'dist\\bloodsh-$v-windows-x64.zip'"
+# The bloody pack: flat <name>.exe at the zip root (plus its licenses), unpacked straight into
+# tools\bloody by `bloodsh --bloody-install`. An update through the core installer leaves an
+# installed tools\bloody alone: put_files only writes what the pack carries (see setup/install.blood).
+bd=dist/bloodsh-bloody-$v
+rm -rf "$bd"
+mkdir -p "$bd"
+for t in $bloody_names; do cp "tools/$t.exe" "$bd/"; done
+cp tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md "$bd/"
+powershell -NoProfile -Command "Compress-Archive -Force '$bd\\*' 'dist\\bloodsh-bloody-$v-windows-x64.zip'"
+rm -rf "$bd"
 ls -la dist

@@ -156,7 +156,7 @@ code, out = run(env, '--shell-install')
 check('shell: installs', (code, out) == (0, 'opencode: installed\nPi: installed\n'), out)
 check('shell: opencode has it, and the rest is as it was', json.dumps(load(OC)) == json.dumps({**oc, 'shell': SH}), get(OC))
 check('shell: Pi has it, and the rest is as it was', load(PI) == {**pi, 'shellPath': SH}, get(PI))
-check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe', r'tools\jq.exe', r'tools\bloody\sed.exe', r'tools\bloody\sort.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
+check('shell: the programs are there without MCP', all(os.path.exists(at('.bloodsh\\' + f)) for f in ('bloodsh-sh.exe', 'bloodsh.exe', r'tools\rg.exe', r'tools\awk.exe', r'tools\jq.exe')) and not os.path.exists(at(r'.bloodsh\tools\bloody\sed.exe')) and open(SH, 'rb').read() == open(SH6, 'rb').read())
 check('shell: no app got an MCP server', run(env, '--list')[1] == 'opencode: ready\nPi: ready\n' and not os.path.exists(at(r'.config\opencode\AGENTS.md')))
 U = lambda p: p.replace('\\', '/')
 kept = {U(OC): {'key': 'shell', 'was': oc['shell']}, U(PI): {'key': 'shellPath', 'absent': True}}
@@ -177,7 +177,7 @@ code, out = life('--start'); pid = int(re.search(r'PID (\d+)', out)[1]) if 'PID'
 check('life: started', code == 0 and out.startswith('started (PID ') and [p for p, n in ours()] == [pid], (out, ours()))
 check('life: not twice', life('--start') == (0, f'already running (PID {pid})\n') and len(ours()) == 1, ours())
 for s in ('compact', 'bloody', 'nobash', 'exact'): code, out = run(env, f'--shell-{s}', 'on'); check(f'shell: {s} on', code == 0 and os.path.exists(at('.bloodsh\\' + s)), out)
-check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: compact, bloody, nobash, exact\n'), life('--status'))
+check('life: says what is on', life('--status') == (0, f'daemon: running (PID {pid})\nsettings: compact, bloody, nobash, exact\nbloody: pack not installed (run bloodsh --bloody-install)\n'), life('--status'))
 for s in ('compact', 'bloody', 'nobash', 'exact'): code, out = run(env, f'--shell-{s}', 'off'); check(f'shell: {s} off', code == 0 and not os.path.exists(at('.bloodsh\\' + s)), out)
 # `--shell-quick` stays as the inverse of `--shell-exact`: quick is on by default, so off makes it exact.
 code, out = run(env, '--shell-exact', 'on'); check('shell: exact on, again', code == 0 and os.path.exists(at(r'.bloodsh\exact')), out)
@@ -199,11 +199,11 @@ life('--start'); pid1 = pidof()
 code, out = run(env, '--install')
 pid2 = pidof()
 check('update: the new binary is in place and a daemon answers', code == 0 and subprocess.run([B, '--version'], capture_output=True, text=True).stdout.startswith('bloodsh ') and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]), (pid1, pid2, out))
-put(at(r'.bloodsh\bloodsh.exe.moved-1'), 'junk'); put(at(r'.bloodsh\tools\junk.moved'), 'junk')
+put(at(r'.bloodsh\bloodsh.exe.moved-1'), 'junk'); put(at(r'.bloodsh\tools\junk.moved'), 'junk'); put(at(r'.bloodsh\tools\bloody\keep.exe'), 'keep')
 code, out = run(env, '--install')
 moved = [f for f in os.listdir(at('.bloodsh')) if '.moved' in f] + [f for f in os.listdir(at(r'.bloodsh\tools')) if '.moved' in f]
 old = [f for f in os.listdir(at('.bloodsh')) if '.old' in f]
-check('update: moved files cleaned, a daemon answers', code == 0 and not moved and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]) and (pid2 == pid1 or not old), (moved, old, pid1, pid2, out))
+check('update: moved files cleaned, a daemon answers, a bloody pack stays', code == 0 and not moved and get(at(r'.bloodsh\tools\bloody\keep.exe')) == 'keep' and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]) and (pid2 == pid1 or not old), (moved, old, pid1, pid2, out))
 try:
     with open(B, 'ab') as f: f.write(b'x')
 except OSError: pass  # a running image can refuse it; the differs-check below is only for exercising the stop path

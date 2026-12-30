@@ -348,6 +348,47 @@ def update():
     check('update: --help says it', '--update' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
 
 
+def bloody_pack():
+    """`--bloody-install`/`--bloody-remove` against a local server, on a copy of bloodsh.exe in its own folder."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
+    import hashlib, http.server, io, threading, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('sed.exe', b'MZ fake sed\n'); z.writestr('sort.exe', b'MZ fake sort\n'); z.writestr('BLOOD-LICENSE.txt', b'license\n')
+    pack = buf.getvalue(); good = hashlib.sha256(pack).hexdigest(); name = f'bloodsh-bloody-{ver}-windows-x64.zip'
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(s):
+            rel = lambda digest, with_digest=True: json.dumps({'tag_name': 'v' + ver, 'html_url': 'http://127.0.0.1/rel', 'assets': [
+                {'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/setup.exe', 'digest': 'sha256:' + '0' * 64},
+                {'name': name, 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/pack.zip', **({'digest': 'sha256:' + digest} if with_digest else {})},
+                {'name': 'SHA256SUMS.txt', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/SHA256SUMS.txt'}]}).encode()
+            body = {'/rel': rel(good), '/rel-bad': rel('0' * 64), '/rel-sums': rel('', False), '/dl/pack.zip': pack, '/dl/SHA256SUMS.txt': f'{good}  {name}\n'.encode(), '/dl/setup.exe': b'MZ fake setup'}.get(s.path)
+            if body is None: s.send_response(404); s.end_headers(); return
+            s.send_response(200); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
+        def log_message(s, *a): pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    leftovers = lambda: {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bloody-')}
+    before = leftovers()
+    def fresh():
+        d = temp_dir('bloodsh-pack-'); shutil.copy(EXE, os.path.join(d, 'bloodsh.exe')); return d
+    def run(d, *a, path='/rel'):
+        return subprocess.run([os.path.join(d, 'bloodsh.exe'), *a], capture_output=True, text=True, timeout=120, env={**os.environ, 'BLOODSH_UPDATE_URL': f'http://127.0.0.1:{port}{path}'})
+    try:
+        d = fresh(); bloody = os.path.join(d, 'tools', 'bloody', 'sed.exe')
+        t = run(d, '--bloody-install'); check('bloody-install: installs', t.returncode == 0 and 'Installed 2 Blood tools' in t.stdout and open(bloody, 'rb').read() == b'MZ fake sed\n' and os.path.exists(os.path.join(d, 'bloody')), t)
+        t = run(d, '--bloody-remove', path=''); check('bloody-remove: takes it out', t.returncode == 0 and not os.path.exists(os.path.dirname(bloody)) and not os.path.exists(os.path.join(d, 'bloody')), t)
+        d = fresh(); t = run(d, '--bloody-install', path='/rel-bad')
+        check('bloody-install: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to install' in t.stdout and not os.path.exists(os.path.join(d, 'tools', 'bloody')) and not os.path.exists(os.path.join(d, 'bloody')), t)
+        d = fresh(); t = run(d, '--bloody-install', path='/rel-sums')
+        check('bloody-install: SHA256SUMS.txt says it when no digest does', t.returncode == 0 and os.path.exists(os.path.join(d, 'tools', 'bloody', 'sort.exe')), t)
+        t = run(d, '--bloody-install', 'extra'); check('bloody-install: usage', t.returncode == 2 and '--bloody-install' in t.stdout, t)
+        check('bloody-install: temp files deleted', leftovers() == before, (before, leftovers()))
+    finally:
+        srv.shutdown()
+    check('bloody-install: --help says it', '--bloody-install' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout and '--bloody-remove' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
+
+
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
     key, d = r'Software\bloodsh-path-test', temp_dir('new prog ')
@@ -405,6 +446,7 @@ warm()
 no_bash()
 benchmark()
 update()
+bloody_pack()
 quick_mode()
 seen_before()
 load()

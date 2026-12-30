@@ -32,6 +32,10 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          bloodsh-setup.exe, checks its SHA-256 when the release names
                          one, and runs it with --install. --check only says whether
                          there is an update (BLOODSH_UPDATE_URL overrides the address)
+  --bloody-install       downloads the release's bloody pack (the experimental Blood
+                         tools), checks its SHA-256, and unpacks it into tools\\bloody
+                         beside bloodsh.exe, turning bloody mode on
+  --bloody-remove        takes the bloody pack and the flag file out again
   --quick                skips extra Bash compatibility checks for speed (the default;
                          kept so old scripts still work)
   --exact                does not skip them: every Bash compatibility check runs
@@ -53,7 +57,7 @@ Variables:
 
   BLOODSH_NOBASH=1       as --strict-nobash; 0 beats the flag and the file `nobash`
   BLOODSH_QUICK=1        as --quick; 0 or `exact` as --exact. Quick is on by default:
-                         unset, --exact and the file `exact` turn it off, and `off`
+                         0, `exact`, --exact and the file `exact` turn it off, and `off`
                          has Git Bash do everything (`only` never uses it, for tests)
   BLOODSH_COMPACT=1      as --compact; 0 beats the flag and the file `compact`
   BLOODSH_BLOODY=1       as --bloody; 0 beats the flag and the file `bloody`
@@ -87,6 +91,8 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         if a == "--stats" || a == "-stats" || a == "stats" { return print_stats(std.sys.Env.arg(1) ?? "all") }
         if a == "--report" { provide { Info, Client } { return print_report(std.sys.Env.arg(1) ?? "") } }
         if a == "--update" { return run_update() }
+        if a == "--bloody-install" { return run_bloody_install() }
+        if a == "--bloody-remove" { return run_bloody_remove() }
         // As a shell: the same as `bloodsh-sh.exe`, which starts faster.
         let k: u64 = 0
         while std.sys.Env.arg(k) is .Some(f) && has(["--compact", "--strict-nobash", "--quick", "--exact", "--bloody"], f) {
@@ -168,6 +174,10 @@ priv fn print_report(more: str) -> u8 needs { std.sys.Env, std.sys.Process, std.
         return if done { 0 } else { 1 }
     }
     tell("bloodsh $VERSION\nsettings: ${settings_line(is_on("BLOODSH_QUICK", "quick", false), is_on("BLOODSH_COMPACT", "compact", false), is_on("BLOODSH_BLOODY", "bloody", false), is_on("BLOODSH_NOBASH", "nobash", false))}\n")
+    if is_on("BLOODSH_BLOODY", "bloody", false) {
+        let root = { folder(std.sys.Process.self_path()?) } catch { _ => "" }
+        if root == "" || !bloody_present(root.clone()) { tell("bloody: pack not installed (run bloodsh --bloody-install)\n") }
+    }
     let _ = Client.life(3)
     let text = ""
     if path != "" { text = std.sys.decode_utf8_lossy(std.sys.Fs.read(path) catch { _ => [] }) }

@@ -613,6 +613,49 @@ priv fn unzip_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out
     }
     .Some(Out { data: move said, code: 0 })
 }
+
+/// Unpacks the bloody pack zip (flat `<name>.exe` entries, plus its licenses) into `dir`, in-process:
+/// every name is checked before anything is written, names land flat in `dir`, and a program that is
+/// running (so cannot be overwritten) is renamed aside to `<name>-<n>.old` first, as the installer does.
+/// The count unpacked, or nothing when any name would land outside `dir` or cannot be written.
+pub fn bloody_unpack(data: std.bytes.Bytes, dir: str) -> Option<u64> needs { std.sys.Fs } {
+    let opts = zip.Options { max_entries: 65535, max_archive_bytes: 1073741824, max_entry_bytes: 268435456, max_inflated_bytes: 1073741824, max_inflate_bytes: 268435456 }
+    let arch_o: Option<zip.Archive> = try { .Some(zip.Archive.from_bytes_with(data.view_of(), opts)?) } catch { _ => .None }
+    let arch = arch_o ?? return .None
+    let entries: Vec<zip.Entry> = []
+    for e in arch.entries() { entries.push(e.clone()) }
+    for e in entries.clone() {
+        if zip_bad_path(e.path.clone()) { return .None }
+        let mode = (e.external_attrs >> 16) & 0o170000u32
+        if !(e.path.ends_with("/") || mode == 0o040000u32) {
+            let name = zip_basename(e.path.replace("\\", "/"))
+            if name == "" || name == "." || name == ".." { return .None }
+        }
+    }
+    std.sys.Fs.make_dir_all(dir.clone()) catch { _ => return .None }
+    let made: u64 = 0
+    for idx in 0..entries.len() {
+        let e = entries[idx].clone()
+        let mode = (e.external_attrs >> 16) & 0o170000u32
+        if e.path.ends_with("/") || mode == 0o040000u32 { continue }
+        let name = zip_basename(e.path.replace("\\", "/"))
+        let body: Option<Vec<u8>> = try { .Some(arch.bytes_at(idx, opts)?) } catch { _ => .None }
+        let body = body ?? return .None
+        let dest = "$dir\\$name"
+        let ok = try { std.sys.Fs.write(dest.clone(), body.clone())?; true } catch { _ => false }
+        if !ok {
+            let n: u64 = 1
+            let aside = "$dest-$n.old"
+            let taken = std.sys.Fs.exists(aside.clone()) catch { _ => false }
+            while taken { n += 1; aside = "$dest-$n.old"; taken = (std.sys.Fs.exists(aside.clone()) catch { _ => false }) }
+            std.sys.Fs.rename(dest.clone(), aside.clone()) catch { _ => return .None }
+            std.sys.Fs.write(dest.clone(), body.clone()) catch { _ => return .None }
+        }
+        if name.ends_with(".exe") { made += 1 }
+    }
+    if made == 0 { return .None }
+    .Some(made)
+}
 priv fn tar_mtime(ns: i64) -> i64 {
     if ns < 0 { 0 } else { ns / 1_000_000_000 }
 }
