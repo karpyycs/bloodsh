@@ -1156,3 +1156,39 @@ env QUX=1 nosuch; echo $?
 timeout 5 env QUX=1 python -c "import os; print(os.environ.get('QUX'))"
 %%
 env QUX=1 timeout 5 python -c "import os; print(os.environ.get('QUX'))"
+%%
+> made.txt; echo rc=$?; cat made.txt; echo end
+%%
+< missing.txt; echo rc=$?
+%%
+set -x; echo a
+%%
+set -x; x=5; echo $x
+%%
+getopts ab: o -b VAL; echo "$o $OPTARG $OPTIND"
+%%
+getopts :ab o -x; echo "$o [$OPTARG]"
+%%
+printf 'a\nb\n' | { mapfile -t arr; echo "${arr[1]} ${#arr[@]}"; }
+%%
+type ls echo if; echo rc=$?
+%%
+type -t ls echo if nosuch; echo rc=$?
+%%
+f() { echo hi; }; type f
+%%
+a=(1 2 3); echo ${a[@]/2/X} ${a[@]#1}
+%%
+set -u; a=(1); echo ${a[5]}
+%%
+((echo a); echo b)
+%%
+a=hi; x=$a[0]; echo $x
+%%
+export QUX; QUX=zz; python -c "import os; print(os.environ.get('QUX'))"
+%%
+echo a.txt | xargs sh -c "echo hi"
+%%
+find . -name a.txt -exec sh -c 'echo found' \;
+%%
+echo "[$BASH_SOURCE]"

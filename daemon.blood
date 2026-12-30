@@ -274,7 +274,8 @@ priv fn refuse(c: Call, why: str, code: u64, vars: str, cwd: str, cmd: str) need
 priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
     let none = std.bytes.of_str("")
     let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
-    let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
+    // Git's Bash drops a `\r` from the text of a command, scripts included.
+    let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd))).replace("\r", "")
     let often = false
     let strict = asked(c, ASK_NOBASH)
     let (sh_o, text) = shell_for(part_of(c, 2, c.vars), all, mut often)

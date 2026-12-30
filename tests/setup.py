@@ -198,7 +198,7 @@ open(at(r'.bloodsh\quick'), 'w').close(); put(at('n.py'), 'import sys\nprint(sys
 seen = lambda **k: subprocess.run([SH, '-c', 'cat nope.txt; printf "a\\0b" > z.bin; grep -c a z.bin'], cwd=h, env={**env, **k}, capture_output=True, stdin=subprocess.DEVNULL).returncode
 check('quick: runs with it', seen() == seen(BLOODSH_QUICK='0') == 0)
 os.remove(at(r'.bloodsh\quick')); life('--stop')
-SAY = lambda **k: subprocess.run([SH, '-c', 'getopts ab: o; echo 2'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
+SAY = lambda **k: subprocess.run([SH, '-c', 'trap "echo bye" INT; echo 2'], env={**env, 'BLOODSH_PIPE': 'off', **k}, capture_output=True, stdin=subprocess.DEVNULL)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: no Bash on', code == 0 and os.path.exists(at(r'.bloodsh\nobash')), out)
 r = SAY(); check('shell: and then there is none', r.returncode == 199 and r.stderr.startswith(b'bloodsh (--strict-nobash): '), r)
 r = SAY(BLOODSH_NOBASH='0'); check('shell: BLOODSH_NOBASH=0 beats the file', (r.returncode, r.stdout) == (0, b'2\n'), r)

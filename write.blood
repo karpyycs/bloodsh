@@ -185,7 +185,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if odd != "" { return odd }
             let s = as_filed(p.steps[k])
             let last = k + 1 == p.steps.len()
-            if s.write.len() > 0 && !last { return "a redirect in the middle of a pipeline" }
+            if s.write.len() > 0 && !last && s.words.len() > 0 { return "a redirect in the middle of a pipeline" }
             for w in s.errs { if !known_bits(w.bits) { return NESTED } }
             for w in s.input { if !known_bits(w.bits) && ((s.here && s.body_to > 0) || !(s.act is .Plain)) { return NESTED } }
             let inner = nested_in(ctx, s.words)
@@ -710,6 +710,7 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     if st.exits { s.push("set -e; ") }
     if st.sure { s.push("set -u; ") }
     if st.whole_pipe { s.push("set -o pipefail; ") }
+    if st.xtrace { s.push("set -x; ") }
     if st.trap_exit is .Some(t) { s.push("trap -- ${in_quotes(t.clone())} EXIT; ") }
     s
 }
@@ -882,8 +883,10 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
             g.slow = true
             show_now(ctx, mut st, mut g, mut out)?
         }
+        let begun = if p.timed > 0 { std.sys.Clock.now() } else { 0u64 }
         let done = try { run_pipe(ctx, p, mut st, mut input, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
         if done {
+            if p.timed > 0 { let ts = end.clone(); ts.quiet = false; ts.merge = false; ts.silent = false; grumble(time_text(std.sys.Clock.now() - begun, p.timed), ts, mut st, mut out)? }
             if n > 1 { st.each = g.each.clone() } else if st.tells { let code = st.code; st.code = g.each[0]; note_code(mut st, end); st.code = code }
             return ""
         }
@@ -1321,25 +1324,60 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
     let worst: u64 = 0
     // Bash makes the file, or empties it, before anything runs.
     let to = ""
+    let badf = false
+    let bad = ""
     if end.write.len() > 0 {
-        to = target(here, one(here, end.write[0].bits, mut st, tag)?)?
-        // `cat a >> a` has a rule of its own.
-        for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { let peek = st.clone(); for w in expand(here, q.words[1..].to_vec(), mut peek, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
-        for h in g.hot { if same_path(h, to) { fail Skip { why: "a file that is written twice at once" } } }
-        g.wrote = true
-        if end.append { put_all(to, [], .Append)? } else { put_all(to, [], .Truncate)? }
+        let wt = one(here, end.write[end.write.len() - 1].bits, mut st, tag)?
+        try { to = target(here, wt.clone())? } catch { Skip { .. } => { if has_star(std.bytes.of_str(wt.clone())) || wt.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = wt.clone() } }
+        if !badf {
+            for w in end.write[..end.write.len() - 1].clone() {
+                let ew = one(here, w.bits, mut st, tag)?
+                try { let ep = target(here, ew.clone())?; put_all(ep, [], if end.append { .Append } else { .Truncate })? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ew.clone())) || ew.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ew.clone() } }
+                if badf { break }
+            }
+        }
+        if !badf {
+            // `cat a >> a` has a rule of its own.
+            for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { let peek = st.clone(); for w in expand(here, q.words[1..].to_vec(), mut peek, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
+            for h in g.hot { if same_path(h, to) { fail Skip { why: "a file that is written twice at once" } } }
+            g.wrote = true
+            try { put_all(to, [], if end.append { .Append } else { .Truncate })? } catch { Skip { .. } => { badf = true; bad = wt.clone() } }
+        }
     }
     // `2> file`
     let notes: Vec<str> = []
     for q in p.steps {
         if q.errs.len() == 0 { notes.push(""); continue }
-        let f = target(here, one(here, q.errs[0].bits, mut st, tag)?)?
-        if to != "" && same_path(f, to) { fail Skip {} }
-        for o in notes { if o != "" && same_path(f, o) { fail Skip {} } }
-        for h in g.hot { if same_path(h, f) { fail Skip { why: "a file that is written twice at once" } } }
-        g.wrote = true
-        if q.errs_more { put_all(f, [], .Append)? } else { put_all(f, [], .Truncate)? }
+        let ft = one(here, q.errs[q.errs.len() - 1].bits, mut st, tag)?
+        let f = ""
+        if !badf {
+            for w in q.errs[..q.errs.len() - 1].clone() {
+                let ew = one(here, w.bits, mut st, tag)?
+                try { let ep = target(here, ew.clone())?; put_all(ep, [], if q.errs_more { .Append } else { .Truncate })? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ew.clone())) || ew.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ew.clone() } }
+                if badf { break }
+            }
+        }
+        if !badf {
+            try { f = target(here, ft.clone())? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ft.clone())) || ft.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ft.clone() } }
+        }
+        if !badf {
+            if to != "" && same_path(f, to) { fail Skip {} }
+            for o in notes { if o != "" && same_path(f, o) { fail Skip {} } }
+            for h in g.hot { if same_path(h, f) { fail Skip { why: "a file that is written twice at once" } } }
+            g.wrote = true
+            try { put_all(f, [], if q.errs_more { .Append } else { .Truncate })? } catch { Skip { .. } => { badf = true; bad = ft.clone() } }
+        }
         notes.push(f)
+    }
+    if badf {
+        // A redirect that cannot be made ends the step as it stands, with Bash's word for it.
+        let isdir = false
+        let path = winpath(here, bad.clone()) catch { _ => "" }
+        if path != "" { isdir = try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false } }
+        if bad.ends_with("/") { isdir = true }
+        grumble(complaint(here, st, end, if isdir { "$bad: Is a directory" } else { "$bad: No such file or directory" })?, end, mut st, mut out)?
+        st.code = 1
+        return
     }
     let data = std.bytes.Bytes.new()
     let said = ""
@@ -1361,6 +1399,13 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
         if row > 1 && (ctx.sh.client == 0 && ctx.sh.raw) { row = 1 }
         let s = p.steps[k + row - 1].clone()
         let last = k + row == n
+        if s.words.len() == 0 && s.write.len() > 0 && !(k == 0 && row == n) {
+            // A redirect on its own in the middle: Bash makes the file and the step says nothing.
+            for w in s.write.clone() {
+                let path = target(here, one(here, w.bits, mut st, tag)?)?;
+                put_all(path, [], if s.append { .Append } else { .Truncate })?;
+            }
+        }
         s.write = []
         s.errs = []
         if last && to != "" && end.both { s.merge = true }
@@ -1381,7 +1426,8 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
         }
         if lost is .Some(l) {
-            let _ = expand(here, s.words, mut own, "$tag-x$k")?
+            let xwords = expand(here, s.words, mut own, "$tag-x$k")?
+            if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
             flush_early(mut own, mut made)
             if s.input.len() > 0 && !s.here { let f = one(here, s.input[0].bits, mut own, tag)?; if f != "/dev/null" { let _ = read(here, f)? } }
             // Where the output goes counts for nothing: it has none.
@@ -1427,13 +1473,19 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                     let val = if git { raw.clone() } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
                     env.push("$name=$val")
                 }
+                let trace_sets: Vec<str> = []
                 for w in q.sets {
                     let v = one(here, w.word.bits, mut own, tag)?
+                    trace_sets.push("${w.name}=$v")
                     let val = if git { v.clone() } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
                     env.push("${w.name}=$val")
                 }
                 let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
                 if args.len() == 0 { fail Skip {} }
+                if own.xtrace {
+                    for t in trace_sets.clone() { grumble(trace_line(own, [t.clone()]), q, mut own, mut made)? }
+                    grumble(trace_line(own, args.clone()), q, mut own, mut made)?
+                }
                 if args[0] == "env" {
                     let e = env_parse(args.clone())
                     if e.odd != "" { fail Skip { why: "env ${e.odd}" } }

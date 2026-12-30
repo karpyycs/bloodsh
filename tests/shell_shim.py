@@ -138,7 +138,7 @@ def inner():
               f'cd -P {far}/src && pwd && cd .. && pwd', f'cd src; cd {far}; cd -; pwd; cd -', f'cd {far}/src; a=(1 2); pwd; echo ${{a[1]}} $OLDPWD; cd -', f'cd {far}/src; echo a > z1; pwd; rm z1; a=(1); pwd', 'cd ..; pwd; cd ..; pwd', 'cd ../..; pwd', 'cd ../../..; pwd; echo $PWD', f'cd {far}/../..; pwd', 'cd; pwd; cd -', f'(cd {far}; pwd); pwd', f'f() {{ cd {far}/src; pwd; }}; f; pwd'): same(['-c', c])
 
 # Where Bash still takes over in `native.txt`.
-NOT_YET = re.compile(r"set -u; a=\(1\)|c=nosuch|c=trap|type trap|<<E \\\n|xe9|BASH_SOURCE|export a;|a=\(false\)|a=\(\$\(python say|:x:|\x01|echo \$\(python say.py 1")
+NOT_YET = re.compile(r"c=nosuch|<<E \\\n|xe9|FUNCNAME|export a;|:x:|\x01|echo \$\(python say.py 1")
 # These `<(...)` may run only once, or say something: Bash has them unless it may never start.
 STRICT_ONLY = re.compile(r'<\((nosuch|python|cat <\(|echo a >&2)')
 NEAR = {'inc.sh': 'echo x\nnosuch\n', 'crlf.txt': 'a\r\nb\r\n', 'crlf.py': 'import sys\nsys.stdout.buffer.write(b"a\\r\\nb\\r\\n")\n', 'count.py': 'open("runs.txt", "a").write("x")\nprint("k")\n'}
@@ -231,23 +231,28 @@ def claude():
 
 def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
-    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('env.py', b'import os, sys\nprint([os.environ.get(k) for k in sys.argv[1:]])\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('env.py', b'import os, sys\nprint([os.environ.get(k) for k in sys.argv[1:]])\n'); put('crlf.sh', b'echo one\r\necho two\r\nx=5\r\necho "x=$x"\r\n'); put('crlf-lib.sh', b'echo in-lib\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     NPM = ('npm ls -g --depth=0', 'npm ls -g --depth=0 2>/dev/null | grep -i claude; echo rc=$?')
+    TIME = ('time true', 'time -p true', 'time sleep 0.02')
+    REDIR = ('> none.txt; echo rc=$?', '< missing.txt; echo rc=$?', '> /nope/x.txt; echo rc=$?', '2> err.txt; echo rc=$?')
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'nosuch | cat; echo $?', 'set -o pipefail; nosuch | cat; echo $?', 'nosuch 2>/dev/null | grep x; echo $?', 'env -u ZEDX ZEDY=1 BAZQ= python env.py ZEDX ZEDY BAZQ', 'env --unset=ZEDX python env.py ZEDX', 'env --unset ZEDX python env.py ZEDX', 'env -uZEDX python env.py ZEDX',
           'env ZEDY=bar bash -c "python env.py ZEDY"', 'for i in 1 2; do env ZEDY=$i python env.py ZEDY; done', 'env ZEDY=1 nosuch; echo rc=$?',
           'timeout 5 env ZEDY=1 cat a.txt; echo rc=$?', 'env ZEDY=1 timeout 5 cat a.txt; echo rc=$?', 'x=$(env ZEDY=bar python env.py ZEDY); echo "[$x]"',
-          'env -i', 'env -i ZZZ=1 AAA=2', 'export ZEDX=orig; env -u ZEDX | grep -c "^ZEDX="', 'export ZEDX=orig; env ZEDX=new | grep "^ZEDX="', 'env BAZQ= | grep "^BAZQ="', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
+          'env -i', 'env -i ZZZ=1 AAA=2', 'export ZEDX=orig; env -u ZEDX | grep -c "^ZEDX="', 'export ZEDX=orig; env ZEDX=new | grep "^ZEDX="', 'env BAZQ= | grep "^BAZQ="', 'set -x; echo a', 'set -x; x=5; echo $x', 'getopts ab: o -a; echo "rc=$? $o $OPTIND"', 'getopts :ab: o -x; echo "rc=$? $o [$OPTARG]"',
+          'type ls echo if; echo rc=$?', 'type nosuch; echo rc=$?', 'type -t ls echo if nosuch; echo rc=$?', 'type -p echo; echo rc=$?', 'type -P echo; echo rc=$?', 'printf --; echo rc=$?',
+          'a=(1 2 3); echo ${a[@]/2/X}', 'set -u; a=(1); echo ${a[5]}', '((echo a); echo b)', 'a=hi; x=$a[0]; echo $x', 'echo a.txt | xargs sh -c "echo hi"',
+          "find src -name '*.py' -exec sh -c 'echo hi' \\;", 'echo "[$BASH_SOURCE]"', 'printf "a\\nb\\n" | { mapfile -t arr; echo "${arr[1]}"; }', 'f() { echo hi; }; type f', 'source ./crlf-lib.sh', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
-    OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
+    OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None), (['crlf.sh'], None)]
     OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
-    NO = {'a=(1 2 3); echo ${a[@]/1/x}': 'a[@]/1/x', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'getopts ab: o': 'unsupported builtin: getopts', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>', 
-          'echo a.txt | xargs sh -c "echo a"': 'xargs sh', "find . -name a.txt -exec sh -c 'echo a' \\;": 'find', "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background', '((echo a); echo b)': '(( without its ))',
-          '{ echo a; trap x EXIT; }': 'trap', 'if true; then getopts a: o; fi': 'unsupported builtin: getopts', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind', '> none.txt': 'a redirect without a command',
-          'time true': 'time', 'coproc cat': 'coproc', 'set -x; echo a': 'set -x', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
+    NO = {'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
+          "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
+          '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
+          'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
     # Made before `ls -la` is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
@@ -260,6 +265,11 @@ def strict():
     WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
     npm_as = [run(BASH, ['-c', c]) for c in NPM] if shutil.which('npm') else []
+    time_as = [run(BASH, ['-c', c]) for c in TIME]
+    redir_as = [run(BASH, ['-c', c]) for c in REDIR]
+    for f in ('none.txt', 'err.txt'):
+        p = os.path.join(d, f)
+        if os.path.exists(p): os.remove(p)
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
     with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
@@ -279,6 +289,14 @@ def strict():
             for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
         for c, want in zip(WRITES, wrote_as): r = run(SH, [FLAG, '-c', c]); check(f'strict: {c}', r == want, (want, r))
+        norm_time = lambda r: (r[0], r[1], re.sub(rb'(?m)^(real|user|sys)(\t\d+m[\d.]+s|\s+[\d.]+)$', rb'\1 TIME', r[2]))
+        for c, want in zip(TIME, time_as):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', norm_time(r) == norm_time(want), (want, r))
+        for c, want in zip(REDIR, redir_as):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', r == want, (want, r))
+            for f in ('none.txt', 'err.txt'):
+                p = os.path.join(d, f)
+                if os.path.exists(p): os.remove(p)
         for c in ('if true; then', 'echo "a', 'for i in 1; do echo $i; done; done'): r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: no command at all: {c}', r[0] == 2 and b'syntax error' in r[2], r)
         for a, why in ((['-i', '-c', 'echo'], b'unsupported flag: -i'), (['-x', '-c', 'echo'], b'unsupported flag: -x'), (['--version'], b'unsupported flag: --version'), ([], b'stdin'), (['nofile.sh'], b'nofile.sh'), (['py.sh'], b'py.sh'), (['-c'], b'without a command')): r = run(SH, [FLAG, *a]); check(f'strict: {a}', r[0] == 199 and why in r[2] and r[2].endswith(END), r)
         r = run(SH, ['--strict-nobash', '-c', 'read x; cat'], data=b'x' * 5000000); check('strict: too much to read', r[0] == 199 and b'4 MB' in r[2], r[2][:300])
@@ -287,7 +305,7 @@ def strict():
         with ThreadPoolExecutor(4) as ex:
             for c, want, got in zip(BIG, big_as, ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c], data=big), BIG)): check(f'strict: 5 MB for {c}', want == got, (want[0], want[1][:200], got[0], got[1][:200], got[2][:300]))
         r = run(SH, ['--strict-nobash', '-c', "awk 'NR==1{system(\"echo x\")}'"], data=big); check('strict: 5 MB and a program that starts others: awk', r[0] == 199 and r[1] == b'', (r[0], r[1][:200], r[2][:300]))
-        r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; getopts ab: o; echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
+        r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; trap x INT; echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
         # A `.cmd` gets its words whole: `=`, `,` and `;` split a batch file's words, so they stand in quotes there, and the path does too when it has a space. Git Bash splits them and fails on the folder with a space, so these are judged by the words a batch file sees. `pe` puts this folder in PATH.
         pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
@@ -304,7 +322,7 @@ def strict():
             check(f'strict: {c}', clean(got) == clean(want), (want, got))
         r = run(SH, ['--strict-nobash', '-c', 'echo a'], env={'BASH_ENV': 'x.sh'}); check('strict: a variable that changes Bash', r[0] == 199 and b'BASH_ENV in the environment' in r[2], r)
         # Every way to ask for it.
-        A = ['-c', 'getopts ab: o; echo 2']; no = lambda r: r[0] == 199 and b'unsupported builtin: getopts' in r[2]
+        A = ['-c', 'trap "echo bye" INT; echo 2']; no = lambda r: r[0] == 199 and b'trap INT' in r[2]
         for x, a, e in ((EXE, [FLAG, *A], {}), (SH, [FLAG, '--compact', *A], {}), (SH, ['--compact', FLAG, *A], {}), (SH, A, {'BLOODSH_NOBASH': '1'}), (EXE, A, {'BLOODSH_NOBASH': '1'}), (SH, [FLAG, *A], {'BLOODSH_QUICK': 'off'}), (SH, [FLAG, *A], {'BLOODSH_PIPE': 'off'})): r = run(x, a, env=e); check(f'strict by {a[:-2]} {e}', no(r) or 'BLOODSH_PIPE' in e and r[0] == 199, r)
         e = {'BLOODSH_PIPE': NAME + '-none'}; run(asbash, ['-c', 'echo'], env=e); seen.below.add(host(NAME + '-none'))
         for x in (asbash, os.path.join(own, 'bloodsh-sh.exe'), os.path.join(own, 'bloodsh.exe')): r = run(x, A, env=e); check(f'strict by the file: {x[len(top):]}', no(r), r)
@@ -313,7 +331,7 @@ def strict():
         check('strict: chained git writes', r[0] == 0 and norm(r) == norm(wanted) and subprocess.run(['git', 'log', '-1', '--pretty=%s'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout.strip() == 'first' and subprocess.run(['git', 'status', '--porcelain'], cwd=os.path.join(top, 'git-sh'), capture_output=True, text=True).stdout == '', (r, wanted))
         for c, want in (('BASH.EXE -c "echo hi"', (0, b'hi\n', b'')), ("sed 's/world/earth/' <(echo world)", (0, b'earth\n', b'')), ("sed 's/Foo/Bar/' <(echo Foo)", (0, b'Bar\n', b''))):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', r == want, r)
-        r = run(SH, ['--strict-nobash', '-c', 'BASH.EXE -c "getopts ab: o"']); check('strict: BASH.EXE getopts', r[0] == 199 and r[1] == b'' and b'unsupported builtin: getopts' in r[2], r)
+        r = run(SH, ['--strict-nobash', '-c', 'BASH.EXE -c "trap x INT; echo 2"']); check('strict: BASH.EXE trap', r[0] == 199 and r[1] == b'' and b'trap INT' in r[2], r)
         for c in ("sed 'F' <(echo hi)", "sed -e '1F' <(echo hi)"):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict refuses: {c}', r[0] == 199 and r[1] == b'', r)
     check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
@@ -376,7 +394,7 @@ def allowed():
         check('allowed: no Bash was started', not seen.seen, seen.seen)
         for (c, i), a, b in zip(J, want, ex.map(lambda j: run(SH, ['-c', j[0]], data=j[1], base=base), J)): check(f'allowed, with Bash: {c} {i}', shown(a) == shown(b), (a, b))
     # What stays Bash's.
-    for c in ('printf --', 'which -a git'):
+    for c in ('which -a git',):
         r = run(SH, ['--strict-nobash', '-c', c], data=b'in\n', base=base); check(f'still refused: {c}', r[0] == 199 and b'in\n' not in r[1], r)
     # sed's `e` command runs the real sed, which starts sh itself: the same answer as Bash.
     c = "python env.py; sed '1e echo x'"; want = run(BASH, ['-c', c], data=b'in\n', base=base); r = run(SH, ['--strict-nobash', '-c', c], data=b'in\n', base=base); check('sed 1e in strict: ' + c, r == want, (want, r))
@@ -397,7 +415,7 @@ def refused():
     entry([F, '-c', 'cat secret >(cat)'], 199, 'shell', 'process substitution >(...)', 'cat <arg> >( cat )')
     entry([F, '-c', 'if true; then'], 2, 'shell', 'syntax error: unexpected end', 'if true ; then')
     entry([F, '--quick', '--compact', '-c', 'trap "echo secret" INT'], 199, 'shell', 'trap INT', 'trap <arg>', 'quick, compact, nobash')
-    entry([F, '-c', './secret.sh abc123; getopts secret x'], 199, 'shell', 'unsupported builtin: getopts', '<cmd> <arg> ; getopts <arg>')
+    entry([F, '-c', './secret.sh abc123; trap secret INT'], 199, 'shell', 'trap INT', '<cmd> <arg> ; trap <arg>')
     entry(['-c', 'trap x EXIT'], 199, 'shell', 'trap' if b': trap' in run(SH, [F, '-c', 'trap x EXIT'])[2] else 'unsupported builtin: trap', 'trap <arg>', env={'BLOODSH_NOBASH': '1'}, exe=EXE)
     entry([F, '-c', 'read x; cat'], 199, 'shell', 'more than 4 MB of piped stdin for read', 'read <arg> ; cat', data=b'x' * 5000000)
     # Those the client refuses by itself.

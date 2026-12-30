@@ -150,15 +150,15 @@ The Settings tab has the same as Start and Stop buttons. Two times it helps:
 With `--strict-nobash` bloodsh never starts Git Bash. What it can't do itself ends with an error that says why, and exit code 199 (2 for a syntax error):
 
 ```
-bloodsh (--strict-nobash): unsupported builtin: getopts (set BLOODSH_NOBASH=0 to allow Git Bash)
+bloodsh (--strict-nobash): trap INT (set BLOODSH_NOBASH=0 to allow Git Bash)
 ```
 
 It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Settings tab. `BLOODSH_NOBASH=0` beats all of them.
 
-- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
+- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing. `env -u NAME KEY=VAL cmd`, `getopts`, `mapfile`, `type`, `time`, `set -x`, redirect-only steps (`> file`), `$BASH_SOURCE`, array transforms (`${a[@]/p/r}` and friends) and `.cmd` words containing `=` work too.
 - Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`, associative arrays (`declare -A`, `${m[key]}`, `${!m[@]}`, `[[ -v m[key] ]]`) and `trap … EXIT`.
 - Tools that come with Git, like `perl` and `ssh`, are started directly. `tar`, `gzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below). Read-only `git` (`status`, `rev-parse`, `branch`, `log`, `ls-files`, `diff`) and the everyday `jq` subset run in-process too; anything they cannot do exactly goes to the real program.
-- Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&` and `getopts`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
+- Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
 - Piped input can be any size when a program reads it, like `sed`, `awk`, `grep`, `sort` or `python`. For `read` and `$(...)` it's 4 MB at most.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
@@ -191,8 +191,8 @@ version:  0.8.0
 source:   shell
 settings: quick, nobash
 exit:     199
-reason:   unsupported builtin: getopts
-shape:    getopts <arg>
+reason:   trap INT
+shape:    trap <arg>
 ```
 
 It never holds your command, only its shape: common program names and Bash's own signs. Arguments, variables, paths, URLs and everything in quotes are left out, and a program that isn't a common one is `<cmd>`. It keeps the last 200, nothing leaves your PC by itself, and `BLOODSH_REFUSED_LOG=off` turns it off.

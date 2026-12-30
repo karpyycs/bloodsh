@@ -234,20 +234,20 @@ def quick_mode():
 
 def no_bash():
     """`--strict-nobash`: no Bash waits, none starts, and what only Bash can do is an error that says so."""
-    d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'declare -A m=([a]=2); echo ${m[a]}'; REFUSE = 'getopts ab: o'
+    d = temp_dir('bloodsh-strict-'); open(os.path.join(d, 'a.txt'), 'w', newline='').write('foo\nbar\n'); ARRAY = 'declare -A m=([a]=2); echo ${m[a]}'; REFUSE = 'trap "echo bye" INT'
     for how, env in ((['--strict-nobash'], {}), ([], {'BLOODSH_NOBASH': '1'})):
         with Watch() as seen:
             a = Mcp([EXE, *how], env=env); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
             check('strict: plain ones work', (call('echo hi'), call('grep -n foo a.txt | head -1'), call('for f in *.txt; do echo x > $f.new; done; ls')) == ('hi\n', '1:foo\n', 'a.txt\na.txt.new\n'))
-            for c, why in ((REFUSE, 'unsupported builtin: getopts'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
+            for c, why in ((REFUSE, 'trap INT'), ("trap 'echo a' INT", 'trap INT'), ('echo <(ls)', 'process substitution <(...)')):
                 r = call(c); check(f'strict: {c}', f'bloodsh (--strict-nobash): {why}' in r and '[exit 199' in r, r)
             r = (call(ARRAY), call("trap 'echo a' EXIT; echo hi")); check('strict: associative arrays and an EXIT trap work', r == ('2\n', 'hi\na\n'), r)
-            r = call('bash -c "getopts ab: o"'); check('strict: nested bash stays strict', '[exit 199' in r and 'unsupported builtin: getopts' in r, r)
+            r = call('bash -c "trap \'echo bye\' INT"'); check('strict: nested bash stays strict', '[exit 199' in r and 'trap INT' in r, r)
             r = call('diff <(echo a) <(echo b); bash -c "echo $((1+2)); exit 3"; echo $?'); check('strict: <(...) and bash -c', r == '1c1\n< a\n---\n> b\n3\n3\n', r)
             r = call('if x'); check('strict: a syntax error', 'syntax error' in r and '[exit 2' in r, r)
-            r = call('echo a; ' + REFUSE); check('strict: one line of two', 'unsupported builtin: getopts' in r and '[exit 199' in r, r)
+            r = call('echo a; ' + REFUSE); check('strict: one line of two', 'trap INT' in r and '[exit 199' in r, r)
             r = call('python -c "print(5)"', keep=True); check('strict: keep', r.startswith('5'), r)
-            r = a.call('run_batch', cmds=['echo 1', REFUSE, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'unsupported builtin: getopts' in r and '3' in r, r)
+            r = a.call('run_batch', cmds=['echo 1', REFUSE, 'python -c "print(3)"'], cwd=d); check('strict: a batch', '1' in r and 'trap INT' in r and '3' in r, r)
             tools = json.dumps(a.req('tools/list')); check('strict: the app knows', 'Git Bash on Windows' not in tools and '"run_batch"' in tools, tools[:300])
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))

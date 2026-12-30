@@ -103,7 +103,7 @@ pub struct Step {
 pub enum Link { First, And, Or }
 
 /// `flip` is a `!` in front. `tells`: the exit code of each step counts, not only that of the last.
-pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0, to: u64 = 0, tells: bool = false }
+pub struct Pipe { link: Link, steps: Vec<Step>, flip: bool, at: u64 = 0, to: u64 = 0, tells: bool = false, timed: u8 = 0 }
 
 /// Pipelines joined by `&&` and `||`. `to` is where the next one starts, or what ends the list; 0 when the text of a
 /// `<<` in it stands further down.
@@ -223,7 +223,17 @@ priv fn list_of(b: [u8], mut p: Pos, depth: u64) -> Vec<Chain> fails { Skip } {
                 p.i += 1
                 lines(b, mut p)
             }
-            pipes.push(Pipe { link, steps, flip, at, to: p.i, tells: p.tells })
+            let timed = 0u8
+            if steps.len() > 0 && steps[0].words.len() > 0 && (fixed(steps[0].words[0]) ?? "") == "time" {
+                let rest = steps[0].words[1..].to_vec()
+                let dashp = rest.len() > 0 && (fixed(rest[0]) ?? "") == "-p"
+                let flaggy = rest.len() > 0 && !dashp && (fixed(rest[0]) ?? "").starts_with("-") && (fixed(rest[0]) ?? "") != "-"
+                if !flaggy && (rest.len() > 0 || steps.len() > 1) {
+                    timed = if dashp { 2u8 } else { 1u8 }
+                    steps[0].words = if dashp { rest[1..].to_vec() } else { rest }
+                }
+            }
+            pipes.push(Pipe { link, steps, flip, at, to: p.i, tells: p.tells, timed })
             let c = byte(b, p.i)
             if c == '&' && byte(b, p.i + 1) != c { fail Skip { why: "a command in the background (&)" } }
             if (c != '&' && c != '|') || byte(b, p.i + 1) != c { break }
@@ -254,13 +264,21 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     blanks(b, mut p)
     let s = Step { act: .Plain, words: [], sets: [], quiet: false, silent: false, input: [], here: false, write: [], at: p.i }
     let plain_step = false
+    let math_end: i64 = -1
+    let math_expr = ""
     if byte(b, p.i) == '(' && byte(b, p.i + 1) == '(' {
-        let end = sum_end(b, p.i + 2) ?? fail Skip { why: "(( without its ))" }
-        let expr = std.bytes.to_str(b[p.i + 2..end]) catch { _ => fail Skip {} }
-        if std.text.trim(expr) == "" { fail Skip { why: "(( )) with nothing in it" } }
-        check_sum(expr)?
-        s.act = .Math { expr }
-        p.i = end + 2
+        // `((...))` is a sum only when it closes and reads as one; otherwise it is a subshell in a subshell, as Bash has it.
+        let end = sum_end(b, p.i + 2)
+        if end is .Some(e) {
+            let expr = std.bytes.to_str(b[p.i + 2..e]) catch { _ => fail Skip {} }
+            if std.text.trim(expr) == "" { fail Skip { why: "(( )) with nothing in it" } }
+            check_sum(expr)?
+            math_end = e.to_i64(); math_expr = expr
+        }
+    }
+    if math_end >= 0 {
+        s.act = .Math { expr: math_expr }
+        p.i = math_end.to_u64() + 2
     } else if byte(b, p.i) == '(' {
         p.i += 1
         let body = some_list(b, mut p, depth)?
@@ -489,7 +507,7 @@ priv fn step_of(b: [u8], mut p: Pos, depth: u64) -> Step fails { Skip } {
     }
     if s.words.len() > 0 { for x in s.sets { if x.how != 0u8 { fail Skip { why: "an array in front of a command" } } } }
     if plain_step && s.words.len() == 0 {
-        if s.sets.len() == 0 || s.input.len() > 0 || s.quiet || s.silent || s.to_err || s.errs.len() > 0 { fail Skip { why: "a redirect without a command" } }
+        // A redirect on its own is a step: Bash makes the file, or checks the one it reads.
         for x in s.sets { if x.name == "IFS" { fail Skip {} } }
     }
     if s.words.len() > 1 && s.sets.len() == 0 {
@@ -835,7 +853,7 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
         let to = std.bytes.of_str("/dev/null")
         if p.i + to.len() > b.len() || !std.bytes.eq(b[p.i..p.i + to.len()], to) {
             // A real file, once for each of the two.
-            if s.merge || s.both || ends_word(b, p.i) || (which != '2' && (s.write.len() > 0 || s.silent)) || (which != '1' && (s.errs.len() > 0 || s.quiet)) { fail Skip { why: "several redirects of one output" } }
+            if s.merge || s.both || ends_word(b, p.i) || (which != '2' && s.silent) || (which != '1' && s.quiet) { fail Skip { why: "several redirects of one output" } }
             p.saw = false
             let w = word_of(b, mut p, depth)?
             if has_set(w) { fail Skip { why: "file names with [...]" } }
@@ -910,12 +928,13 @@ pub fn name_at(b: [u8], i: u64) -> str {
 pub fn may_share(name: str) -> bool { name == "PATH" || name == "TEMP" || name == "TMP" }
 
 /// Arrays that Bash fills itself.
-pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" || name == "BASH_REMATCH" }
+pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATUS" || name == "BASH_REMATCH" || name == "BASH_SOURCE" }
 
 /// Names that mean nothing special to Bash or the programs it starts.
 pub fn may_set(name: str) -> bool {
     if name.len() == 0 { return false }
-    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "PIPESTATUS", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PS4", "PAGER", "EDITOR", "_"] { if name == w { return false } }
+    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "PIPESTATUS", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PAGER", "EDITOR", "_"] { if name == w { return false } }
+    if name == "OPTIND" || name == "OPTARG" { return true }
     for w in ["BASH", "LC_", "OPT", "HIST", "COMP", "EPOCH", "GREP", "GIT", "AWK", "RIPGREP", "MSYS2", "BLOODSH", "LS_"] { if name.starts_with(w) { return false } }
     true
 }
@@ -966,7 +985,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             let from = p.i
             while p.i < n && plain(b[p.i]) { p.i += 1 }
             put(mut w, b[from..p.i], true)?
-        } else if c == '[' && p.pattern { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 }  else if c == '[' && set_end(b, p.i) is .Some(e) { put(mut w, b[p.i..e], true)?; p.i = e } else {
+        } else if c == '[' && p.pattern { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 }  else if c == '[' && set_end(b, p.i) is .Some(e) { put(mut w, b[p.i..e], true)?; p.i = e } else if c == '[' { put(mut w, b[p.i..p.i + 1], true)?; p.i += 1 } else {
             fail Skip { why: match c { '`' => "`...`", '(' => if p.i > 0 && std.bytes.find_byte(std.bytes.of_str("@!+*?"), 0, 5, b[p.i - 1]) < 5 { "extglob patterns" } else { "syntax near `(`" }, '[' => "file names with [...]", '\r' => "Windows line ends in the command", _ => "syntax near `${here_is(b, p.i)}`" } }
         }
     }
@@ -1223,6 +1242,11 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
                 if end == ':' && !size && !has_byte("-+=?", byte(b, p.i + 4)) {
                     p.i += 3
                     w.bits.push(list_part(b, mut p, name, c == '*', live)?)
+                    return
+                }
+                if !size && (end == '/' || end == '#' || end == '%') {
+                    p.i += 3
+                    w.bits.push(cut_of(b, mut p, if c == '*' { "$name[*]" } else { "$name[@]" }, live)?)
                     return
                 }
                 fail Skip { why: "$${$name[@]${here_is(b, p.i + 3)}" }

@@ -98,7 +98,7 @@ try:
                       ('mkdir -p d/e && cp f.txt d/e && ls d/e && rm -r d', (0, 'f.txt\n', '')), ("ls -l f.txt | awk '{print $3, $4, $5}'", (0, 'Me Us 6\n', ''))):
         got = run(a, cmd, {'LOCALAPPDATA': os.path.join(top, 'local')}); check(cmd, got == want, got)
     got = run(a, 'declare -A m; m[a]=1; echo ${m[a]}'); check('associative arrays in the sandbox', got == (0, '1\n', ''), got)
-    got = run(a, 'getopts ab: o'); check('what needs Bash is refused', got[0] == 199 and 'unsupported builtin: getopts' in got[2], got)
+    got = run(a, 'trap "echo bye" INT'); check('what needs Bash is refused', got[0] == 199 and 'trap INT' in got[2], got)
     got = run(a, 'tar -czf f.tgz f.txt && tar -tzf f.tgz && mkdir -p x && tar -xzf f.tgz -C x && cat x/f.txt', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: tar', got == (0, 'f.txt\nhi\nyo\n', ''), got)
     got = run(a, 'gzip -k f.txt && ls && zcat f.txt.gz', {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: gzip', got == (0, 'f.tgz\nf.txt\nf.txt.gz\ntmp\nx\nhi\nyo\n', ''), got)
     got = run(a, "printf 'zz\\n' | zstd -c | zstdcat", {'LOCALAPPDATA': os.path.join(top, 'local')}); check('archives in the sandbox: zstd', got == (0, 'zz\n', ''), got)
