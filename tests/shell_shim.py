@@ -317,6 +317,12 @@ def strict():
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
         # `./py.sh` names `/usr/bin/python`, which this Git has not: Bash says 126 there, and ours runs the python PATH has, as it would.
         r = run(SH, ['--strict-nobash', '-c', './py.sh']); check('strict: ./py.sh runs its python', r[0] == 0 and r[1] in (b'1\n', b'1\r\n') and r[2] == b'', r)
+        # A `.cmd` beside its own `#!/bin/sh` script (npm's shape) runs the `.cmd`, words intact, also in `$(...)`.
+        put('bothcmd', b"#!/bin/sh\necho posix\n"); put('bothcmd.cmd', b"@echo off\r\necho cmd %1\r\n")
+        pe2 = {'PATH': d + ';' + os.environ.get('PATH', '')}
+        r = run(SH, ['--strict-nobash', '-c', 'x=$(bothcmd --depth=0); echo "[$x]"'], env=pe2); check('strict: bothcmd.cmd in $()', r == (0, b'[cmd "--depth=0"]\n', b''), r)
+        if shutil.which('npm'):
+            r = run(SH, ['--strict-nobash', '-c', 'x=$(npm --version); test -n "$x"; echo rc=$?']); check('strict: x=$(npm --version)', r == (0, b'rc=0\n', b''), r)
         # A `.cmd` gets its words whole: `=`, `,` and `;` split a batch file's words, so they stand in quotes there, and the path does too when it has a space. Git Bash splits them and fails on the folder with a space, so these are judged by the words a batch file sees. `pe` puts this folder in PATH.
         pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
         for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n'), ('env -u ZEDX tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n')):

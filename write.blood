@@ -1794,10 +1794,11 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         let git = false
         let real = false
         if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e); if of_bloody(ctx.sh, e) { g.bloody = true } }
-        // A `#!` script has no program of its name: what its first line names takes its place. A `.cmd` still wins below.
+        // A `#!` script has no program of its name: what its first line names takes its place. It is only asked for
+        // when neither a `.exe` nor a `.cmd` is there, so a `.cmd` shim (npm) never sets git here or reads its script.
         let sheb_exe = ""
         let sheb_head: Vec<str> = []
-        if !(find_exe(with.sh, r.args[0], ctx.cwd) is .Some(_)) {
+        if !(find_exe(with.sh, r.args[0], ctx.cwd) is .Some(_)) && !(batch(with.sh, r.args[0], ctx.cwd, []) is .Some(_)) {
             match find_shebang(with.sh, r.args[0].clone(), ctx.cwd) {
                 .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
                 .None => {},
@@ -1944,7 +1945,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
     let sheb_exe = ""
     let sheb_head: Vec<str> = []
-    if !(find_exe(lsh, args[from], ctx.cwd) is .Some(_)) {
+    if !(find_exe(lsh, args[from], ctx.cwd) is .Some(_)) && !(batch(lsh, args[from], ctx.cwd, []) is .Some(_)) {
         match find_shebang(lsh, args[from].clone(), ctx.cwd) {
             .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
             .None => {},

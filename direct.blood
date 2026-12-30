@@ -36,8 +36,9 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys
         given = b
         exe = shell_of_windows(sh)
     } else if find_shebang(sh, args[0].clone(), cwd) is .Some((se, sh_head)) {
-        // Git's own interpreter (perl) keeps the write path and its quoting; our own shell may go direct.
-        if of_git(sh, se.clone()) && se != sh.own { return .None }
+        // A Git interpreter (perl) and our own shell alike keep the write path, where their quoting and
+        // environment (`BLOODSH_NOBASH=1`, `BLOODSH_MSYS_ARGV=0`, `own_args`) are always enforced.
+        if of_git(sh, se.clone()) { return .None }
         exe = se.clone()
         let all: Vec<str> = []
         for x in sh_head.clone() { all.push(x.clone()) }
