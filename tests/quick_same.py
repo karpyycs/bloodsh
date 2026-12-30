@@ -169,10 +169,10 @@ for c in FAST:
 t = time.time()
 if PART: C = [c for i, c in enumerate(C) if i % 3 == int(PART)]
 if len(sys.argv) > 1: C = [c for c in C if re.search(sys.argv[1], c)]
-with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, (c for c in C if '$1 > 2}' not in c)))
+with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, (c for c in C if ('$1 > 2}' not in c and '> e1' not in c))))
 # These write a file `2` into the folder that all of them look at: after the others, one by one.
 for c in C:
-    if '$1 > 2}' in c: check(c)
+    if '$1 > 2}' in c or '> e1' in c: check(c)
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
 print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s {base.done()}')
 if len(sys.argv) < 2 and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
