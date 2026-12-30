@@ -380,6 +380,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     if own is .Some(d) {
         c = std.sys.command(d.exe)
         c.args = d.args.clone()
+        if is_batch(sh, d.exe, d.args) { c.args = []; c.raw_win_args = .Some(std.text.join(d.args.clone(), " ")) }
         c.cwd = d.cwd.clone()
         c.env = .Some(sh.direct.clone())
         long = false

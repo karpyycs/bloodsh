@@ -1792,7 +1792,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let size: u64 = 0
     for a in given { size += a.len() + 3; c.args.push(a.clone()) }
     if size > 25_000 { fail Skip {} }
-    if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) }
+    if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) } else if is_batch(ctx.sh, exe, given) { c.args = []; c.raw_win_args = .Some(std.text.join(given.clone(), " ")) }
     c.cwd = ctx.cwd.replace("/", "\\")
     let vars = with_vars(ctx.sh.direct, env)
     if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1", "BLOODSH_MSYS_ARGV=0"]) }

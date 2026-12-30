@@ -231,10 +231,11 @@ def claude():
 
 def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
-    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho tool %1 %~2\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
+    put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
+    NPM = ('npm ls -g --depth=0', 'npm ls -g --depth=0 2>/dev/null | grep -i claude; echo rc=$?')
     OK = [(['-c', c], None) for c in ('echo hi', 'ls -la', 'grep -rn foo src', 'cat a.txt | sort | head -2', 'pwd -P', 'eval "echo hi"', 'f() { echo "<$1>"; }; f a', 'for i in 1 2; do echo $i; done', 'python say.py', 'python say.py 2>&1 | tail -1',
-          "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
+          "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'nosuch | cat; echo $?', 'set -o pipefail; nosuch | cat; echo $?', 'nosuch 2>/dev/null | grep x; echo $?', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
     OK += [(['-c', c], b'b\na\nab\n') for c in ('cat', 'wc -l', 'read x; echo "[$x]"; cat', 'wc -l; echo done', 'grep a | head -1', 'while read l; do echo "<$l>"; done', 'python in.py', 'cat | python in.py', 'python in.py; echo k', 'sort; echo k')]
     OK += [(['-c', 'cat | wc -c'], b'x' * 3000000), (['-e', '-c', 'echo a; false; echo no'], None), (['-ec', 'false; echo no'], None), (['-l', '-c', 'echo a'], None), (['-c', '-l', 'echo a; echo b'], None), (['-c', '-e', 'false; echo no'], None), (['-c', '--', 'echo a b'], None), (['-c', 'echo $0 $1 $#', 'nm', 'a b', 'c'], None), (['s.sh', 'a', 'b c'], None), (['-e', 's.sh', 'q'], None)]
     OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
@@ -255,6 +256,7 @@ def strict():
     # These change the folder that `ls -la` shows: never beside the others.
     WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
     noted = run(BASH, ['-c', 'grep -rn foo .']); same_as = [(a, i, run(BASH, a, data=i)) for a, i in OK]
+    npm_as = [run(BASH, ['-c', c]) for c in NPM] if shutil.which('npm') else []
     BIG = ("sed -n '$p'", "sed 's/foo/bar/' | tail -1", 'sed 1q; echo after', "awk '{n+=$2} END {print n}'", 'grep -c 7', 'grep foo | sed -n 3p | cat', 'sort -r | head -2', 'cat | wc -l', 'head -2', 'tail -2', 'tr a-z A-Z | tail -1', "cut -d' ' -f2 | tail -1", 'python -c "import sys; print(len(sys.stdin.read()))"')
     big = b''.join(b'line %d foo\n' % i for i in range(330000))
     with ThreadPoolExecutor(4) as ex: big_as = list(ex.map(lambda c: run(BASH, ['-c', c], data=big), BIG))
@@ -284,6 +286,14 @@ def strict():
         r = run(SH, ['--strict-nobash', '-c', "awk 'NR==1{system(\"echo x\")}'"], data=big); check('strict: 5 MB and a program that starts others: awk', r[0] == 199 and r[1] == b'', (r[0], r[1][:200], r[2][:300]))
         r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; getopts ab: o; echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
+        # A `.cmd` gets its words whole: `=`, `,` and `;` split a batch file's words, so they stand in quotes there, and the path does too when it has a space. Git Bash splits them and fails on the folder with a space, so these are judged by the words a batch file sees. `pe` puts this folder in PATH.
+        pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
+        for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n')):
+            r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict: {c}', r == (0, want, b''), r)
+        for c in ('tool.cmd "a&b"; echo rc=$?', 'tool.cmd "100%"; echo rc=$?'):
+            r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict refuses unsafe .cmd words: {c}', r[0] == 199 and r[1] == b'' and b'tool.cmd: there is no such program' in r[2], r)
+        for c, want in zip(NPM, npm_as):
+            r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', r == want, (want, r))
         r = run(SH, ['--strict-nobash', '-c', 'grep -rn foo .']); check('strict: no note about binary files, as with --quick', r[:2] == noted[:2] and r[2] in (b'', noted[2]), (noted, r))
         for c, e, cwd, want in mine:
             got = run(SH, [FLAG, '-c', c], env=e, cwd=cwd)

@@ -185,7 +185,18 @@ pub fn own_args(given: Vec<str>) -> str {
 }
 
 /// The command line for a program.
-pub fn line_for(sh: Shell, name: str, exe: str, given: Vec<str>) -> str { if exe == sh.own { "bash ${own_args(given)}" } else if of_git(sh, exe) { "${unix_args([name.clone()])} ${unix_args(given)}" } else { std.sys.win_build_command_line(exe, given) } }
+pub fn line_for(sh: Shell, name: str, exe: str, given: Vec<str>) -> str {
+    if exe == sh.own { return "bash ${own_args(given)}" }
+    if of_git(sh, exe) { return "${unix_args([name.clone()])} ${unix_args(given)}" }
+    plain_line(sh, exe, given)
+}
+
+/// Whether `given` is the words `batch` made for `cmd.exe`: `/d /c` and one line to run.
+pub fn is_batch(sh: Shell, exe: str, given: Vec<str>) -> bool { exe == shell_of_windows(sh) && given.len() == 3 && given[0] == "/d" && given[1] == "/c" }
+
+/// The command line for a program started without Bash's quoting. A `.cmd` line stands as `batch` wrote it, because
+/// cmd.exe would take the quoting Windows programs get (`\"`) as literal characters; anything else is quoted as Windows quotes it.
+pub fn plain_line(sh: Shell, exe: str, given: Vec<str>) -> str { if is_batch(sh, exe, given) { "\"${exe}\" ${std.text.join(given.clone(), " ")}" } else { std.sys.win_build_command_line(exe, given) } }
 
 pub fn shell_of_windows(sh: Shell) -> str { "${of_vars(sh.direct, "SystemRoot") ?? "C:\\Windows"}\\System32\\cmd.exe" }
 
@@ -196,19 +207,37 @@ pub fn batch(sh: Shell, name: str, cwd: str, given: Vec<str>) -> Option<Vec<str>
     let found = ""
     if name.contains("/") { found = (at(cwd, name) catch { _ => return .None }).replace("/", "\\") } else {
         for e in sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") {
-            if found == "" && dir.len() > 0 && !(dir == sh.unix) && (std.sys.Fs.exists("$dir\\$name.cmd") catch { _ => false }) { found = "$dir\\$name" }
+            if found == "" && dir.len() > 0 && !(dir == sh.unix) {
+                // `npm` beside its `npm.cmd`, `tool.cmd` as written, and a `.bat` where there is no `.cmd`.
+                let low = std.text.ascii_lower_str(name)
+                if (std.sys.Fs.exists("$dir\\$name.cmd") catch { _ => false }) { found = "$dir\\$name.cmd" }
+                if found == "" && (low.ends_with(".cmd") || low.ends_with(".bat")) && (std.sys.Fs.exists("$dir\\$name") catch { _ => false }) { found = "$dir\\$name" }
+                if found == "" && (std.sys.Fs.exists("$dir\\$name.bat") catch { _ => false }) { found = "$dir\\$name.bat" }
+            }
         } } }
     }
     if found == "" { return .None }
     if !std.text.ascii_lower_str(found).ends_with(".cmd") && !std.text.ascii_lower_str(found).ends_with(".bat") { found.push(".cmd") }
     if !(std.sys.Fs.exists(found) catch { _ => false }) { return .None }
-    let all: Vec<str> = ["/d", "/c", "call", found]
-    for g in given { all.push(g.clone()) }
-    for w in all[3..] {
-        if w.len() == 0 { return .None }
-        for c in std.bytes.of_str(w) { if !(letter(c) || (c >= '0' && c <= '9') || c > '~' || c == ' ' || c == '-' || c == '_' || c == '.' || c == '/' || c == '\\' || c == ':' || c == '@' || c == '+' || c == '#') { return .None } }
-        if w.ends_with("\\") { return .None }
+    // The folder may hold spaces, `=` and parentheses (`Program Files (x86)`): the path stands in quotes in the line,
+    // which cmd.exe takes as one word. What it would still expand or read as its own, quoted or not, is not safe.
+    for c in std.bytes.of_str(found) {
+        if c < ' ' || c == '"' || c == '%' || c == '!' || c == '^' || c == '|' || c == '<' || c == '>' { return .None }
     }
+    if found.ends_with("\\") { return .None }
+    let inner = "call \"${found}\""
+    for g in given {
+        if g.len() == 0 || g.ends_with("\\") { return .None }
+        let quote = false
+        for c in std.bytes.of_str(g) {
+            if !(letter(c) || (c >= '0' && c <= '9') || c > '~' || c == ' ' || c == '-' || c == '_' || c == '.' || c == '/' || c == '\\' || c == ':' || c == '@' || c == '+' || c == '#' || c == '=' || c == ',' || c == ';') { return .None }
+            // `=`, `,` and `;` split a batch file's words (and a space does anywhere) unless they stand in quotes,
+            // as in `npm ls --depth=0`: `%1` there is `--depth`, but `%*` and a quoted `--depth=0` are the whole word.
+            if c == ' ' || c == '=' || c == ',' || c == ';' { quote = true }
+        }
+        inner.push(if quote { " \"${g}\"" } else { " $g" })
+    }
+    let all: Vec<str> = ["/d", "/c", inner]
     .Some(all)
 }
 

@@ -338,7 +338,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             let .Some(d) = r.own else { let_bash(c); return }
             if asked(c, ASK_FED) { refuse(c, "piped stdin for ${d.exe}", 199, text, cwd, job.cmd); return }
             let vars = std.sys.win_build_env_block(as_from_bash(sh, text, cwd, d))
-            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
+            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(plain_line(sh, d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
             if strict { let why = if asked(c, ASK_BIG) && r.why.starts_with("piped stdin") { "more than 4 MB of ${r.why}" } else { strict_why(job.cmd, r.why) }; refuse(c, why, code_for(why), text, cwd, job.cmd); return }
