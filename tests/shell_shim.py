@@ -213,7 +213,7 @@ def claude():
     # A PWD in Windows spelling, as a program started by bloodsh hands on to Claude Code: Bash keeps that
     # spelling as its logical folder, and the wrapper (`case ${PWD-} ... pwd -PW`) takes it without Bash.
     win = d.replace('/', '\\')
-    for c in ('ls -la', 'pwd', 'echo $PWD', 'env | grep ^PWD$', 'pwd -PW >| cwdfile; cat cwdfile'):
+    for c in ('ls -l a.txt', 'pwd', 'echo $PWD', 'env | grep ^PWD$', 'pwd -PW >| cwdfile; cat cwdfile'):
         same(['-c', wrap(c)], env={'PWD': win})
     e_named = {'PWD': win, 'BLOODSH_QUICK': 'only'}
     stop_host(); run(SH, ['-c', 'echo'], env=e_named)
