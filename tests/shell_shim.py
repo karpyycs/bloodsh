@@ -235,6 +235,7 @@ def strict():
     """`--strict-nobash`: what works is the same as ever, the rest is an error that names its cause, and no Bash starts."""
     put('s.sh', b'echo "$0 $1 $#"\nfalse\necho z\n'); put('both.sh', b'echo out; echo err >&2\n'); put('py.sh', b'#!/usr/bin/python\nprint(1)\n'); put('tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('sp ace/tool.cmd', b'@echo off\r\necho "%1|%2|%3|%4|%5"\r\nexit /b 3\r\n'); put('env.py', b'import os, sys\nprint([os.environ.get(k) for k in sys.argv[1:]])\n'); put('crlf.sh', b'echo one\r\necho two\r\nx=5\r\necho "x=$x"\r\n'); put('crlf-lib.sh', b'echo in-lib\r\n'); put('tool', b'#!/bin/sh\necho sh\n'); put('in.py', KIT['in.py'].encode()); put('prog.exe', b'MZ fake'); put('plainfile', b'plain\n'); put('scripty', b'#!/bin/sh\necho sh\n'); put('dsh.cmd', b'@echo off\r\n')
     shutil.copy(sys.executable, os.path.join(d, 'prog.exe'))  # a real program for the PATH twins below
+    put('pytool', b"#!/usr/bin/env python\nimport sys; print('pytool', sys.argv[1:])\n")  # a `#!` program found by PATH, not a shell script
     FLAG, END = '--strict-nobash', b' (set BLOODSH_NOBASH=0 to allow Git Bash)\n'
     NPM = ('npm ls -g --depth=0', 'npm ls -g --depth=0 2>/dev/null | grep -i claude; echo rc=$?')
     TIME = ('time true', 'time -p true', 'time sleep 0.02')
@@ -252,6 +253,8 @@ def strict():
     OK += [(['-c', c], None) for c in ('declare -A m=([a]=2); echo ${m[a]}', 'trap "echo bye" EXIT; echo hi', './s.sh', './s.sh arg', './tool "a&b"', './both.sh 2>&1')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
+    # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
+    OK += [(['-c', c], None) for c in ('export PATH="$PWD:$PATH"; scripty', 'PATH="$PWD:$PATH" scripty a "b c"', 'export PATH="$PWD:$PATH"; pytool hi', 'PATH="$PWD:$PATH" pytool "a b"', 'env PATH="$PWD:$PATH" scripty', 'export PATH="$PWD:$PATH"; scripty | tr a-z A-Z')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
@@ -312,6 +315,8 @@ def strict():
         r = run(SH, ['--strict-nobash', '-c', "awk 'NR==1{system(\"echo x\")}'"], data=big); check('strict: 5 MB and a program that starts others: awk', r[0] == 199 and r[1] == b'', (r[0], r[1][:200], r[2][:300]))
         r = run(SH, ['--strict-nobash', '-c', 'echo a; echo b > side.txt; trap x INT; echo c']); check('strict: what came first has run or nothing has', r[0] == 199 and r[1] in (b'', b'a\n') and (r[1] == b'a\n') == os.path.exists(os.path.join(d, 'side.txt')), r)
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
+        # `./py.sh` names `/usr/bin/python`, which this Git has not: Bash says 126 there, and ours runs the python PATH has, as it would.
+        r = run(SH, ['--strict-nobash', '-c', './py.sh']); check('strict: ./py.sh runs its python', r[0] == 0 and r[1] in (b'1\n', b'1\r\n') and r[2] == b'', r)
         # A `.cmd` gets its words whole: `=`, `,` and `;` split a batch file's words, so they stand in quotes there, and the path does too when it has a space. Git Bash splits them and fails on the folder with a space, so these are judged by the words a batch file sees. `pe` puts this folder in PATH.
         pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
         for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n'), ('env -u ZEDX tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n')):

@@ -8,7 +8,7 @@ const BUILTIN: [str; 63] = ["alias", "bg", "bind", "builtin", "caller", "case", 
 
 pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false }
 
-pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } {
+pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys.Process, Info } {
     if (sh.mode != "" && sh.mode != "quick") || (job.keep && !sh.nobash) || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
     let fast = sh.mode == "quick"
     let list = parse(job.cmd) catch { _ => return .None }
@@ -32,10 +32,18 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, Info } 
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
     }
     let exe = ""
-    if find_exe(sh, args[0], cwd) is .Some(e) { if of_git(sh, e) { return .None }; exe = e } else {
-        given = batch(sh, args[0], cwd, given) ?? return .None
+    if find_exe(sh, args[0], cwd) is .Some(e) { if of_git(sh, e) { return .None }; exe = e } else if batch(sh, args[0], cwd, given.clone()) is .Some(b) {
+        given = b
         exe = shell_of_windows(sh)
-    }
+    } else if find_shebang(sh, args[0].clone(), cwd) is .Some((se, sh_head)) {
+        // Git's own interpreter (perl) keeps the write path and its quoting; our own shell may go direct.
+        if of_git(sh, se.clone()) && se != sh.own { return .None }
+        exe = se.clone()
+        let all: Vec<str> = []
+        for x in sh_head.clone() { all.push(x.clone()) }
+        for x in given.clone() { all.push(x.clone()) }
+        given = all
+    } else { return .None }
     .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge })
 }
 
@@ -241,6 +249,116 @@ pub fn batch(sh: Shell, name: str, cwd: str, given: Vec<str>) -> Option<Vec<str>
     .Some(all)
 }
 
+/// The words of a file's `#!` line, or nothing when it is not a readable text script of at most 256 KB.
+priv fn shebang_tokens(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path.clone()) catch { _ => return .None }
+    if !(info.kind is .File) || info.len == 0 || info.len > 262144 { return .None }
+    let b = std.bytes.Bytes.new()
+    std.sys.Fs.read_into(path.clone(), mut b) catch { _ => return .None }
+    if b.len() == 0 || b.len() > 262144 { return .None }
+    if std.bytes.find_byte(b.view_of(), 0, b.len(), 0) < b.len() { return .None }
+    let text: Option<str> = try { .Some(std.bytes.Bytes.into_str(b.clone())?) } catch { _ => .None }
+    let .Some(t) = text else { return .None }
+    if !t.starts_with("#!") { return .None }
+    let line = t.clone()
+    let nl = std.bytes.find_byte(std.bytes.of_str(t.clone()), 0, t.len(), '\n')
+    if nl < t.len() { line = t[..nl].clone() }
+    while line.ends_with(" ") || line.ends_with("\r") || line.ends_with("\t") { line = line[..line.len() - 1].clone() }
+    let rest = line[2..].clone().replace("\t", " ")
+    let out: Vec<str> = []
+    for tok in rest.split(" ") { if tok.len() > 0 { out.push(tok.clone()) } }
+    if out.len() == 0 { return .None }
+    .Some(out)
+}
+
+/// The last stretch of a path, `/` or `\` separated.
+priv fn base_name(p: str) -> str {
+    let q = p.replace("\\", "/")
+    let cut = q.rfind("/") catch { _ => 1_000_000 }
+    if cut == 1_000_000 { q.clone() } else { q[cut + 1..].clone() }
+}
+
+/// A shell script's dispatch: our own shell, strict as this one is, on the script.
+priv fn shell_shebang(sh: Shell, path: str, extra: Vec<str>) -> Option<(str, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    let own = if sh.own != "" { sh.own.clone() } else { own_shell() }
+    if own == "" { return .None }
+    let head: Vec<str> = ["--strict-nobash"]
+    for a in extra { head.push(a.clone()) }
+    head.push(path.clone())
+    .Some((own, head))
+}
+
+/// Where a shebang's program is: Git's own for `/usr/bin/<prog>` (perl), else the first in PATH.
+priv fn shebang_prog(sh: Shell, cwd: str, prog: str, given_path: str) -> Option<str> needs { std.sys.Fs } {
+    if prog.len() == 0 { return .None }
+    for c in std.bytes.of_str(prog) { if !(letter(c) || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == '+') { return .None } }
+    let low = std.text.ascii_lower_str(given_path.clone())
+    if (low.starts_with("/usr/bin/") || low.starts_with("/bin/")) && prog != "sh" && prog != "bash" {
+        let cand = "${sh.unix}\\$prog.exe"
+        if std.sys.Fs.exists(cand.clone()) catch { _ => false } { return .Some(cand) }
+    }
+    find_exe(sh, prog.clone(), cwd)
+}
+
+/// What a `#!` line dispatches to: the program and the words before the user's own (the script path last).
+priv fn shebang_dispatch(sh: Shell, cwd: str, path: str, tokens: Vec<str>) -> Option<(str, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    let interp = tokens[0].clone().replace("\\", "/")
+    let prog = base_name(interp.clone())
+    if interp == "/usr/bin/env" || interp == "/bin/env" {
+        if tokens.len() < 2 { return .None }
+        let what = tokens[1].clone()
+        let wprog = base_name(what.clone())
+        if wprog == "sh" || wprog == "bash" {
+            let extra: Vec<str> = []
+            for a in tokens[2..].clone() { extra.push(a.clone()) }
+            return shell_shebang(sh, path.clone(), extra)
+        }
+        let exe = shebang_prog(sh, cwd, wprog.clone(), what.clone())?
+        let head: Vec<str> = []
+        for a in tokens[2..].clone() { head.push(a.clone()) }
+        head.push(path.clone())
+        return .Some((exe, head))
+    }
+    if prog == "sh" || prog == "bash" {
+        let extra: Vec<str> = []
+        for a in tokens[1..].clone() { extra.push(a.clone()) }
+        return shell_shebang(sh, path.clone(), extra)
+    }
+    let exe = shebang_prog(sh, cwd, prog.clone(), interp.clone())?
+    let head: Vec<str> = []
+    for a in tokens[1..].clone() { head.push(a.clone()) }
+    head.push(path.clone())
+    .Some((exe, head))
+}
+
+/// A `#!` script by name or by path, as strict mode runs it without Bash. Only in strict mode, and only
+/// when no program of that name is: a `.exe` or a `.cmd` (npm's) still wins, as `find_exe` and `batch` decide
+/// before this is asked. The words are the interpreter's, then the script's full path; the caller's come after.
+pub fn find_shebang(sh: Shell, name: str, cwd: str) -> Option<(str, Vec<str>)> needs { std.sys.Fs, std.sys.Process } {
+    if !sh.nobash || name.len() == 0 || name.starts_with("-") { return .None }
+    if is_builtin(name) || known(name) { return .None }
+    let low = std.text.ascii_lower_str(name.clone())
+    if low.ends_with(".exe") || low.ends_with(".cmd") || low.ends_with(".bat") || low.ends_with(".com") { return .None }
+    if name.contains("/") || name.contains("\\") {
+        let path = at(cwd, name.clone()) catch { _ => return .None }
+        let win = path.replace("/", "\\")
+        let .Some(tokens) = shebang_tokens(win.clone()) else { return .None }
+        return shebang_dispatch(sh, cwd, win.clone(), tokens)
+    }
+    for e in sh.direct {
+        if !e.starts_with("PATH=") { continue }
+        for dir in e[5..].clone().split(";") {
+            if dir.len() == 0 { continue }
+            let there = if dir.ends_with("\\") { "$dir$name" } else { "$dir\\$name" }
+            let got: Option<Vec<str>> = shebang_tokens(there.clone())
+            match got {
+                .Some(tokens) => return shebang_dispatch(sh, cwd, there.clone(), tokens),
+                .None => {},
+            }
+        }
+    }
+    .None
+}
 priv fn look_for(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
     if name.contains("/") {
         let path = at(cwd, name) catch { _ => return .None }
