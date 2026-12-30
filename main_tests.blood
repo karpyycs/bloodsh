@@ -46,6 +46,51 @@ test "the folder of a Windows path" {
     assert folder("bloodsh.exe") == ""
 }
 
+priv fn path_ctx(strict: bool) -> Ctx {
+    let sh = Shell { bash: "C:\\Program Files\\Git\\usr\\bin\\bash.exe".clone(), env: [], tmp: "C:\\Temp\\bloodsh".clone(), pid: 1, unix: "C:\\Program Files\\Git\\usr\\bin".clone(), git: "C:\\Program Files\\Git\\bin\\git.exe".clone(), rg: "".clone(), awk: "".clone(), own_rg: false, direct: [], mode: "quick".clone(), plain: false, strict }
+    Ctx { sh, cwd: "C:\\work".clone(), until: 0, id: "test".clone() }
+}
+
+priv fn path_state() -> State {
+    State { names: [], values: [], code: 0, dirty: [], shared: [], cwd: "C:\\work".clone() }
+}
+
+priv fn path_new(c: Ctx, v: str) -> str needs { std.sys.Fs } {
+    new_path(c, path_state(), v) catch { _ => "refused" }
+}
+
+test "PATH segments are tidied as Git Bash tidies them" {
+    let c = path_ctx(false)
+    assert unix_path(c.clone(), "C:\\Windows\\\\System32", true) == .Some("/c/Windows/System32")
+    assert unix_path(c.clone(), "C:\\PROGRA~1\\foo", true) == .Some("/c/PROGRA~1/foo")
+    assert unix_path(c.clone(), "\"C:\\Program Files\\Git\\cmd\"", true) == .Some("/cmd")
+    assert unix_path(c.clone(), "C:\\foo\\.\\bar;C:\\foo\\..\\bar;C:\\foo\\.;C:;C:\\", true) == .Some("/c/foo/bar:/c/bar:/c/foo/:/c:/c")
+    assert unix_path(c.clone(), "C:\\Users\\Us\u{e9}r\\bin", true) == .Some("/c/Users/Us\u{e9}r/bin")
+    assert unix_path(c.clone(), "C:\\PROGRA~1\\x", false) == .Some("/c/PROGRA~1/x")
+    assert unix_path(c.clone(), "~/bin", false) is .None
+    // Without Bash to fall back on, a segment set aside by the list fails the conversion...
+    assert unix_path(c.clone(), "%SystemRoot%\\system32;C:\\Windows", true) is .None
+    // ...and with it, such segments stand as Git Bash leaves them, slashes turned, and nothing else is lost.
+    let s = path_ctx(true)
+    assert unix_path(s.clone(), "%SystemRoot%\\system32;.\\bin;\\\\server\\share\\dir;C:\\Windows", true) == .Some("%SystemRoot%/system32:./bin://server/share/dir:/c/Windows")
+    assert unix_path(s.clone(), "C:\\foo:bar;C:\\Windows", true) == .Some("C:/foo:bar:/c/Windows")
+}
+
+priv fn new_path_cases() needs { std.sys.Fs } {
+    let c = path_ctx(false)
+    assert path_new(c.clone(), "/usr/bin:/c/Windows//System32:/c/PROGRA~1/foo") == "C:\\Program Files\\Git\\usr\\bin;C:\\Windows\\System32;C:\\PROGRA~1\\foo"
+    assert path_new(c.clone(), "/usr/bin:/c") == "C:\\Program Files\\Git\\usr\\bin;C:\\"
+    assert path_new(c.clone(), "/usr/bin:/c/foo/../bar") == "refused"
+    assert path_new(c.clone(), "/usr/bin:~/bin") == "refused"
+    assert path_new(c.clone(), "/usr/bin:%SystemRoot%/system32") == "refused"
+    let s = path_ctx(true)
+    assert path_new(s.clone(), "/usr/bin:%SystemRoot%/system32://server/share/dir") == "C:\\Program Files\\Git\\usr\\bin;%SystemRoot%\\system32;\\\\server\\share\\dir"
+}
+
+test "a new PATH takes the tidied segments and no others" {
+    provide { std.sys.SystemFs } { new_path_cases() }
+}
+
 test "tidy drops colours, old progress and repeats, and says so" {
     assert tidy("a\n\u{1B}[31mred\u{1B}[0m\n") == "a\nred\n"
     assert tidy("1%\r2%\r3%\r4%\r5% done\nx\n") == "[4 earlier states of this line left out] 5% done\nx\n"

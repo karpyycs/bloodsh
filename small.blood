@@ -223,25 +223,72 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
 /// Whether a path has a `.` or `..` in it.
 pub fn dotted(p: str) -> bool { p.contains("/./") || p.contains("/../") || p.ends_with("/.") || p.ends_with("/..") }
 
-/// A Windows path as Git Bash has it in a variable, or a list of them. None when that is not certain.
+/// One path with its separators tidied: repeats collapse, a leading `//` (a UNC folder) stays.
+pub fn collapse_slashes(q: str) -> str {
+    let unc = q.starts_with("//") && !q.starts_with("///")
+    let parts: Vec<str> = []
+    for p in q.split("/") { if p != "" { parts.push(p.clone()) } }
+    let joined = std.text.join(parts, "/")
+    if unc { "//$joined" } else if q.starts_with("/") { "/$joined" } else { joined }
+}
+
+/// A drive segment (`C:/...`) as Git Bash tidies it: repeats collapse, `.` goes, `..` climbs a folder, and a
+/// trailing `.` leaves its slash behind (`C:\foo\.` is `/c/foo/` there).
+pub fn tidy_drive(q: str) -> str {
+    let head = q[..2].clone()
+    let rest = if q.len() > 2 { q[2..].clone() } else { "".clone() }
+    let raw = rest.split("/")
+    let comps: Vec<str> = []
+    let trailing = false
+    for i in 0..raw.len() {
+        let c = raw[i].clone()
+        if c == "" { continue }
+        if c == "." {
+            if i == raw.len() - 1 { trailing = true }
+            continue
+        }
+        if c == ".." {
+            if comps.len() > 0 { let _ = comps.pop() catch { _ => "" } }
+            continue
+        }
+        comps.push(c.clone())
+    }
+    let out = head.clone()
+    for c in comps { out = "$out/$c" }
+    if trailing { "$out/" } else { out }
+}
+
+/// A Windows path as Git Bash has it in a variable, or a list of them. None when that is not certain: a segment
+/// Git Bash would leave as it stands (`%SystemRoot%\system32` from the registry, a relative folder, a UNC one)
+/// is only certain in a list when there is no Bash to fall back on, so one odd folder of a real registry PATH
+/// never refuses the whole list there.
 pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
     let git = std.text.ascii_lower_str(folder(folder(ctx.sh.unix))).replace("\\", "/")
     let tmp = std.text.ascii_lower_str(folder(ctx.sh.tmp)).replace("\\", "/")
-    if tmp.contains("~") { return .None }
     let out: Vec<str> = []
     let parts: Vec<str> = if many { path.split(";") } else { let one: Vec<str> = [path.clone()]; one }
     for p in parts {
-        let q = p.replace("\\", "/")
-        if q == "" && many { continue }
-        let b = std.bytes.of_str(q)
-        if b.len() < 3 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || !std.bytes.is_ascii(b) || q[2..].contains(":") || q.contains("//") || dotted(q) || q.contains("~") || q.contains("\"") { return .None }
-        while q.len() > 2 && q.ends_with("/") { q = q[..q.len() - 1].clone() }
-        let low = std.text.ascii_lower_str(q)
-        out.push(if low == git { "/" } else if low.starts_with("$git/usr/bin") && (low.len() == git.len() + 8 || low.byte(git.len() + 8) == '/') { "/usr/bin${q[git.len() + 8..]}" } else if low.starts_with("$git/") {
+        let q0 = p.replace("\\", "/")
+        if q0 == "" && many { continue }
+        // A folder in a registry PATH can come quoted: `"C:\Windows"`.
+        let q1 = if q0.len() >= 2 && q0.starts_with("\"") && q0.ends_with("\"") { q0[1..q0.len() - 1].clone() } else { q0.clone() }
+        let b = std.bytes.of_str(q1.clone())
+        let drive = b.len() >= 2 && letter(b[0]) && b[1] == ':' && (b.len() == 2 || b[2] == '/')
+        if !drive {
+            if many && ctx.sh.strict { out.push(collapse_slashes(q1.clone())); continue }
+            return .None
+        }
+        let q = tidy_drive(q1.clone())
+        if q[2..].contains(":") || q.contains("\"") {
+            if many && ctx.sh.strict { out.push(q.clone()); continue }
+            return .None
+        }
+        let low = std.text.ascii_lower_str(q.clone())
+        let seg: Option<str> = if low == git { .Some("/".clone()) } else if low.starts_with("$git/usr/bin") && (low.len() == git.len() + 8 || low.byte(git.len() + 8) == '/') { .Some("/usr/bin${q[git.len() + 8..]}") } else if low.starts_with("$git/") {
             // It must be spelled as the folder is.
-            if q[git.len()..] != low[git.len()..] { return .None }
-            q[git.len()..].clone()
-        } else if low == tmp || low.starts_with("$tmp/") { "/tmp${q[tmp.len()..]}" } else { "/${std.text.ascii_lower_str(q[..1].clone())}${q[2..]}" })
+            if q[git.len()..] == low[git.len()..] { .Some(q[git.len()..].clone()) } else { .None }
+        } else if low == tmp || low.starts_with("$tmp/") { .Some("/tmp${q[tmp.len()..]}") } else { .Some("/${std.text.ascii_lower_str(q[..1].clone())}${q[2..]}") }
+        if seg is .Some(x) { out.push(x.clone()) } else if many && ctx.sh.strict { out.push(q.clone()) } else { return .None }
     }
     .Some(std.text.join(out, ":"))
 }

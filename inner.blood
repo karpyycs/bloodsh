@@ -187,10 +187,19 @@ pub fn new_path(ctx: Ctx, st: State, v: str) -> str needs { std.sys.Fs } fails {
     let all: Vec<str> = []
     let own = false
     for p in v.split(":") {
-        // `/c/x`, `/usr/bin`, and nothing that means another place each time.
-        if !p.starts_with("/") || p.contains("//") || dotted(p) || p.contains("\\") || p.contains(";") || p.contains("\"") || p.contains("~") { fail Skip { why: "an odd folder in PATH" } }
-        let q = p.clone()
-        while q.len() > 1 && q.ends_with("/") { q = q[..q.len() - 1].clone() }
+        // `/c/x`, `/usr/bin`, and nothing that means another place each time. A `~` inside a folder is fine
+        // (an 8.3 name like `PROGRA~1` out of a registry PATH), only one standing for home is not; repeated
+        // separators collapse, as they did on the way into `$PATH`.
+        if p.contains("\\") || p.contains(";") || p.contains("\"") || p == "~" || p.starts_with("~/") { fail Skip { why: "an odd folder in PATH" } }
+        let q = collapse_slashes(p.clone())
+        if !q.starts_with("/") {
+            // Kept as Git Bash keeps it for a child (`%SystemRoot%\system32`, a folder by a relative name);
+            // ours to carry only where there is no Bash to fall back on.
+            if ctx.sh.strict { all.push(q.replace("/", "\\")); continue }
+            fail Skip { why: "an odd folder in PATH" }
+        }
+        if q.starts_with("//") { all.push(q.replace("/", "\\")); continue }
+        if dotted(q.clone()) { fail Skip { why: "an odd folder in PATH" } }
         let w = if q.len() == 2 && letter(q.byte(1)) { "${std.text.ascii_upper_str(q[1..].clone())}:\\" } else if q.len() > 2 && letter(q.byte(1)) && q.byte(2) == '/' { "${std.text.ascii_upper_str(q[1..2].clone())}:${q[2..]}" } else if q == "/bin" || q.starts_with("/bin/") { "$git/usr$q" } else if q == "/tmp" || q.starts_with("/tmp/") { "${folder(ctx.sh.tmp)}${q[4..]}" } else if q == "/" { git.clone() } else { "$git$q" }
         w = w.replace("/", "\\")
         if same_path(w, ctx.sh.unix) { own = true }
