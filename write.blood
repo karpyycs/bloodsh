@@ -1372,10 +1372,15 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
     if badf {
         // A redirect that cannot be made ends the step as it stands, with Bash's word for it.
         let isdir = false
+        let denied = false
         let path = winpath(here, bad.clone()) catch { _ => "" }
-        if path != "" { isdir = try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false } }
+        if path != "" {
+            isdir = try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false }
+            // There but not openable, or its folder is there but it cannot be made: Permission denied, not missing.
+            if !isdir { denied = (std.sys.Fs.exists(path.clone()) catch { _ => false }) || (try { (std.sys.Fs.stat(folder(path.clone()))?).kind is .Dir } catch { _ => false }) }
+        }
         if bad.ends_with("/") { isdir = true }
-        grumble(complaint(here, st, end, if isdir { "$bad: Is a directory" } else { "$bad: No such file or directory" })?, end, mut st, mut out)?
+        grumble(complaint(here, st, end, if isdir { "$bad: Is a directory" } else if denied { "$bad: Permission denied" } else { "$bad: No such file or directory" })?, end, mut st, mut out)?
         st.code = 1
         return
     }
@@ -2071,7 +2076,15 @@ priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind
 priv fn target(ctx: Ctx, f: str) -> str needs { std.sys.Fs, Info } fails { Skip } {
     if f.len() == 0 || f.ends_with("/") || has_star(std.bytes.of_str(f)) { fail Skip { why: "a redirect to a place of this kind" } }
     let path = winpath(ctx, f) catch { Skip { .. } => fail Skip { why: "a redirect to a place of this kind" } }
-    if !plain_name(path) || kind_at(path)? == 'd' { fail Skip { why: "a redirect to a place of this kind" } }
+    if !plain_name(path) { fail Skip { why: "a redirect to a place of this kind" } }
+    let at = try { kind_at(path.clone())? } catch { _ => 0u8 }
+    if at == 'd' { fail Skip { why: "a redirect to a place of this kind" } }
+    if at == 0u8 {
+        // Not usable as it stands. MSYS2 opens `name.exe` when `name` itself is not there, so `> x` writes x.exe.
+        let exe = "$path.exe"
+        if (try { kind_at(exe.clone())? } catch { _ => 0u8 }) == 'f' { in_folder(exe.clone())?; return exe }
+        fail Skip {}
+    }
     in_folder(path)?
     path
 }
