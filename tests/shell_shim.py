@@ -117,7 +117,7 @@ def twins(cases, native=(), env={}, workers=None):
     case in `native`, no Bash may take part in it."""
     def one(x):
         i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
-        for exe, more, only_leg in ((BASH, {}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
+        for exe, more, only_leg in ((BASH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
             if only_leg and i not in native: continue
             t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
             for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
