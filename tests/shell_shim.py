@@ -646,8 +646,8 @@ def life():
     r = run(SH, ['-c', 'echo ok'], env={'BLOODSH_PIPE': 'off'}); check('without a pipe', r == (0, b'ok\n', b''), r)
     # Nobody calls: it ends, and so does the Bash that waits.
     e = {'BLOODSH_PIPE': NAME + '-idle', 'BLOODSH_IDLE_MS': '1500'}
-    for _ in range(3): run(SH, ['-c', 'echo hi'], env=e)
-    pid = host(e['BLOODSH_PIPE']); run(SH, ['-c', 'echo hi'], env=e); time.sleep(.8)
+    for _ in range(3): run(SH, ['-c', 'case x in [[.x.]]) echo hi;; esac'], env=e)
+    pid = host(e['BLOODSH_PIPE']); run(SH, ['-c', 'case x in [[.x.]]) echo hi;; esac'], env=e); time.sleep(.8)
     kids = [q['ProcessId'] for q in processes().values() if q['ParentProcessId'] == pid and q['Name'] == 'bash.exe']
     check('has Bash waiting', pid and kids, (pid, kids)); check('ends when idle', gone(pid)); time.sleep(.3)
     left = [q for q in processes().values() if q['ProcessId'] in (pid, *kids) and q['Name'] in ('bash.exe', 'bloodsh.exe')]; check('nothing is left', not left, left)
@@ -658,7 +658,7 @@ def sudden_end():
     mine = set()
     def orphans(all): return {i for i, p in all.items() if p['Name'] == 'bash.exe' and '__bloodsh_e' in (p['CommandLine'] or '') and 'printf W' in p['CommandLine'] and p['ParentProcessId'] in mine and p['ParentProcessId'] not in all}
     def one(i):
-        m = Mcp([EXE], env={'BLOODSH_PIPE': 'off'}); mine.add(m.p.pid); m.call('run', cmd='echo'); time.sleep(i % 40 / 1000)
+        m = Mcp([EXE], env={'BLOODSH_PIPE': 'off'}); mine.add(m.p.pid); m.call('run', cmd='trap : INT; echo'); time.sleep(i % 40 / 1000)
         if i % 2: m.p.kill()
         else: m.p.stdin.close()
         m.p.wait(10)

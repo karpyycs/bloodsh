@@ -386,6 +386,9 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
         c.env = .Some(sh.direct.clone())
         long = false
     } else {
+        // Only now does Bash run: until here the command may still have run without it, and warming
+        // the pool for those would start idle Bash that nothing asked for.
+        keep_warm(sh)
         c.raw_win_args = .Some(if long { unix_args([script.clone()]) } else { unix_args(["-c", todo.cmd.clone()]) })
         c.cwd = todo.cwd.clone()
         c.env = .Some(sh.env.clone())

@@ -376,7 +376,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             }
         },
     }
-    if often && !strict && !server_nobash { keep_warm(sh) }
+    if often && !strict && !server_nobash && (r.todo is .Whole || r.todo is .Rest) { keep_warm(sh) }
 }
 
 /// Where a caller's numbers go. As `stats_path`, with the caller's variables.
