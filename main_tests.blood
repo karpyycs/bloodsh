@@ -228,3 +228,23 @@ test "the log keeps its last 200 entries" {
         assert Info.log(std.bytes.of_str("$path.none"), []) == 1 && !std.sys.Fs.exists("$path.none")?
     }
 }
+
+test "env parsing and timeout over env" {
+    let ea = env_parse(["env", "-u", "FOO", "BAR=1", "BAZ=", "python", "x"])
+    assert ea.unsets.len() == 1 && ea.unsets[0] == "FOO"
+    assert ea.assigns.len() == 2 && ea.assigns[0] == "BAR=1" && ea.assigns[1] == "BAZ="
+    assert ea.cmd.len() == 2 && ea.cmd[0] == "python" && ea.cmd[1] == "x"
+    assert ea.odd == "" && !ea.ignore && !ea.pathless
+    let ei = env_parse(["env", "-i", "FOO=bar"])
+    assert ei.ignore && ei.cmd.len() == 0 && ei.assigns.len() == 1
+    let b = parse("timeout 5 env FOO=bar cat a.txt")?
+    let st = b[0].pipes[0].steps[0].clone()
+    assert time_of(st) is .Some(5000)
+    assert starts(st)
+    let c = parse("env FOO=$$i python x")?
+    assert env_runs(c[0].pipes[0].steps[0].clone())
+    let d = parse("env -i FOO=bar")?
+    assert !env_runs(d[0].pipes[0].steps[0].clone())
+    let f = parse("env -u PATH python x")?
+    assert !env_runs(f[0].pipes[0].steps[0].clone())
+}

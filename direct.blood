@@ -134,12 +134,12 @@ priv fn same_word(a: str) -> bool {
 
 /// The program Bash would find: the first in PATH, if it is a real `.exe` and no script. Git's own are not for here.
 pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.Fs } {
-    if !sh.nobash { return look_for(sh, name, cwd) }
-    // Bash under any name is Bash.
+    // Our own shell stands for Bash under any name when no Bash may start: in strict mode, and for a quick-only caller.
     let last = std.text.ascii_lower_str(name).replace("\\", "/").split("/")
     let w = last[last.len() - 1].clone()
     if w.ends_with(".exe") { w = w[..w.len() - 4].clone() }
     if sh.own != "" && (w == "bash" || w == "sh") { return .Some(sh.own.clone()) }
+    if !sh.nobash { return look_for(sh, name, cwd) }
     if has(["bash", "sh", "dash", "git-bash", "git-cmd", "mintty", "zsh", "ksh"], w) { return .None }
     look_for(sh, name, cwd)
 }

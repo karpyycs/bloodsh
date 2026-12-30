@@ -38,14 +38,26 @@ priv fn starts(s: Step) -> bool {
         return !git_reads(all)
     }
     if name == "timeout" { return time_of(s) is .Some(_) }
+    if name == "env" { return env_runs(s) }
     can_start(name)
 }
 
 /// `timeout` starts a program, never what Bash or we have under that name.
-priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs", "env"], name)) }
+priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs"], name)) }
 
 /// `timeout 5 node x`, `timeout 0.5s x`, `timeout 2m x`: the milliseconds. Other forms are the real one's.
 priv fn time_of(s: Step) -> Option<u64> {
+    if s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "env" {
+        // `env FOO=1 timeout 5 x`: the clock is the one `env` starts, with the variables it sets.
+        let all: Vec<str> = []
+        for w in s.words { all.push(fixed(w) ?? return .None) }
+        let e = env_parse(all)
+        if e.cmd.len() == 0 || e.cmd[0] != "timeout" { return .None }
+        let bare = s.clone()
+        bare.words = []
+        for c in e.cmd.clone() { bare.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+        return time_of(bare)
+    }
     if s.words.len() < 3 || !may_time(fixed(s.words[2]) ?? "") { return .None }
     let t = fixed(s.words[1])?
     let parts = (if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() }).split(".")
@@ -1404,6 +1416,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 let env: Vec<str> = []
                 let fast = ctx.sh.mode == "quick"
                 let prog = if (fixed(q.words[0]) ?? "") == "timeout" && q.words.len() > 2 { fixed(q.words[2]) ?? "" } else { fixed(q.words[0]) ?? "" }
+                if prog == "env" && env_runs(q) { let allw: Vec<str> = []; for w in q.words { allw.push(fixed(w) ?? "?") }; let ep = env_parse(allw); if ep.cmd.len() > 0 { prog = ep.cmd[0].clone() } }
                 let git = false
                 if find_exe(here.sh, prog, here.cwd) is .Some(e) { git = of_real(here.sh, e) }
                 if git { git_row = true; if ctx.sh.client == 0 && ctx.sh.raw && !ctx.sh.strict && of_git(here.sh, find_exe(here.sh, prog, here.cwd) ?? prog) { fail Skip { why: "$prog without a daemon" } } }
@@ -1421,6 +1434,37 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 }
                 let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
                 if args.len() == 0 { fail Skip {} }
+                if args[0] == "env" {
+                    let e = env_parse(args.clone())
+                    if e.odd != "" { fail Skip { why: "env ${e.odd}" } }
+                    if e.cmd.len() == 0 { fail Skip { why: "env with words" } }
+                    if e.ignore { fail Skip { why: "env -i" } }
+                    if e.pathless { fail Skip { why: "env -u PATH" } }
+                    // Taking a variable away is its name alone in `env` here; setting one keeps even an empty value.
+                    for u in e.unsets.clone() { env.push(u.clone()) }
+                    for x in env_entries(e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                    args = e.cmd.clone()
+                }
+                if args.len() > 3 && args[0] == "timeout" && args[2] == "env" {
+                    // `timeout 5 env FOO=1 x`: the clock stays, and `env`'s variables go to `x` as above.
+                    let ea: Vec<str> = ["env"]
+                    for a in args[3..].clone() { ea.push(a.clone()) }
+                    let e = env_parse(ea)
+                    if e.odd != "" { fail Skip { why: "env ${e.odd}" } }
+                    if e.ignore { fail Skip { why: "env -i" } }
+                    if e.pathless { fail Skip { why: "env -u PATH" } }
+                    if e.cmd.len() > 0 {
+                        for u in e.unsets.clone() { env.push(u.clone()) }
+                        for x in env_entries(e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                        let head: Vec<str> = [args[0].clone(), args[1].clone()]
+                        args = head
+                        for c in e.cmd.clone() { args.push(c.clone()) }
+                        let stp = ran[i - k].step.clone()
+                        stp.words = []
+                        for c in args.clone() { stp.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+                        ran[i - k].step = stp
+                    }
+                }
                 flush_early(mut own, mut made)
                 ran[i - k].args = args
                 ran[i - k].env = env
@@ -1595,6 +1639,20 @@ priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.
         if !plain_name || !(missing(ctx, st, bare)? is .Some(_)) { return .None }
         return .Some(("\u{1}timeout: failed to run command $open$what$close: No such file or directory", 127))
     }
+    if name == "env" && env_runs(s) {
+        // `env` itself says so when what it was to run is not there.
+        let all: Vec<str> = []
+        for w in s.words { all.push(fixed(w) ?? return .None) }
+        let e = env_parse(all)
+        if e.cmd.len() == 0 { return .None }
+        let bare = s.clone()
+        bare.words = []
+        for c in e.cmd.clone() { bare.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+        let .Some((m, code)) = missing(ctx, st, bare)? else { return .None }
+        if code != 127 || m.starts_with("\u{1}") { return .Some((m, code)) }
+        let (open, close) = quotes_of(ctx) ?? return .None
+        return .Some(("\u{1}env: $open${e.cmd[0]}$close: No such file or directory", 127))
+    }
     if name == "timeout" || name == "git" || name.contains("\\") { return .None }
     for f in st.funcs { if f.name == "command_not_found_handle" { return .None } }
     if name.contains("/") {
@@ -1636,6 +1694,18 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
         if e.contains("=") { all.push(e.clone()) }
     }
     all
+}
+
+/// `env` assignments as entries for a program's own environment, valued as `sets` values are.
+priv fn env_entries(assigns: Vec<str>, git: bool, fast: bool) -> Vec<str> needs { std.sys.Fs, Info } fails { Skip } {
+    let out: Vec<str> = []
+    for a in assigns {
+        let at = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
+        let v = a[at + 1..].clone()
+        let val = if git { v.clone() } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
+        out.push("${a[..at].clone()}=$val")
+    }
+    out
 }
 
 /// Adds the programs to `run`, or fails before any of them starts.

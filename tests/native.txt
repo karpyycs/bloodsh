@@ -1140,3 +1140,19 @@ cmp -s a.txt b.txt; echo $?
 printf 'x\n' | gzip -c | gunzip -c; echo $?
 %%
 printf 'x\n' | gzip -c | zcat; echo $?
+%%
+env QUX=1 python -c "import os; print(os.environ.get('QUX'))"
+%%
+env -u QUX QUX=2 python -c "import os; print(os.environ.get('QUX'))"
+%%
+env --unset=QUX QUX= python -c "import os; print(repr(os.environ.get('QUX')))"
+%%
+env -i QUX=1 ZZZ=2
+%%
+env QUX=bar bash -c 'echo "[$QUX]"'
+%%
+env QUX=1 nosuch; echo $?
+%%
+timeout 5 env QUX=1 python -c "import os; print(os.environ.get('QUX'))"
+%%
+env QUX=1 timeout 5 python -c "import os; print(os.environ.get('QUX'))"

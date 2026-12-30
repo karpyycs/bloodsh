@@ -283,7 +283,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     sh.strict = strict
     sh.bloody = asked(c, ASK_BLOODY)
     if sh.bloody { sh = bloody_first(sh) }
-    if strict { sh.own = own_shell() }
+    if strict || asked(c, ASK_ONLY) { sh.own = own_shell() }
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.big = asked(c, ASK_BIG)

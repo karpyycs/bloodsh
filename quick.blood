@@ -287,7 +287,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
-                if name == "git" {
+                if name == "env" { !env_runs(s) } else if name == "git" {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
@@ -331,7 +331,7 @@ priv fn scripts_known(ctx: Ctx, list: Vec<Chain>) -> bool needs { std.sys.Fs } {
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
-                if name == "git" {
+                if name == "env" { !env_runs(s) } else if name == "git" {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
@@ -368,6 +368,44 @@ priv fn scripts_known(ctx: Ctx, list: Vec<Chain>) -> bool needs { std.sys.Fs } {
 /// all_known, or every unknown step is a runnable script.
 priv fn all_known_ctx(ctx: Ctx, list: Vec<Chain>) -> bool needs { std.sys.Fs } {
     all_known(list) || scripts_known(ctx, list)
+}
+
+/// Whether `env` here starts a command of its own, so the write path and not `run_act` has it: with its flags and
+/// assignments told, what is left is a command to run in them. `env -i` with a command, and taking PATH away from
+/// one, stay refused here: which program such a command is cannot be told the way Bash tells it.
+pub fn env_runs(s: Step) -> bool {
+    if s.words.len() == 0 || (fixed(s.words[0]) ?? "") != "env" { return false }
+    let i: u64 = 1
+    let flags = true
+    let ignore = false
+    let pathless = false
+    while i < s.words.len() {
+        let w = s.words[i].clone()
+        let f = fixed(w.clone())
+        if flags && f is .Some(t) {
+            if t == "--" { flags = false; i += 1; continue }
+            if t == "-" || t == "-i" || t == "--ignore-environment" { ignore = true; i += 1; continue }
+            if t == "-u" || t == "--unset" {
+                if i + 1 < s.words.len() { if fixed(s.words[i + 1].clone()) is .Some(n) { if std.text.ascii_upper_str(n) == "PATH" { pathless = true } } }
+                i += 2; continue
+            }
+            if t.starts_with("-u") && !t.starts_with("--") { if std.text.ascii_upper_str(t[2..].clone()) == "PATH" { pathless = true }; i += 1; continue }
+            if t.starts_with("--unset=") { if std.text.ascii_upper_str(t[8..].clone()) == "PATH" { pathless = true }; i += 1; continue }
+            if t.len() > 1 && t.starts_with("-") { return false }
+        }
+        if f is .Some(t) {
+            let at = std.bytes.find_byte(std.bytes.of_str(t), 0, t.len(), '=')
+            if at > 0 && at < t.len() { flags = false; i += 1; continue }
+            return !ignore && !pathless
+        }
+        // A word that is not fixed: an assignment stands by its `NAME=` prefix, anything else is taken for the command.
+        let prefix = ""
+        for b in w.bits { if b is .Text { s, .. } { prefix.push(s.clone()) } else { break } }
+        let at = std.bytes.find_byte(std.bytes.of_str(prefix), 0, prefix.len(), '=')
+        if at > 0 { flags = false; i += 1; continue }
+        return !ignore && !pathless
+    }
+    false
 }
 
 priv fn known_bits(bits: Vec<Bit>) -> bool {
@@ -1642,7 +1680,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             let text = own_vars_shown(ctx, args, st, s.at, had)?
             if !s.silent { out.push_str(text) }
             st.code = 0
-            for a in args[1..] { if var_shown(ctx, st, a)? is .None { st.code = 1 } }
+            if args[0] == "printenv" { for a in args[1..] { if var_shown(ctx, st, a)? is .None { st.code = 1 } } }
             return
         },
         "pwd" => {

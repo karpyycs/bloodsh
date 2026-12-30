@@ -112,6 +112,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         sh.refused = refused_path(own_vars(), "")
         sh.settings = settings_line(is_on("BLOODSH_QUICK", "quick", quick_flag), false, bloody_on, true)
     }
+    if sh.mode == "only" && sh.own == "" { sh.own = own_shell() }
     if bloody_on { sh.bloody = true; sh = bloody_first(sh) }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
