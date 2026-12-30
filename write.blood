@@ -38,14 +38,26 @@ priv fn starts(s: Step) -> bool {
         return !git_reads(all)
     }
     if name == "timeout" { return time_of(s) is .Some(_) }
+    if name == "env" { return env_runs(s) }
     can_start(name)
 }
 
 /// `timeout` starts a program, never what Bash or we have under that name.
-priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs", "env"], name)) }
+priv fn may_time(name: str) -> bool { can_start(name) || has(WRITERS.to_vec(), name) || (known(name) && !has(["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "set", "unset", "exit", "return", "shift", "command", "cd", "break", "continue", ":", "read", "rg", "xargs"], name)) }
 
 /// `timeout 5 node x`, `timeout 0.5s x`, `timeout 2m x`: the milliseconds. Other forms are the real one's.
 priv fn time_of(s: Step) -> Option<u64> {
+    if s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "env" {
+        // `env FOO=1 timeout 5 x`: the clock is the one `env` starts, with the variables it sets.
+        let all: Vec<str> = []
+        for w in s.words { all.push(fixed(w) ?? return .None) }
+        let e = env_parse(all)
+        if e.cmd.len() == 0 || e.cmd[0] != "timeout" { return .None }
+        let bare = s.clone()
+        bare.words = []
+        for c in e.cmd.clone() { bare.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+        return time_of(bare)
+    }
     if s.words.len() < 3 || !may_time(fixed(s.words[2]) ?? "") { return .None }
     let t = fixed(s.words[1])?
     let parts = (if t.ends_with("s") || t.ends_with("m") { t[..t.len() - 1].clone() } else { t.clone() }).split(".")
@@ -173,7 +185,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if odd != "" { return odd }
             let s = as_filed(p.steps[k])
             let last = k + 1 == p.steps.len()
-            if s.write.len() > 0 && !last { return "a redirect in the middle of a pipeline" }
+            if s.write.len() > 0 && !last && s.words.len() > 0 { return "a redirect in the middle of a pipeline" }
             for w in s.errs { if !known_bits(w.bits) { return NESTED } }
             for w in s.input { if !known_bits(w.bits) && ((s.here && s.body_to > 0) || !(s.act is .Plain)) { return NESTED } }
             let inner = nested_in(ctx, s.words)
@@ -698,6 +710,7 @@ priv fn as_it_is(ctx: Ctx, st: State, from: Option<str>) -> str needs { std.sys.
     if st.exits { s.push("set -e; ") }
     if st.sure { s.push("set -u; ") }
     if st.whole_pipe { s.push("set -o pipefail; ") }
+    if st.xtrace { s.push("set -x; ") }
     if st.trap_exit is .Some(t) { s.push("trap -- ${in_quotes(t.clone())} EXIT; ") }
     s
 }
@@ -870,8 +883,10 @@ priv fn write_pipe(ctx: Ctx, src: str, list: Vec<Chain>, p: Pipe, mut st: State,
             g.slow = true
             show_now(ctx, mut st, mut g, mut out)?
         }
+        let begun = if p.timed > 0 { std.sys.Clock.now() } else { 0u64 }
         let done = try { run_pipe(ctx, p, mut st, mut input, mut g, tag, mut out)?; true } catch { Skip { late, lost, why: w } => { if late || lost { fail Skip { late, lost, why: w } }; why = w; false } }
         if done {
+            if p.timed > 0 { let ts = end.clone(); ts.quiet = false; ts.merge = false; ts.silent = false; grumble(time_text(std.sys.Clock.now() - begun, p.timed), ts, mut st, mut out)? }
             if n > 1 { st.each = g.each.clone() } else if st.tells { let code = st.code; st.code = g.each[0]; note_code(mut st, end); st.code = code }
             return ""
         }
@@ -1309,25 +1324,65 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
     let worst: u64 = 0
     // Bash makes the file, or empties it, before anything runs.
     let to = ""
+    let badf = false
+    let bad = ""
     if end.write.len() > 0 {
-        to = target(here, one(here, end.write[0].bits, mut st, tag)?)?
-        // `cat a >> a` has a rule of its own.
-        for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { let peek = st.clone(); for w in expand(here, q.words[1..].to_vec(), mut peek, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
-        for h in g.hot { if same_path(h, to) { fail Skip { why: "a file that is written twice at once" } } }
-        g.wrote = true
-        if end.append { put_all(to, [], .Append)? } else { put_all(to, [], .Truncate)? }
+        let wt = one(here, end.write[end.write.len() - 1].bits, mut st, tag)?
+        try { to = target(here, wt.clone())? } catch { Skip { .. } => { if has_star(std.bytes.of_str(wt.clone())) || wt.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = wt.clone() } }
+        if !badf {
+            for w in end.write[..end.write.len() - 1].clone() {
+                let ew = one(here, w.bits, mut st, tag)?
+                try { let ep = target(here, ew.clone())?; put_all(ep, [], if end.append { .Append } else { .Truncate })? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ew.clone())) || ew.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ew.clone() } }
+                if badf { break }
+            }
+        }
+        if !badf {
+            // `cat a >> a` has a rule of its own.
+            for q in p.steps { if q.words.len() > 1 && (fixed(q.words[0]) ?? "") == "cat" && end.append { let peek = st.clone(); for w in expand(here, q.words[1..].to_vec(), mut peek, tag)? { if same_path(winpath(here, w)?, to) { fail Skip {} } } } }
+            for h in g.hot { if same_path(h, to) { fail Skip { why: "a file that is written twice at once" } } }
+            g.wrote = true
+            try { put_all(to, [], if end.append { .Append } else { .Truncate })? } catch { Skip { .. } => { badf = true; bad = wt.clone() } }
+        }
     }
     // `2> file`
     let notes: Vec<str> = []
     for q in p.steps {
         if q.errs.len() == 0 { notes.push(""); continue }
-        let f = target(here, one(here, q.errs[0].bits, mut st, tag)?)?
-        if to != "" && same_path(f, to) { fail Skip {} }
-        for o in notes { if o != "" && same_path(f, o) { fail Skip {} } }
-        for h in g.hot { if same_path(h, f) { fail Skip { why: "a file that is written twice at once" } } }
-        g.wrote = true
-        if q.errs_more { put_all(f, [], .Append)? } else { put_all(f, [], .Truncate)? }
+        let ft = one(here, q.errs[q.errs.len() - 1].bits, mut st, tag)?
+        let f = ""
+        if !badf {
+            for w in q.errs[..q.errs.len() - 1].clone() {
+                let ew = one(here, w.bits, mut st, tag)?
+                try { let ep = target(here, ew.clone())?; put_all(ep, [], if q.errs_more { .Append } else { .Truncate })? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ew.clone())) || ew.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ew.clone() } }
+                if badf { break }
+            }
+        }
+        if !badf {
+            try { f = target(here, ft.clone())? } catch { Skip { .. } => { if has_star(std.bytes.of_str(ft.clone())) || ft.starts_with("/dev/") { fail Skip { why: "a redirect to a place of this kind" } }; badf = true; bad = ft.clone() } }
+        }
+        if !badf {
+            if to != "" && same_path(f, to) { fail Skip {} }
+            for o in notes { if o != "" && same_path(f, o) { fail Skip {} } }
+            for h in g.hot { if same_path(h, f) { fail Skip { why: "a file that is written twice at once" } } }
+            g.wrote = true
+            try { put_all(f, [], if q.errs_more { .Append } else { .Truncate })? } catch { Skip { .. } => { badf = true; bad = ft.clone() } }
+        }
         notes.push(f)
+    }
+    if badf {
+        // A redirect that cannot be made ends the step as it stands, with Bash's word for it.
+        let isdir = false
+        let denied = false
+        let path = winpath(here, bad.clone()) catch { _ => "" }
+        if path != "" {
+            isdir = try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false }
+            // There but not openable, or its folder is there but it cannot be made: Permission denied, not missing.
+            if !isdir { denied = (std.sys.Fs.exists(path.clone()) catch { _ => false }) || (try { (std.sys.Fs.stat(folder(path.clone()))?).kind is .Dir } catch { _ => false }) }
+        }
+        if bad.ends_with("/") { isdir = true }
+        grumble(complaint(here, st, end, if isdir { "$bad: Is a directory" } else if denied { "$bad: Permission denied" } else { "$bad: No such file or directory" })?, end, mut st, mut out)?
+        st.code = 1
+        return
     }
     let data = std.bytes.Bytes.new()
     let said = ""
@@ -1349,6 +1404,13 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
         if row > 1 && (ctx.sh.client == 0 && ctx.sh.raw) { row = 1 }
         let s = p.steps[k + row - 1].clone()
         let last = k + row == n
+        if s.words.len() == 0 && s.write.len() > 0 && !(k == 0 && row == n) {
+            // A redirect on its own in the middle: Bash makes the file and the step says nothing.
+            for w in s.write.clone() {
+                let path = target(here, one(here, w.bits, mut st, tag)?)?;
+                put_all(path, [], if s.append { .Append } else { .Truncate })?;
+            }
+        }
         s.write = []
         s.errs = []
         if last && to != "" && end.both { s.merge = true }
@@ -1369,7 +1431,8 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
         }
         if lost is .Some(l) {
-            let _ = expand(here, s.words, mut own, "$tag-x$k")?
+            let xwords = expand(here, s.words, mut own, "$tag-x$k")?
+            if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
             flush_early(mut own, mut made)
             if s.input.len() > 0 && !s.here { let f = one(here, s.input[0].bits, mut own, tag)?; if f != "/dev/null" { let _ = read(here, f)? } }
             // Where the output goes counts for nothing: it has none.
@@ -1404,6 +1467,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 let env: Vec<str> = []
                 let fast = ctx.sh.mode == "quick"
                 let prog = if (fixed(q.words[0]) ?? "") == "timeout" && q.words.len() > 2 { fixed(q.words[2]) ?? "" } else { fixed(q.words[0]) ?? "" }
+                if prog == "env" && env_runs(q) { let allw: Vec<str> = []; for w in q.words { allw.push(fixed(w) ?? "?") }; let ep = env_parse(allw); if ep.cmd.len() > 0 { prog = ep.cmd[0].clone() } }
                 let git = false
                 if find_exe(here.sh, prog, here.cwd) is .Some(e) { git = of_real(here.sh, e) }
                 if git { git_row = true; if ctx.sh.client == 0 && ctx.sh.raw && !ctx.sh.strict && of_git(here.sh, find_exe(here.sh, prog, here.cwd) ?? prog) { fail Skip { why: "$prog without a daemon" } } }
@@ -1411,16 +1475,59 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
                 for name in own.shared {
                     let raw = value(own, name) ?? continue
                     if name == "PATH" && own.path != "" { env.push("PATH=${own.path}"); continue }
-                    let val = if git { raw.clone() } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
+                    let val = if git { raw.clone() } else if name == "PATH" && raw.starts_with("/") { new_path(here, own.clone(), raw.clone())? } else if as_given(raw) is .Some(v) { v } else if fast { quick_arg(raw) } else { fail Skip { why: "$name with a path in it for a program" } }
                     env.push("$name=$val")
                 }
+                // A plain `PATH=...` (not exported) still decides where the next program is found.
+                if own.path != "" {
+                    let have_path = false
+                    for e in env { if e.starts_with("PATH=") { have_path = true } }
+                    if !have_path { env.push("PATH=${own.path}") }
+                }
+                let trace_sets: Vec<str> = []
                 for w in q.sets {
                     let v = one(here, w.word.bits, mut own, tag)?
-                    let val = if git { v.clone() } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
+                    trace_sets.push("${w.name}=$v")
+                    let val = if git { v.clone() } else if w.name == "PATH" { new_path(here, own.clone(), v.clone())? } else if as_given(v) is .Some(x) { x } else if fast { quick_arg(v) } else { fail Skip { why: "${w.name} with a path in it for a program" } }
                     env.push("${w.name}=$val")
                 }
                 let args = real_args(here, expand(here, q.words, mut own, "$tag-x$i")?)?
                 if args.len() == 0 { fail Skip {} }
+                if own.xtrace {
+                    for t in trace_sets.clone() { grumble(trace_line(own, [t.clone()]), q, mut own, mut made)? }
+                    grumble(trace_line(own, args.clone()), q, mut own, mut made)?
+                }
+                if args[0] == "env" {
+                    let e = env_parse(args.clone())
+                    if e.odd != "" { fail Skip { why: "env ${e.odd}" } }
+                    if e.cmd.len() == 0 { fail Skip { why: "env with words" } }
+                    if e.ignore { fail Skip { why: "env -i" } }
+                    if e.pathless { fail Skip { why: "env -u PATH" } }
+                    // Taking a variable away is its name alone in `env` here; setting one keeps even an empty value.
+                    for u in e.unsets.clone() { env.push(u.clone()) }
+                    for x in env_entries(here, own.clone(), e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                    args = e.cmd.clone()
+                }
+                if args.len() > 3 && args[0] == "timeout" && args[2] == "env" {
+                    // `timeout 5 env FOO=1 x`: the clock stays, and `env`'s variables go to `x` as above.
+                    let ea: Vec<str> = ["env"]
+                    for a in args[3..].clone() { ea.push(a.clone()) }
+                    let e = env_parse(ea)
+                    if e.odd != "" { fail Skip { why: "env ${e.odd}" } }
+                    if e.ignore { fail Skip { why: "env -i" } }
+                    if e.pathless { fail Skip { why: "env -u PATH" } }
+                    if e.cmd.len() > 0 {
+                        for u in e.unsets.clone() { env.push(u.clone()) }
+                        for x in env_entries(here, own.clone(), e.assigns.clone(), git, fast)? { env.push(x.clone()) }
+                        let head: Vec<str> = [args[0].clone(), args[1].clone()]
+                        args = head
+                        for c in e.cmd.clone() { args.push(c.clone()) }
+                        let stp = ran[i - k].step.clone()
+                        stp.words = []
+                        for c in args.clone() { stp.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+                        ran[i - k].step = stp
+                    }
+                }
                 flush_early(mut own, mut made)
                 ran[i - k].args = args
                 ran[i - k].env = env
@@ -1582,7 +1689,7 @@ priv fn quotes_of(ctx: Ctx) -> Option<(str, str)> {
 }
 
 /// What Bash says of a program that is not there, and `$?`. None when there is one, or it is not certain.
-priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs } fails { Skip } {
+priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let name = fixed(s.words[0]) ?? return .None
     if name == "timeout" && s.words.len() > 2 && time_of(s) is .Some(_) {
         // Only a plain name: `./x` may be there and be no program.
@@ -1595,6 +1702,20 @@ priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.
         if !plain_name || !(missing(ctx, st, bare)? is .Some(_)) { return .None }
         return .Some(("\u{1}timeout: failed to run command $open$what$close: No such file or directory", 127))
     }
+    if name == "env" && env_runs(s) {
+        // `env` itself says so when what it was to run is not there.
+        let all: Vec<str> = []
+        for w in s.words { all.push(fixed(w) ?? return .None) }
+        let e = env_parse(all)
+        if e.cmd.len() == 0 { return .None }
+        let bare = s.clone()
+        bare.words = []
+        for c in e.cmd.clone() { bare.words.push(Word { bits: [Bit.Text { s: c.clone(), live: false }] }) }
+        let .Some((m, code)) = missing(ctx, st, bare)? else { return .None }
+        if code != 127 || m.starts_with("\u{1}") { return .Some((m, code)) }
+        let (open, close) = quotes_of(ctx) ?? return .None
+        return .Some(("\u{1}env: $open${e.cmd[0]}$close: No such file or directory", 127))
+    }
     if name == "timeout" || name == "git" || name.contains("\\") { return .None }
     for f in st.funcs { if f.name == "command_not_found_handle" { return .None } }
     if name.contains("/") {
@@ -1605,6 +1726,18 @@ priv fn missing(ctx: Ctx, st: State, s: Step) -> Option<(str, u64)> needs { std.
     }
     let sh = ctx.sh.clone()
     if st.path != "" { sh.direct = with_vars(sh.direct, ["PATH=${st.path}"]) }
+    // A `PATH=...` in front of the command is where it is looked for.
+    let has_path = false
+    for w in s.sets { if w.name == "PATH" && w.how == 0u8 && !w.bare { has_path = true } }
+    if has_path {
+        let look_st = st.clone()
+        for w in s.sets {
+            if w.how != 0u8 || w.bare { continue }
+            let v = one(ctx, w.word.bits, mut look_st, "missing")?
+            if w.name == "PATH" { let converted = new_path(ctx, look_st.clone(), v.clone())?; sh.direct = with_vars(sh.direct, ["PATH=$converted"]) }
+            set_raw(mut look_st, w.name.clone(), v)
+        }
+    }
     let path = of_vars(sh.direct, "PATH") ?? return .None
     for dir in path.split(";") {
         if dir == "" { continue }
@@ -1638,8 +1771,20 @@ priv fn with_vars(vars: Vec<str>, env: Vec<str>) -> Vec<str> {
     all
 }
 
+/// `env` assignments as entries for a program's own environment, valued as `sets` values are.
+priv fn env_entries(ctx: Ctx, st: State, assigns: Vec<str>, git: bool, fast: bool) -> Vec<str> needs { std.sys.Fs, Info } fails { Skip } {
+    let out: Vec<str> = []
+    for a in assigns {
+        let at = std.bytes.find_byte(std.bytes.of_str(a), 0, a.len(), '=')
+        let v = a[at + 1..].clone()
+        let val = if git { v.clone() } else if a[..at].clone() == "PATH" { new_path(ctx, st.clone(), v.clone())? } else if as_given(v.clone()) is .Some(x) { x } else if fast { quick_arg(v.clone()) } else { fail Skip { why: "${a[..at].clone()} with a path in it for a program" } }
+        out.push("${a[..at].clone()}=$val")
+    }
+    out
+}
+
 /// Adds the programs to `run`, or fails before any of them starts.
-priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64, each: bool, mut g: Got) needs { std.sys.Fs, Info } fails { Skip } {
+priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64, each: bool, mut g: Got) needs { std.sys.Fs, std.sys.Process, Info } fails { Skip } {
     let fast = ctx.sh.mode == "quick"
     for r in ran {
         let with = ctx.clone()
@@ -1649,11 +1794,31 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         let git = false
         let real = false
         if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e); if of_bloody(ctx.sh, e) { g.bloody = true } }
+        // A `#!` script has no program of its name: what its first line names takes its place. It is only asked for
+        // when neither a `.exe` nor a `.cmd` is there, so a `.cmd` shim (npm) never sets git here or reads its script.
+        let sheb_exe = ""
+        let sheb_head: Vec<str> = []
+        if !(find_exe(with.sh, r.args[0], ctx.cwd) is .Some(_)) && !(batch(with.sh, r.args[0], ctx.cwd, []) is .Some(_)) {
+            match find_shebang(with.sh, r.args[0].clone(), ctx.cwd) {
+                .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
+                .None => {},
+            }
+        }
         for a in r.args[1..] { if git { given.push(a.clone()); size += a.len() + 3; continue }; if real { given.push(bloody_arg(with, a)); size += a.len() + 3; continue }; given.push(if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
         let exe = ""
         if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { exe = e } else {
-            given = batch(with.sh, r.args[0], ctx.cwd, given) ?? fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" }
-            exe = shell_of_windows(ctx.sh)
+            let batched = batch(with.sh, r.args[0], ctx.cwd, given.clone())
+            match batched {
+                .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
+                .None => {
+                    if sheb_exe == "" { fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" } }
+                    exe = sheb_exe.clone()
+                    let all: Vec<str> = []
+                    for x in sheb_head.clone() { all.push(x.clone()) }
+                    for x in given.clone() { all.push(x.clone()) }
+                    given = all
+                },
+            }
         }
         if size > 25_000 { fail Skip { why: "more words than a program can take" } }
         let vars = with_vars(base, r.env)
@@ -1775,16 +1940,36 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let fast = ctx.sh.mode == "quick"
     let git = false
     let real = false
-    if find_exe(ctx.sh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
+    let lsh = ctx.sh.clone()
+    for e in env.clone() { if e.starts_with("PATH=") { lsh.direct = with_vars(ctx.sh.direct, [e.clone()]) } }
+    if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
+    let sheb_exe = ""
+    let sheb_head: Vec<str> = []
+    if !(find_exe(lsh, args[from], ctx.cwd) is .Some(_)) && !(batch(lsh, args[from], ctx.cwd, []) is .Some(_)) {
+        match find_shebang(lsh, args[from].clone(), ctx.cwd) {
+            .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
+            .None => {},
+        }
+    }
     for a in args[from + 1..] {
         if git { given.push(a.clone()); continue }
         if real { given.push(bloody_arg(ctx, a)); continue }
         if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
     }
     let exe = ""
-    if find_exe(ctx.sh, args[from], ctx.cwd) is .Some(e) { exe = e } else {
-        given = batch(ctx.sh, args[from], ctx.cwd, given) ?? fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" }
-        exe = shell_of_windows(ctx.sh)
+    if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { exe = e } else {
+        let batched = batch(lsh, args[from], ctx.cwd, given.clone())
+        match batched {
+            .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
+            .None => {
+                if sheb_exe == "" { fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" } }
+                exe = sheb_exe.clone()
+                let all: Vec<str> = []
+                for x in sheb_head.clone() { all.push(x.clone()) }
+                for x in given.clone() { all.push(x.clone()) }
+                given = all
+            },
+        }
     }
     if of_bloody(ctx.sh, exe) { g.bloody = true }
     if input.data.len() > FEED_MOST { fail Skip {} }
@@ -1792,7 +1977,7 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let size: u64 = 0
     for a in given { size += a.len() + 3; c.args.push(a.clone()) }
     if size > 25_000 { fail Skip {} }
-    if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) }
+    if git { c.args = []; c.raw_win_args = .Some(if exe == ctx.sh.own { own_args(given) } else { unix_args(given) }) } else if is_batch(ctx.sh, exe, given) { c.args = []; c.raw_win_args = .Some(std.text.join(given.clone(), " ")) }
     c.cwd = ctx.cwd.replace("/", "\\")
     let vars = with_vars(ctx.sh.direct, env)
     if exe == ctx.sh.own { vars = with_vars(vars, ["BLOODSH_NOBASH=1", "BLOODSH_MSYS_ARGV=0"]) }
@@ -1949,7 +2134,15 @@ priv fn in_folder(path: str) needs { std.sys.Fs, Info } fails { Skip } { if kind
 priv fn target(ctx: Ctx, f: str) -> str needs { std.sys.Fs, Info } fails { Skip } {
     if f.len() == 0 || f.ends_with("/") || has_star(std.bytes.of_str(f)) { fail Skip { why: "a redirect to a place of this kind" } }
     let path = winpath(ctx, f) catch { Skip { .. } => fail Skip { why: "a redirect to a place of this kind" } }
-    if !plain_name(path) || kind_at(path)? == 'd' { fail Skip { why: "a redirect to a place of this kind" } }
+    if !plain_name(path) { fail Skip { why: "a redirect to a place of this kind" } }
+    let at = try { kind_at(path.clone())? } catch { _ => 0u8 }
+    if at == 'd' { fail Skip { why: "a redirect to a place of this kind" } }
+    if at == 0u8 {
+        // Not usable as it stands. MSYS2 opens `name.exe` when `name` itself is not there, so `> x` writes x.exe.
+        let exe = "$path.exe"
+        if (try { kind_at(exe.clone())? } catch { _ => 0u8 }) == 'f' { in_folder(exe.clone())?; return exe }
+        fail Skip {}
+    }
     in_folder(path)?
     path
 }

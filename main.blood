@@ -24,7 +24,7 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          the shape of each command, never its text. --clear empties that log
   --quick                skips extra Bash compatibility checks for speed
   --strict-nobash        never starts Git Bash; what only Bash can do is an error:
-                         signal traps, >(...), background &, getopts
+                         signal traps, >(...), background &
   -c "command"           runs one command like bash.exe -c (bloodsh-sh.exe starts faster);
                          --compact, --quick and --strict-nobash go in front of it
   --compact              with -c: shorter lists of files and matches
@@ -112,6 +112,7 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         sh.refused = refused_path(own_vars(), "")
         sh.settings = settings_line(is_on("BLOODSH_QUICK", "quick", quick_flag), false, bloody_on, true)
     }
+    if sh.mode == "only" && sh.own == "" { sh.own = own_shell() }
     if bloody_on { sh.bloody = true; sh = bloody_first(sh) }
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0

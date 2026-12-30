@@ -883,6 +883,13 @@ pub fn upper_cmp(a: str, b: str) -> Ordering {
 
 /// Runs one of our own commands over a list of files.
 pub fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if is_shell(run[0]) && run.len() > 1 && run[1] == "-c" && ctx.sh.own != "" {
+        // Our own shell for `sh -c` here, as strict as this one: no Bash starts for it either.
+        let args: Vec<str> = [ctx.sh.own.clone(), "--strict-nobash"]
+        for a in run[1..] { args.push(a.clone()) }
+        for f in files { args.push(f.clone()) }
+        return spawn_keep(ctx, ctx.sh.own.clone(), args, std.bytes.Bytes.new(), .None, tag)?
+    }
     // `find` and `xargs` inside each other are for Bash.
     if !can_repeat(run[0]) { fail Skip {} }
     let args = run.clone()
@@ -893,7 +900,7 @@ pub fn over_files(ctx: Ctx, run: Vec<str>, files: Vec<str>, quiet: bool, tag: st
 
 /// Runs a command once for each file, its name in place of `mark`. The code is 1 if any was not 0.
 pub fn for_each(ctx: Ctx, run: Vec<str>, mark: str, files: Vec<str>, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    if run[0].contains(mark) || !can_repeat(run[0]) { fail Skip {} }
+    if run[0].contains(mark) || (!can_repeat(run[0]) && !(is_shell(run[0]) && run.len() > 1 && run[1] == "-c" && ctx.sh.own != "")) { fail Skip {} }
     let out = std.bytes.Bytes.new()
     let code: u64 = 0
     for f in files {

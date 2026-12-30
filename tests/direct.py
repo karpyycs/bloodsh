@@ -1,13 +1,14 @@
 """Programs started without Bash must get the same words, folder and settings, and answer the same."""
 import json, os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Baselines, Later, Mcp, stats_rows, temp_dir
+from mcp_client import Baselines, Later, Mcp, fixture_of, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
 d = temp_dir('bloodsh-direct-')
+FIX = {}
 def put(p, s):
-    os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True); open(os.path.join(d, p), 'w', encoding='utf-8', newline='\n').write(s)
+    FIX[p] = s; os.makedirs(os.path.dirname(os.path.join(d, p)), exist_ok=True); open(os.path.join(d, p), 'w', encoding='utf-8', newline='\n').write(s)
 put('say.py', 'import sys, os\nprint(ascii(sys.argv), os.getcwd())\nprint("err", file=sys.stderr, flush=True)\n')
 put('code.py', 'import sys\nsys.exit(int(sys.argv[1]))\n')
 put('in.py', 'import sys\nprint(repr(sys.stdin.read()))\n')
@@ -21,7 +22,7 @@ C += [f'python code.py {n}' for n in (0, 1, 2, 3, 127, 255)]  # Bash calls 256 a
 C += ['python say.py 2>&1', 'python say.py 2>/dev/null', 'python say.py >/dev/null', 'python say.py > /dev/null 2>&1', 'python in.py', 'python nope.py', 'python -c "print(1)"', "python -c 'import sys; print(sys.version_info[0]); print(2 * 3)'", 'python -c "\nimport os\nprint(os.sep, 7 // 2)\n"',
       'cd "sub dir" && python say.py', 'cd nope && python say.py', 'cd "sub dir"; python say.py', 'cd .. && python say.py', 'python say.py && echo x', 'python say.py | head -1', 'python say.py; echo $?', '! python code.py 0', 'X=1 python say.py', 'python -m unittest discover tests 2>&1 | grep OK', 'python -c "import os; print(sorted(k for k in os.environ if k.upper() in (\'HOME\', \'PATH\', \'TEMP\', \'USERPROFILE\', \'MSYSTEM\')))"', 'python -c "import os; print(os.path.normcase(os.environ[\'HOME\']))"', 'python -c "import shutil; print(shutil.which(\'git\'), shutil.which(\'sed\'))"', 'python3 say.py a', 'py -c "print(1)"',
       'git log --oneline --format=%s', 'git show HEAD:say.py', 'git nope', 'git add say.py', 'git commit -m "none"', 'git config user.name', 'git checkout -b x/y', 'git branch', 'git diff --stat', 'git rev-parse --show-toplevel', 'git config --global --list | wc -l', 'cargo --version', 'node -v', 'git stash', 'nosuchprogram a']
-bad = []; base = Baselines('direct', temp=d)
+bad = []; base = Baselines('direct', temp=d, fixture=fixture_of(FIX))
 def pair(c):
     run = lambda m: lambda: m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
     # Those of git see and change the one folder both share, so Bash always has its turn there.

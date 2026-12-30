@@ -13,13 +13,23 @@ patch=$PWD/tools/awk.patch
 # end of PATH, and the rest are what --bloody prefers. bsort ships as `bloody/sort.exe`: in --bloody
 # mode the write path starts it as a Windows program of ours (of_bloody), with words as written.
 # bterm (a terminal), bdev and blood-tools are not PATH tools.
-# Each entry is the app folder, its entry, and the name it ships under.
-bloody_tools="bgrep:bgrep.main:rg bawk2:bawk2.main:awk bjq:bjq.main:jq bsed:bsed.main:bloody/sed bdiff:bdiff.main:bloody/diff bwc:bwc.main:bloody/wc bdu:bdu.main:bloody/du bfd:bfd.main:bloody/fd bbat:bbat.main:bloody/bat bcsv:bcsv.main:bloody/bcsv btoml:btoml.main:bloody/btoml bsqlite:bsqlitecli.main:bloody/sqlite3 blood-sd:blood_sd.main:bloody/sd blood-loc:blood_loc.main:bloody/loc bfzf:bfzf.main:bloody/fzf bmd:bmd.main:bloody/bmd bbench:bbench.main:bloody/bbench bproto:bproto.main:bloody/bproto bpm:bpm.main:bloody/bpm bhash:bhash.main:bloody/bhash bsort:bsort.main:bloody/sort"
+# Each entry is the app folder, its entry, and the name it ships under: see tools/manifest.txt, so that
+# editing this script never invalidates the cached tools, and one new entry builds only that one tool.
+bloody_tools=$(cat tools/manifest.txt)
+missing=
 for t in $bloody_tools; do
+  [ -f "$(cygpath -m "$PWD/tools/${t##*:}.exe")" ] || missing="$missing $t"
+done
+# Missing tools build four at a time: they are small, and the PC is not fought over.
+pids=; n=0
+for t in $missing; do
   entry=${t#*:}; entry=${entry%%:*}
   out=$(cygpath -m "$PWD/tools/${t##*:}.exe")
-  [ -f "$out" ] || (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}/apps/${t%%:*}" && blood build $entry -o "$out")
+  (cd "${BLOOD_SRC:?set BLOOD_SRC to a Blood checkout}/apps/${t%%:*}" && blood build $entry -o "$out") &
+  pids="$pids $!"; n=$((n + 1))
+  if [ $n -ge 4 ]; then for p in $pids; do wait $p || exit 1; done; pids=; n=0; fi
 done
+for p in $pids; do wait $p || exit 1; done
 rm -f bloodsh-setup.exe
 # A new PC has none of the window library yet.
 (cd setup && blood pkg fetch && blood build setup.main -o ../bloodsh-setup.exe)
@@ -39,10 +49,12 @@ python tests/e2e.py & pids="$pids $!"
 python tests/sandbox.py & pids="$pids $!"
 python tests/shell_shim.py life stdin command_lines with_mcp & pids="$pids $!"
 all_done
+# The rest of the shell tests in four shards of about the same length (timed locally): natively alone,
+# variables with git_in, the middleweight parts, and the quick ones with sudden_end.
 python tests/shell_shim.py natively & pids="$pids $!"
-python tests/shell_shim.py variables & pids="$pids $!"
-python tests/shell_shim.py sudden_end & pids="$pids $!"
-python tests/shell_shim.py not life stdin command_lines with_mcp natively variables sudden_end & pids="$pids $!"
+python tests/shell_shim.py variables git_in & pids="$pids $!"
+python tests/shell_shim.py strict answers inner quotes order & pids="$pids $!"
+python tests/shell_shim.py sudden_end own_rg allowed refused bloody win_argv diffs archives jq_in scripts claude & pids="$pids $!"
 all_done
 # Each part starts thousands of programs: together they fill the PC, one after another they take minutes.
 python tests/direct.py & pids="$pids $!"

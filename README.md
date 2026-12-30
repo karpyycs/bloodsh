@@ -42,35 +42,45 @@ python tests/speed.py            # the quick two-way version: Git Bash against M
 
 ### In the harnesses, with a mock LLM (zero API cost)
 
-Part B of the bench drives the real opencode, Claude Code and DSH binaries against a tiny local mock LLM server that answers in under a millisecond, so no API key or network is involved and wall time is harness overhead plus tool execution only. The mock replays one fixed repo inspection: list the files, grep for TODOs, read the first 40 lines of the README, check `git status` and the last 5 commits, and diff two slices of the README. Medians of 3 runs; "turns" are LLM calls and "tool bytes" are the tool output handed back to the model. Configs are isolated in temp homes (`XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `DSH_HOME`), so your real settings are never touched.
+Part B of the bench drives the real opencode, Claude Code, DSH and Pi binaries against a tiny local mock LLM server that answers in under a millisecond, so no API key or network is involved and wall time is harness overhead plus tool execution only. The mock replays one fixed repo inspection: list the files, grep for TODOs, read the first 40 lines of the README, check `git status` and the last 5 commits, and diff two slices of the README. Medians of 3 runs; "turns" are LLM calls and "tool bytes" are the tool output handed back to the model. Configs are isolated in temp homes (`XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `DSH_HOME`, `--agent-dir` for Pi), so your real settings are never touched.
 
 opencode v2.7.0:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 3139 | 7 | 11890 | yes |
-| bloodsh Shell only | 1911 | 7 | 11890 | yes |
-| Shell + `full_codemode` | 1376 | 2 | 12541 | yes |
-| bloodsh MCP only (`run_batch`) | 1204 | 2 | 9696 | yes |
-| Shell + MCP (`run` x6) | 1665 | 7 | 9514 | yes |
+| No bloodsh | 3293 | 7 | 12159 | yes |
+| bloodsh Shell only | 1907 | 7 | 12159 | yes |
+| Shell + `full_codemode` | 1369 | 2 | 12838 | yes |
+| bloodsh MCP only (`run_batch`) | 1215 | 2 | 9849 | yes |
+| Shell + MCP (`run` x6) | 1606 | 7 | 9668 | yes |
 
 Claude Code 2.1.358:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh | 1920 | 7 | 11892 | yes |
-| bloodsh Shell only | 585 | 7 | 11892 | yes |
-| Shell + MCP (`run_batch`) | 314 | 2 | 9696 | yes |
+| No bloodsh | 2090 | 7 | 12153 | yes |
+| bloodsh Shell only | 582 | 7 | 12153 | yes |
+| Shell + MCP (`run_batch`) | 373 | 2 | 9849 | yes |
 
 DSH 0.4.0-rc.1:
 
 | config | wall ms | LLM turns | tool bytes | Git Bash started? |
 |---|---|---|---|---|
-| No bloodsh (pwsh) | 4302 | 7 | 15428 | no |
-| bloodsh Shell plugin | 3158 | 7 | 11281 | no |
-| Shell + MCP (`run_batch`) | 1418 | 2 | 7129 | yes |
+| No bloodsh (pwsh) | 4406 | 7 | 15548 | no |
+| bloodsh Shell plugin | 3181 | 7 | 11396 | no |
+| Shell + MCP (`run_batch`) | 1538 | 2 | 7104 | yes |
 
-How to read these: the scripted choices are one shell call at a time (7 turns), one Code Mode `execute` running all 6 checks in parallel with `Promise.all` (2 turns), one MCP `run_batch` (2 turns), and for opencode's Shell + MCP row, six single MCP `run` calls to show that path (a model may batch there too). Batching is what cuts turns from 7 to 2; MCP compacting is what cuts the bytes (11890 down to 9696 for opencode), while Code Mode's JSON-wrapped results make its bytes slightly higher (12541) even though it is faster. Wall time includes each harness starting up (about 1-2 s for opencode's standalone server), which compresses the differences next to the direct table; DSH, whose default is PowerShell, shows the plainest before/after. Shell-only still pays harness startup, but it is well ahead of no bloodsh now: Claude Code 585 ms against 1920 ms, and OpenCode 1911 ms against 3139 ms (the named-PWD wrapper and the in-process git and jq runs are part of that). "Git Bash started?" only says a Git `bash.exe` process appeared during the run (harnesses snapshot their shell at startup, and bloodsh keeps a warm Git Bash pool for fallbacks); it does not mean the commands ran in Git Bash.
+Pi 1.12.0:
+
+| config | wall ms | LLM turns | tool bytes | Git Bash started? |
+|---|---|---|---|---|
+| No bloodsh | 1989 | 7 | 12159 | yes |
+| bloodsh Shell only | 476 | 7 | 12159 | no |
+| Shell + MCP codemode (`run_batch`) | 560 | 2 | 7095 | yes |
+| Shell + MCP direct (`run` x6) | 611 | 7 | 9668 | yes |
+| Shell + MCP direct (`run_batch`) | 569 | 2 | 7047 | yes |
+
+How to read these: the scripted choices are one shell call at a time (7 turns), one Code Mode `execute` running all 6 checks in parallel with `Promise.all` (2 turns), one MCP `run_batch` (2 turns), and for opencode's and Pi's Shell + MCP rows, six single MCP `run` calls to show that path (a model may batch there too). Pi offers MCP tools in two ways: inside its built-in `codemode` sandbox (its default exposure, as installed by bloodsh-setup; the bench calls `tools.mcp__bloodsh__run_batch` there) or as top-level `mcp__bloodsh__run` tools with `direct` exposure. Batching is what cuts turns from 7 to 2; MCP compacting is what cuts the bytes (12159 down to 9849 for opencode), while Code Mode's JSON-wrapped results make its bytes slightly higher (12838) even though it is faster. Wall time includes each harness starting up (about 1-2 s for opencode's standalone server), which compresses the differences next to the direct table; DSH, whose default is PowerShell, shows the plainest before/after. Shell-only still pays harness startup, but it is well ahead of no bloodsh now: Claude Code 582 ms against 2090 ms, OpenCode 1907 ms against 3293 ms, and Pi 476 ms against 1989 ms with no Git Bash started at all (the named-PWD wrapper and the in-process git and jq runs are part of that). "Git Bash started?" only says a Git `bash.exe` process appeared during the run (harnesses snapshot their shell at startup, bloodsh keeps a warm Git Bash pool for fallbacks, and a cold MCP server probes for Git Bash once at startup); it does not mean the commands ran in Git Bash.
 
 ## Install
 
@@ -101,7 +111,7 @@ Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to your app. 
 
 DSH has no setting for its shell, so it gets a small plugin, `~/.bloodsh/dsh`. Each agent that had the `pwsh` tool has `bash` instead, and those without a shell still have none. Restart DSH after installing or removing it. DSH's sandbox stays on, and Git Bash can't start inside it. What bloodsh can't do by itself is refused there, and DSH offers to ask you for a run without the sandbox. That includes Git's own `perl` (but not `tar`, `gzip` or `zstd`: those run in-process now, with no program to start). Agents with DSH's persistent terminal, like its Minimal preset, keep PowerShell.
 
-They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell.
+They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell. Claude Code's Shell setting (`~/.claude/settings.json`) powers both the Claude Code CLI and Claude Desktop's Code tab, while the Claude Desktop chat app only supports MCP.
 
 In milliseconds, in this repo (`python tests/bench.py --direct`, median of 7 after a warm-up):
 
@@ -150,15 +160,15 @@ The Settings tab has the same as Start and Stop buttons. Two times it helps:
 With `--strict-nobash` bloodsh never starts Git Bash. What it can't do itself ends with an error that says why, and exit code 199 (2 for a syntax error):
 
 ```
-bloodsh (--strict-nobash): unsupported builtin: getopts (set BLOODSH_NOBASH=0 to allow Git Bash)
+bloodsh (--strict-nobash): trap INT (set BLOODSH_NOBASH=0 to allow Git Bash)
 ```
 
 It's off unless you turn it on: with the flag, with `BLOODSH_NOBASH=1`, or with No-Bash mode in the Settings tab. `BLOODSH_NOBASH=0` beats all of them.
 
-- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing.
+- Works without Bash: pipes, loops, functions, `$(...)` with any program in it, `sleep`, `timeout` (also `timeout 0.5`), `$SHELL`, and Bash's own errors and exit codes for things like a command that isn't there or `cd` into nothing. `env -u NAME KEY=VAL cmd`, `getopts`, `mapfile`, `type`, `time`, `set -x`, redirect-only steps (`> file`), `$BASH_SOURCE`, array transforms (`${a[@]/p/r}` and friends) and `.cmd` words containing `=` work too.
 - Bash's own syntax works too: `(( i++ ))`, `for ((i=0; i<9; i++))`, indexed arrays with all their forms (`${a[@]:1:2}`, `${a[-1]}`, `a[5]=x`, `a+=(y)`), `${x:0:3}`, `[[ $x =~ ^v([0-9]+) ]]` with `BASH_REMATCH`, `[[:alpha:]]` and `[a-z]*` in patterns, `PIPESTATUS` and `$BASH_VERSION`, associative arrays (`declare -A`, `${m[key]}`, `${!m[@]}`, `[[ -v m[key] ]]`) and `trap … EXIT`.
-- Tools that come with Git, like `perl` and `ssh`, are started directly. `tar`, `gzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below). Read-only `git` (`status`, `rev-parse`, `branch`, `log`, `ls-files`, `diff`) and the everyday `jq` subset run in-process too; anything they cannot do exactly goes to the real program.
-- Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&` and `getopts`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
+- Tools that come with Git, like `perl` and `ssh`, are started directly. `tar`, `gzip`, `xz`, `zip`/`unzip` and friends and `diff` mostly are not: they run in-process first (see Bloody mode below). Read-only `git` (`status`, `rev-parse`, `branch`, `log`, `ls-files`, `diff`) and the everyday `jq` subset run in-process too; anything they cannot do exactly goes to the real program.
+- Only real Bash can: signal traps (`trap … INT`), `>(...)`, background jobs with `&`. `<(...)` works as the input of a command (`< <(...)`) and as a file for `diff`, `comm`, `grep`, `sort`, `awk`, `cat` and others that only read it; what is in it runs to its end first. In No-Bash mode `bash x.sh`, `sh -c "..."` and `./x.sh` scripts run in bloodsh's own shell. Regular expressions and `[...]` on text beyond ASCII need it too.
 - Piped input can be any size when a program reads it, like `sed`, `awk`, `grep`, `sort` or `python`. For `read` and `$(...)` it's 4 MB at most.
 - Claude Code works with it, but starts without its snapshot of your aliases and functions: only Bash can make that.
 - It takes the shortcuts of `--quick`, and a login shell (`-lc`) doesn't read your profile.
@@ -171,7 +181,7 @@ With `--bloody` bloodsh still answers with its own built-ins first, but wherever
 
 Bundled, as `tools/bloody/<name>.exe` (plus `rg` and `awk` where they already were): `jq`, `sed`, `diff`, `wc`, `du`, `fd`, `bat`, `bcsv`, `btoml`, `sqlite3`, `sd`, `loc`, `fzf`, `bmd`, `bbench`, `bproto`, `bpm`, `bhash` and `sort` (bsort), all built from [Blood](https://github.com/anomalyco/blood)'s apps. One honest exception: `grep` stays bloodsh's own search (bgrep as `grep` does not keep grep's output bytes). `sort` is bloodsh's own in-process sort first, and `bsort` as `bloody/sort.exe` where that declines (in `--bloody` mode only; without it Git's sort answers). `bhash` hashes BLAKE3 by default and SHA-256 with `--sha256`; there is no md5 or sha1 in it (bloodsh's own `md5sum`/`sha1sum`/`sha256sum`/`sha512sum` answer in-process, and a skipped `sha256sum` remaps to `bhash --sha256` in bloody mode). `bloodsh --stats` counts commands that ran via a bundled Blood tool and shows the count when it is above zero.
 
-Some commands need no flag at all: `diff` runs in-process (Blood's `pkg/diff`) for the normal and unified formats, `-q`, `-i`, `-b`, `-w` and `-B`, and `tar`, `gzip`, `gunzip`, `zcat`, `zstd`, `unzstd` and `zstdcat` run in-process with `pkg/tar` and `std.compress` — archives and compression without starting Git's MSYS2 programs, which also means they work inside DSH's Low-integrity sandbox where those programs cannot start. Forms outside those sets fall back to the bundled tool in `--bloody` mode and to Git's otherwise.
+Some commands need no flag at all: `diff` runs in-process (Blood's `pkg/diff`) for the normal and unified formats, `-q`, `-i`, `-b`, `-w` and `-B`, and `tar`, `gzip`, `gunzip`, `zcat`, `zstd`, `unzstd`, `zstdcat`, `xz`, `unxz` and `xzcat` (including `tar -J`) run in-process with `pkg/tar`, `std.compress` and `pkg/xz`, while `zip` (`-r`/`-q`/`-j`/`-0`) and `unzip` (`-l`/`-p`/`-q`/`-o`/`-d`, member filters; members with `..` or absolute paths are refused before anything is written) run in-process with `pkg/zip` — archives and compression without starting Git's MSYS2 programs, which also means they work inside DSH's Low-integrity sandbox where those programs cannot start. Forms outside those sets fall back to the bundled tool in `--bloody` mode and to Git's otherwise.
 
 `bloodsh-setup.exe` packs what it installs as one gzip member (the `BLOODSH2` trailer), roughly halving its size compared with the uncompressed payload; the older uncompressed (`BLOODSH1`) packing is still read.
 
@@ -191,8 +201,8 @@ version:  0.8.0
 source:   shell
 settings: quick, nobash
 exit:     199
-reason:   unsupported builtin: getopts
-shape:    getopts <arg>
+reason:   trap INT
+shape:    trap <arg>
 ```
 
 It never holds your command, only its shape: common program names and Bash's own signs. Arguments, variables, paths, URLs and everything in quotes are left out, and a program that isn't a common one is `<cmd>`. It keeps the last 200, nothing leaves your PC by itself, and `BLOODSH_REFUSED_LOG=off` turns it off.

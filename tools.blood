@@ -6,8 +6,8 @@ namespace bloodsh
 pub enum Feed { None, Pipe, File }
 
 /// Read-only programs from Git's `usr\bin` that can run as they are.
-const PROGRAMS: [str; 51] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
-const OWN: [str; 35] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "trap"]
+const PROGRAMS: [str; 56] = ["base64", "xxd", "column", "file", "realpath", "readlink", "whoami", "date", "uname", "id", "ls", "sort", "sed", "awk", "gawk", "tr", "od", "cut", "head", "tail", "nl", "stat", "basename", "dirname", "diff", "cmp", "comm", "du", "md5sum", "sha1sum", "sha256sum", "sha512sum", "tar", "gzip", "gunzip", "zcat", "zstd", "unzstd", "zstdcat", "xz", "unxz", "xzcat", "zip", "unzip", "rev", "tac", "paste", "join", "fold", "expand", "seq", "grep", "find", "uniq", "wc", "jq"]
+const OWN: [str; 40] = ["eval", "source", ".", "hash", "typeset", "shopt", "alias", "unalias", "pwd", "env", "printenv", "set", "unset", "exit", "return", "shift", "which", "command", "sleep", "cd", "break", "continue", "echo", "cat", "true", "false", ":", "xargs", "rg", "git", "read", "[", "test", "printf", "trap", "getopts", "mapfile", "readarray", "type", "time"]
 
 pub fn known(name: str) -> bool {
     for p in PROGRAMS { if p == name { return true } }
@@ -566,7 +566,7 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
     }
     if size > 30_000 { fail Skip {} }
     c.cwd = ctx.cwd.clone()
-    c.env = .Some(ctx.sh.direct.clone())
+    c.env = .Some(if exe == ctx.sh.own && ctx.sh.own != "" { own_env(ctx) } else { ctx.sh.direct.clone() })
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
     c.timeout_ns = ctx.until - now
@@ -599,6 +599,18 @@ priv fn lossy_bytes(b: std.bytes.Bytes) -> str {
     std.sys.decode_utf8_lossy(b.view_of().to_vec())
 }
 
+/// The environment for our own shell: as strict as this one, and reading its words as Windows wrote them.
+priv fn own_env(ctx: Ctx) -> Vec<str> {
+    let vars: Vec<str> = []
+    for v in ctx.sh.direct.clone() {
+        let up = std.text.ascii_upper_str(v.split("=")[0].clone())
+        if up != "BLOODSH_MSYS_ARGV" && up != "BLOODSH_NOBASH" { vars.push(v.clone()) }
+    }
+    vars.push("BLOODSH_MSYS_ARGV=0")
+    vars.push("BLOODSH_NOBASH=1")
+    vars
+}
+
 /// Runs `exe` with `args` keeping its stderr and exit code, as `program` would but without sending a
 /// speaking program away. Used where the program's own words are the answer (jq, sed, a script):
 /// in strict mode there is no Bash to send it to.
@@ -618,7 +630,7 @@ pub fn spawn_keep(ctx: Ctx, exe: str, args: Vec<str>, input: std.bytes.Bytes, fe
     }
     if size > 30_000 { fail Skip {} }
     c.cwd = ctx.cwd.clone()
-    c.env = .Some(ctx.sh.direct.clone())
+    c.env = .Some(if exe == ctx.sh.own && ctx.sh.own != "" { own_env(ctx) } else { ctx.sh.direct.clone() })
     let now = std.sys.Clock.now()
     if now >= ctx.until { fail Skip { late: true } }
     c.timeout_ns = ctx.until - now
@@ -710,7 +722,7 @@ priv fn boxed(ctx: Ctx, c: std.sys.Command, log: str, input: std.bytes.Bytes, fe
     let run = Info.row(0, std.bytes.of_str(if feeds { "|" } else { "" }), std.bytes.of_str("=$log.out"), std.bytes.of_str("=$log.err"))
     if run == 0 { fail Skip {} }
     let line = if c.raw_win_args is .Some(l) { "\"${c.program}\" $l" } else { std.sys.win_build_command_line(c.program, c.args) }
-    Info.add(run, std.bytes.of_str(c.program), std.bytes.of_str(line), std.bytes.of_str(ctx.cwd.replace("/", "\\")), std.sys.win_build_env_block(ctx.sh.direct), 0)
+    Info.add(run, std.bytes.of_str(c.program), std.bytes.of_str(line), std.bytes.of_str(ctx.cwd.replace("/", "\\")), std.sys.win_build_env_block(c.env.clone() ?? ctx.sh.direct.clone()), 0)
     let code = std.buf.filled<u64>(1, 1)
     let on = Info.go(run, input.view_of()) != 0
     let now = std.sys.Clock.now()

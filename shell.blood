@@ -319,7 +319,8 @@ pub fn windows_paths(cmd: str) -> str {
 pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
     let begun = std.sys.Clock.now()
     let job = asked.clone()
-    job.cmd = windows_paths(asked.cmd)
+    // Git's Bash drops a `\r` from the text of a command, scripts included.
+    job.cmd = windows_paths(asked.cmd).replace("\r", "")
     // Without a folder it runs where bloodsh does.
     if job.cwd == "" { job.cwd = sh.home.clone() }
     // One plain program is not for `quick`, except a `git` that only looks.
@@ -380,6 +381,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     if own is .Some(d) {
         c = std.sys.command(d.exe)
         c.args = d.args.clone()
+        if is_batch(sh, d.exe, d.args) { c.args = []; c.raw_win_args = .Some(std.text.join(d.args.clone(), " ")) }
         c.cwd = d.cwd.clone()
         c.env = .Some(sh.direct.clone())
         long = false

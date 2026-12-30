@@ -274,7 +274,8 @@ priv fn refuse(c: Call, why: str, code: u64, vars: str, cwd: str, cmd: str) need
 priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm, Door } {
     let none = std.bytes.of_str("")
     let cwd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 0, c.dir)))
-    let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd)))
+    // Git's Bash drops a `\r` from the text of a command, scripts included.
+    let cmd = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(part_of(c, 1, c.cmd))).replace("\r", "")
     let often = false
     let strict = asked(c, ASK_NOBASH)
     let (sh_o, text) = shell_for(part_of(c, 2, c.vars), all, mut often)
@@ -283,7 +284,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
     sh.strict = strict
     sh.bloody = asked(c, ASK_BLOODY)
     if sh.bloody { sh = bloody_first(sh) }
-    if strict { sh.own = own_shell() }
+    if strict || asked(c, ASK_ONLY) { sh.own = own_shell() }
     sh.split = !asked(c, ASK_MERGED)
     sh.typed = asked(c, ASK_TYPED)
     sh.big = asked(c, ASK_BIG)
@@ -338,7 +339,7 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             let .Some(d) = r.own else { let_bash(c); return }
             if asked(c, ASK_FED) { refuse(c, "piped stdin for ${d.exe}", 199, text, cwd, job.cmd); return }
             let vars = std.sys.win_build_env_block(as_from_bash(sh, text, cwd, d))
-            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(std.sys.win_build_command_line(d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
+            Door.answer(c.client, SAY_RUN + (if d.quiet { 256 } else if d.merge { 512 } else { 0 }), 0, std.bytes.of_str(d.exe), std.bytes.of_str(plain_line(sh, d.exe, d.args)), std.bytes.of_str(d.cwd.replace("/", "\\")), vars, none, none, none)
         },
         .Whole | .Rest => {
             if strict { let why = if asked(c, ASK_BIG) && r.why.starts_with("piped stdin") { "more than 4 MB of ${r.why}" } else { strict_why(job.cmd, r.why) }; refuse(c, why, code_for(why), text, cwd, job.cmd); return }

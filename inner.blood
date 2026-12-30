@@ -27,7 +27,9 @@ pub fn inner_of(ctx: Ctx, args: Vec<str>, st: State) -> Option<Inner> needs { st
         let b = std.bytes.Bytes.new()
         std.sys.Fs.read_into(path, mut b) catch { _ => fail Skip { why: "source ${words[0]}" } }
         if std.bytes.find_byte(b.view_of(), 0, b.len(), 0) < b.len() { fail Skip { why: "source of what is no text: ${words[0]}" } }
-        i.text = std.bytes.Bytes.into_str(move b) catch { _ => fail Skip { why: "source of what is no text: ${words[0]}" } }
+        let t = std.bytes.Bytes.into_str(move b) catch { _ => fail Skip { why: "source of what is no text: ${words[0]}" } }
+        // As with a command from outside: Git's Bash drops a `\r` from a sourced file's text.
+        i.text = t.replace("\r", "")
         i.file = path
         i.name = words[0].clone()
         if words.len() > 1 { i.args = .Some(words[1..].to_vec()) }

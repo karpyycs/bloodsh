@@ -198,7 +198,7 @@ fn look(mut s: State, pictures: Vec<ui.ImageId>) -> bool needs { Win, std.sys.En
     let git = has_git()
     let on: Vec<bool> = []
     for x in SETTINGS { on.push(is_on(x.file)) }
-    let daemon = Win.daemon()
+    let daemon = Win.daemon(std.bytes.of_str("${target()}\\bloodsh.exe"))
     let same = git == s.git && on == s.on && daemon == s.daemon && rows.len() == s.rows.len() && using.len() == s.shells.len()
     if same { for i in 0..rows.len() { if rows[i].at != s.rows[i].at || rows[i].status != s.rows[i].status { same = false } } }
     if same { for i in 0..using.len() { if using[i].at != s.shells[i].at || using[i].status != s.shells[i].status { same = false } } }
@@ -238,7 +238,7 @@ fn act(mut s: State, msg: Msg) needs { Win, std.sys.Env, std.sys.Fs, std.sys.Pro
             } catch { e => { s.bad = true; e.why } }
         }
         .Daemon => {
-            let on = Win.daemon() == 0
+            let on = Win.daemon(std.bytes.of_str("${target()}\\bloodsh.exe")) == 0
             s.note = {
                 if on && !exists(shell_exe()) { put_files(s.pack)? }
                 set_daemon(on)?

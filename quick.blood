@@ -76,6 +76,10 @@ struct State {
     /// A step of this line ran via a bundled Blood tool.
     bloody_used: bool = false
     whole_pipe: bool = false
+    /// `set -x`: say each command before it runs.
+    xtrace: bool = false
+    /// How deep inside `$(...)` and `( )` the trace is: Bash repeats the first letter of `$PS4` that many times more.
+    xdeep: u64 = 0
     calm: u64 = 0
     /// How many loops we are in, and why it does not go on here: 1 `break`, 2 `continue`, 3 `exit`, 4 `return`.
     loops: u64 = 0
@@ -287,7 +291,7 @@ priv fn all_known(list: Vec<Chain>) -> bool {
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
-                if name == "git" {
+                if name == "env" { !env_runs(s) } else if name == "git" {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
@@ -331,7 +335,7 @@ priv fn scripts_known(ctx: Ctx, list: Vec<Chain>) -> bool needs { std.sys.Fs } {
         if s.write.len() > 0 || s.errs.len() > 0 || (s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "sed" && in_place(s)) { return false }
         let ok = match s.act {
             .Plain => if s.words.len() == 0 || s.call { true } else if fixed(s.words[0]) is .Some(name) {
-                if name == "git" {
+                if name == "env" { !env_runs(s) } else if name == "git" {
                     let all: Vec<str> = []
                     for w in s.words { all.push(fixed(w) ?? "?") }
                     git_reads(all)
@@ -370,6 +374,44 @@ priv fn all_known_ctx(ctx: Ctx, list: Vec<Chain>) -> bool needs { std.sys.Fs } {
     all_known(list) || scripts_known(ctx, list)
 }
 
+/// Whether `env` here starts a command of its own, so the write path and not `run_act` has it: with its flags and
+/// assignments told, what is left is a command to run in them. `env -i` with a command, and taking PATH away from
+/// one, stay refused here: which program such a command is cannot be told the way Bash tells it.
+pub fn env_runs(s: Step) -> bool {
+    if s.words.len() == 0 || (fixed(s.words[0]) ?? "") != "env" { return false }
+    let i: u64 = 1
+    let flags = true
+    let ignore = false
+    let pathless = false
+    while i < s.words.len() {
+        let w = s.words[i].clone()
+        let f = fixed(w.clone())
+        if flags && f is .Some(t) {
+            if t == "--" { flags = false; i += 1; continue }
+            if t == "-" || t == "-i" || t == "--ignore-environment" { ignore = true; i += 1; continue }
+            if t == "-u" || t == "--unset" {
+                if i + 1 < s.words.len() { if fixed(s.words[i + 1].clone()) is .Some(n) { if std.text.ascii_upper_str(n) == "PATH" { pathless = true } } }
+                i += 2; continue
+            }
+            if t.starts_with("-u") && !t.starts_with("--") { if std.text.ascii_upper_str(t[2..].clone()) == "PATH" { pathless = true }; i += 1; continue }
+            if t.starts_with("--unset=") { if std.text.ascii_upper_str(t[8..].clone()) == "PATH" { pathless = true }; i += 1; continue }
+            if t.len() > 1 && t.starts_with("-") { return false }
+        }
+        if f is .Some(t) {
+            let at = std.bytes.find_byte(std.bytes.of_str(t), 0, t.len(), '=')
+            if at > 0 && at < t.len() { flags = false; i += 1; continue }
+            return !ignore && !pathless
+        }
+        // A word that is not fixed: an assignment stands by its `NAME=` prefix, anything else is taken for the command.
+        let prefix = ""
+        for b in w.bits { if b is .Text { s, .. } { prefix.push(s.clone()) } else { break } }
+        let at = std.bytes.find_byte(std.bytes.of_str(prefix), 0, prefix.len(), '=')
+        if at > 0 { flags = false; i += 1; continue }
+        return !ignore && !pathless
+    }
+    false
+}
+
 priv fn known_bits(bits: Vec<Bit>) -> bool {
     for b in bits { if b is .Run { list, file, .. } { if file || !all_known(list) { return false } } }
     true
@@ -398,6 +440,15 @@ priv fn uses(list: Vec<Chain>, mut reads: Vec<str>, mut sets: Vec<str>) {
                 if name == "continue" { sets.push("/go") }
                 if name == "read" {
                     for w in s.words[1..] { sets.push(fixed(w) ?? "?") }
+                }
+                if name == "getopts" {
+                    reads.push("OPTIND"); reads.push("OPTARG"); reads.push("__bloodsh_getopts")
+                    sets.push("OPTIND"); sets.push("OPTARG"); sets.push("__bloodsh_getopts")
+                    if s.words.len() > 2 { sets.push(fixed(s.words[2]) ?? "?") }
+                }
+                if name == "mapfile" || name == "readarray" {
+                    sets.push("/at"); sets.push("MAPFILE")
+                    if s.words.len() > 1 { sets.push(fixed(s.words[s.words.len() - 1]) ?? "?") }
                 }
             },
             .Group { body, .. } => uses(body, mut reads, mut sets),
@@ -573,7 +624,11 @@ pub fn ends_unset(ctx: Ctx, p: Pipe, why: str, mut st: State, mut out: std.bytes
     }
     for w in words { for b in w.bits { if b is .Run { .. } { return false } } }
     let number = name.byte(0) >= '0' && name.byte(0) <= '9'
-    if !number && name_at(std.bytes.of_str(name), 0) != name { return false }
+    let head = name.clone()
+    let k = std.bytes.find_byte(std.bytes.of_str(name), 0, name.len(), '[')
+    if k < name.len() { head = name[..k].clone() }
+    if !number && name_at(std.bytes.of_str(head), 0) != head { return false }
+    if k < name.len() && !(name.ends_with("]") && k + 1 < name.len() - 1) { return false }
     s.quiet = false
     s.merge = false
     grumble(complaint(ctx, st, s, "${if number { "$$" } else { "" }}$name: unbound variable")?, s, mut st, mut out)?
@@ -687,6 +742,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         let last = i + 1 == chain.pipes.len()
         if !last || p.flip { st.calm += 1 }
         if p.steps.len() == 1 {
+            let begun = if p.timed > 0 { std.sys.Clock.now() } else { 0u64 }
             if st.sure || holds_query(p) {
                 let before = st.clone()
                 let mark = out.len()
@@ -702,6 +758,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             if !last || p.flip { st.calm -= 1 }
             if st.leave != 0u8 { return }
             if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
+            if p.timed > 0 { let text = time_text(std.sys.Clock.now() - begun, p.timed); if st.piped { st.errs.push(text) } else { out.push_str(text) } }
             if last && gives_up(st, p) { st.leave = 3u8; return }
             continue
         }
@@ -711,6 +768,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
         // Each step of a pipeline has its own copy of the variables.
         let data = std.bytes.Bytes.new()
         let said = ""
+        let begun = if p.timed > 0 { std.sys.Clock.now() } else { 0u64 }
         for k in 0..p.steps.len() {
             let own = st.clone()
             own.loops = 0
@@ -741,6 +799,7 @@ priv fn run_chain(ctx: Ctx, chain: Chain, mut st: State, mut input: Input, tag: 
             if own.bloody_used { st.bloody_used = true }
             if k + 1 == p.steps.len() { st.each = each.clone(); st.code = if st.whole_pipe { worst } else { own.code } }
         }
+        if p.timed > 0 { said.push(time_text(std.sys.Clock.now() - begun, p.timed)) }
         if !last || p.flip { st.calm -= 1 }
         if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
         if said != "" { if st.strict { fail Skip {} }; if st.piped { st.errs.push(said) } else { out.push_str(said) } }
@@ -801,6 +860,16 @@ priv fn run_act(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool
         run_act(moved, s, mut st, mut input, sorted, tag, mut out)?
         return
     }
+    if s.act is .Plain && s.words.len() == 0 && s.input.len() > 0 && !s.here {
+        // A redirect on its own only checks that what it reads is there to read.
+        for w in s.input {
+            let text = one(ctx, w.bits, mut st, tag)?
+            if text == "/dev/null" { continue }
+            let path = winpath(ctx, text.clone()) catch { _ => continue }
+            std.sys.Fs.stat(path) catch { _ => { grumble(complaint(ctx, st, s, "$text: No such file or directory")?, s, mut st, mut out)?; if s.sets.len() == 0 { st.code = 1; return }; let shut = Input { data: std.bytes.Bytes.new(), feed: .Pipe }; run_open(ctx, s, mut st, mut shut, sorted, tag, mut out)?; st.code = 1; return } }
+        }
+        if s.sets.len() == 0 { st.code = 0; return }
+    }
     if s.input.len() > 0 {
         let text = one(ctx, s.input[0].bits, mut st, tag)?
         let data = std.bytes.Bytes.new()
@@ -852,6 +921,7 @@ priv fn run_open(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: boo
                 let own = st.clone()
                 own.loops = 0
                 own.apart = true
+                own.xdeep += 1
                 own.trap_exit = .None
                 run_list(ctx, body, mut own, mut input, tag, mut out)?
                 run_trap(ctx, mut own, mut input, mut out)
@@ -1122,6 +1192,318 @@ priv fn from_outside(ctx: Ctx, name: str) -> bool {
 }
 
 /// `set -euo pipefail`
+/// The time `time` answers with: `real` is the wall clock here; of process times we have nothing to give.
+pub fn time_text(ns: u64, mode: u8) -> str {
+    if mode == 2u8 {
+        let c = (ns + 5_000_000) / 10_000_000
+        let r = c % 100
+        return "real ${c / 100}.${if r < 10 { "0$r" } else { "$r" }}\nuser 0.00\nsys 0.00\n"
+    }
+    let ms = ns / 1_000_000
+    let secs = ms / 1000
+    let rem = ms % 1000
+    let rem3 = if rem < 10 { "00$rem" } else if rem < 100 { "0$rem" } else { "$rem" }
+    "\nreal\t${secs / 60}m${secs % 60}.${rem3}s\nuser\t0m0.000s\nsys\t0m0.000s\n"
+}
+
+/// A word as `set -x` shows it: plain when it is safe, quoted when it is not.
+priv fn trace_quote(w: str) -> str {
+    if w == "" { return "''" }
+    let safe = true
+    for c in std.bytes.of_str(w) {
+        if !(letter(c) || (c >= '0' && c <= '9') || c == '_' || c == '@' || c == '%' || c == '+' || c == '=' || c == ':' || c == ',' || c == '.' || c == '/' || c == '-') { safe = false }
+    }
+    if safe { w.clone() } else { in_quotes(w) }
+}
+
+priv fn trace_line(st: State, words: Vec<str>) -> str {
+    let ps4 = raw_value(st, "PS4") ?? "+ "
+    // Slicing by bytes is only safe when the first byte is ASCII; a multi-byte lead takes the whole PS4 as rest.
+    let lead = if ps4.len() == 0 { "+".clone() } else if ps4.byte(0) < 128 { ps4[..1].clone() } else { "".clone() }
+    let rest = if ps4.len() == 0 { " ".clone() } else if ps4.byte(0) < 128 { if ps4.len() > 1 { ps4[1..].clone() } else { "".clone() } } else { ps4.clone() }
+    let pre = ""
+    for _ in 0..st.xdeep + 1 { pre.push(lead.clone()) }
+    let shown: Vec<str> = []
+    for w in words { shown.push(trace_quote(w)) }
+    "$pre$rest${std.text.join(shown, " ")}\n"
+}
+
+priv fn opt_who(ctx: Ctx, st: State) -> str {
+    if st.from != "" { return st.from.clone() }
+    if ctx.sh.client == 0 { return "/usr/bin/bash" }
+    if st.zero is .Some(z) { return z.clone() }
+    "/usr/bin/bash"
+}
+
+priv fn opt_advance(mut st: State, hid: str, ind: i64, pos: u64, elem_len: u64) {
+    if pos + 1 < elem_len { set_raw(mut st, hid.clone(), "$ind:${pos + 1}") } else { set_raw(mut st, "OPTIND", "${ind + 1}"); drop_var(mut st, hid.clone()) }
+}
+
+/// `getopts optstring name [args...]`: the next option of what was given, or of the words this shell was called with.
+priv fn do_getopts(ctx: Ctx, args: Vec<str>, s: Step, mut st: State, mut out: std.bytes.Bytes) -> u64 fails { Skip } {
+    if args.len() < 3 { fail Skip { why: "getopts" } }
+    let os0 = args[1].clone()
+    let silent = os0.starts_with(":")
+    let os = if silent { os0[1..].clone() } else if os0.starts_with("+") { os0[1..].clone() } else if os0.starts_with("-") { fail Skip { why: "getopts $os0" } } else { os0.clone() }
+    let var = args[2].clone()
+    if var.len() == 0 || name_at(std.bytes.of_str(var.clone()), 0) != var { fail Skip { why: "getopts $var" } }
+    let argv: Vec<str> = if args.len() > 3 { args[3..].to_vec() } else { st.args.clone() }
+    let want = whole(value(st, "OPTIND") ?? "1") ?? 1
+    let ind = if want < 1 { 1 } else { want }
+    let hid = "__bloodsh_getopts"
+    let pos: u64 = 1
+    let saved = raw_value(st, hid) ?? ""
+    if saved.len() > 0 {
+        let parts = saved.split(":")
+        if parts.len() == 2 { if whole(parts[0].clone()) is .Some(p0) { if p0 == ind { pos = (whole(parts[1].clone()) ?? 1).to_u64() } } }
+    }
+    if ind > argv.len().to_i64() {
+        set_raw(mut st, var.clone(), "?")
+        set_raw(mut st, "OPTARG", "")
+        drop_var(mut st, hid)
+        return 1
+    }
+    let elem = argv[(ind - 1).to_u64()].clone()
+    if pos == 1 || pos >= elem.len() {
+        pos = 1
+        if elem == "--" {
+            set_raw(mut st, var.clone(), "?")
+            set_raw(mut st, "OPTARG", "")
+            set_raw(mut st, "OPTIND", "${ind + 1}")
+            drop_var(mut st, hid)
+            return 1
+        }
+        if elem.len() < 2 || !elem.starts_with("-") {
+            set_raw(mut st, var.clone(), "?")
+            set_raw(mut st, "OPTARG", "")
+            return 1
+        }
+    }
+    let eb = std.bytes.of_str(elem.clone())
+    let cbyte = eb[pos]
+    if cbyte >= 128 { fail Skip { why: "getopts" } }
+    let c = std.text.from_utf8([cbyte]) catch { _ => fail Skip { why: "getopts" } }
+    let osb = std.bytes.of_str(os.clone())
+    let at: i64 = -1
+    for j in 0..osb.len() { if at < 0 && osb[j] == cbyte { at = j.to_i64() } }
+    if at < 0 {
+        if silent { set_raw(mut st, var.clone(), "?"); set_raw(mut st, "OPTARG", c.clone()) } else {
+            set_raw(mut st, var.clone(), "?")
+            set_raw(mut st, "OPTARG", "")
+            grumble("${opt_who(ctx, st)}: illegal option -- $c\n", s, mut st, mut out)?
+        }
+        opt_advance(mut st, hid, ind, pos, elem.len())
+        return 0
+    }
+    let needs = at.to_u64() + 1 < osb.len() && osb[at.to_u64() + 1] == ':'
+    if !needs {
+        set_raw(mut st, var.clone(), c.clone())
+        set_raw(mut st, "OPTARG", "")
+        opt_advance(mut st, hid, ind, pos, elem.len())
+        return 0
+    }
+    if pos + 1 < elem.len() {
+        set_raw(mut st, var.clone(), c.clone())
+        set_raw(mut st, "OPTARG", elem[pos + 1..].clone())
+        set_raw(mut st, "OPTIND", "${ind + 1}")
+        drop_var(mut st, hid)
+        return 0
+    }
+    if ind < argv.len().to_i64() {
+        set_raw(mut st, var.clone(), c.clone())
+        set_raw(mut st, "OPTARG", argv[ind.to_u64()].clone())
+        set_raw(mut st, "OPTIND", "${ind + 2}")
+        drop_var(mut st, hid)
+        return 0
+    }
+    if silent { set_raw(mut st, var.clone(), ":"); set_raw(mut st, "OPTARG", c.clone()) } else {
+        set_raw(mut st, var.clone(), "?")
+        set_raw(mut st, "OPTARG", "")
+        grumble("${opt_who(ctx, st)}: option requires an argument -- $c\n", s, mut st, mut out)?
+    }
+    set_raw(mut st, "OPTIND", "${ind + 1}")
+    drop_var(mut st, hid)
+    0
+}
+
+/// `mapfile [-t] [-n count] [-s skip] [-d delim] [array]`: the lines still to read, as an array.
+priv fn do_mapfile(args: Vec<str>, mut st: State, mut input: Input) -> u64 fails { Skip } {
+    let strip = false
+    let most: i64 = -1
+    let skip: u64 = 0
+    let delim: u8 = '\n'
+    let name = ""
+    let flags = true
+    let i: u64 = 1
+    while i < args.len() {
+        let a = args[i].clone()
+        if flags && a == "--" { flags = false; i += 1; continue }
+        if flags && name == "" && a.len() > 1 && a.starts_with("-") {
+            let b = std.bytes.of_str(a.clone())
+            let j: u64 = 1
+            while j < b.len() {
+                let c = b[j]
+                if c == 't' { strip = true; j += 1; continue }
+                if c == 'n' || c == 's' || c == 'd' {
+                    let v = if j + 1 < b.len() { a[j + 1..].clone() } else {
+                        i += 1
+                        if i >= args.len() { fail Skip { why: "mapfile $a" } }
+                        args[i].clone()
+                    }
+                    if c == 'd' {
+                        if v == "" { delim = 0u8 } else {
+                            let vb = std.bytes.of_str(v.clone())
+                            if vb.len() != 1 { fail Skip { why: "mapfile -d" } }
+                            delim = vb[0]
+                        }
+                    } else {
+                        let .Some(n) = whole(v.clone()) else { fail Skip { why: "mapfile $v" } }
+                        if n < 0 { fail Skip { why: "mapfile $v" } }
+                        if c == 'n' { most = n } else { skip = n.to_u64() }
+                    }
+                    j = b.len()
+                    continue
+                }
+                fail Skip { why: "mapfile $a" }
+            }
+            i += 1
+            continue
+        }
+        if name != "" { fail Skip { why: "mapfile" } }
+        name = a.clone()
+        i += 1
+    }
+    if name == "" { name = "MAPFILE" }
+    if name.len() == 0 || name_at(std.bytes.of_str(name.clone()), 0) != name { fail Skip { why: "mapfile $name" } }
+    let data = input.data.view_of()[input.pos..]
+    let items: Vec<str> = []
+    let at: u64 = 0
+    let skipped: u64 = 0
+    while at < data.len() {
+        if most > 0 && items.len() >= most.to_u64() { break }
+        let e = std.bytes.find_byte(data, at, data.len(), delim)
+        let stop = if e < data.len() { e + 1 } else { data.len() }
+        let line = std.bytes.to_str(data[at..stop]) catch { _ => fail Skip {} }
+        at = stop
+        if skipped < skip { skipped += 1; continue }
+        items.push(if strip && e < data.len() { line[..line.len() - 1].clone() } else { line })
+    }
+    input.pos += at
+    if is_assoc(st, name.clone()) { drop_var(mut st, name.clone()) }
+    set_raw(mut st, name, list_of_items(items))
+    0
+}
+
+priv fn type_is_keyword(name: str) -> bool { has(["!", "{", "}", "[[", "]]", "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in", "select", "then", "time", "until", "while"], name) }
+
+priv fn type_is_builtin(name: str) -> bool { is_builtin(name) || has(["echo", "printf", "cd", "pwd", "read", "test", "true", "false", ":", "[", "."], name) }
+
+/// The `grep` function Bash is given beside ours, when there is one: its text as exported.
+priv fn bash_func_grep(ctx: Ctx) -> Option<str> {
+    for e in ctx.sh.env.clone() { if e.starts_with("BASH_FUNC_grep%%=") { return .Some(e["BASH_FUNC_grep%%=".len()..].clone()) } }
+    .None
+}
+
+priv fn type_kind(ctx: Ctx, st: State, name: str) -> str {
+    if st.expands && has(st.aliases, name.clone()) { return "alias" }
+    if type_is_keyword(name.clone()) { return "keyword" }
+    for f in st.funcs { if f.name == name { return "function" } }
+    if name == "grep" && bash_func_grep(ctx) is .Some(_) { return "function" }
+    if type_is_builtin(name.clone()) { return "builtin" }
+    ""
+}
+
+/// Where PATH has `name`, spelled as Bash spells it.
+priv fn type_hits(ctx: Ctx, st: State, name: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if name.contains("/") { return out }
+    for dir in path_now(ctx, st) {
+        let shown = unix_path(ctx, dir.clone(), false) ?? continue
+        let here = if shown.ends_with("/") { "$shown$name" } else { "$shown/$name" }
+        if std.sys.Fs.exists("$dir\\$name") catch { _ => false } { out.push(here.clone()); continue }
+        if std.sys.Fs.exists("$dir\\$name.exe") catch { _ => false } { out.push(if std.text.ascii_lower_str(name.clone()).ends_with(".exe") { here.clone() } else { here }) }
+    }
+    out
+}
+
+/// A function as `type` shows it: its body out of `src`, one command a line, each indented.
+priv fn func_shown(f: Func) -> str {
+    let src = f.src.clone()
+    let b = std.bytes.of_str(src.clone())
+    let open = std.bytes.find_byte(b, 0, b.len(), '{')
+    let body = ""
+    if open < b.len() {
+        let close: u64 = open
+        let deep: u64 = 0
+        for i in open..b.len() {
+            if b[i] == '{' { deep += 1 }
+            if b[i] == '}' { deep -= 1; if deep == 0 { close = i; break } }
+        }
+        body = src[open + 1..close].clone()
+    } else {
+        let p = std.bytes.find(b, 0, b.len(), std.bytes.of_str("()"))
+        if p < b.len() { body = src[p + 2..].clone() } else { body = src.clone() }
+    }
+    let bb = std.bytes.of_str(std.text.trim(body))
+    let segs: Vec<str> = []
+    let seg = ""
+    let deep: i64 = 0
+    let quote: u8 = 0
+    let i: u64 = 0
+    while i < bb.len() {
+        let c = bb[i]
+        if quote != 0 {
+            seg.push_byte(c)
+            if c == quote { quote = 0 }
+            i += 1
+            continue
+        }
+        if c == '\'' || c == '"' { quote = c; seg.push_byte(c); i += 1; continue }
+        if c == '(' || c == '{' || c == '[' { deep += 1 }
+        if (c == ')' || c == '}' || c == ']') && deep > 0 { deep -= 1 }
+        if deep == 0 && (c == ';' || c == '\n') {
+            let t = std.text.trim(seg.clone())
+            if t != "" { segs.push(t) }
+            seg = ""
+            i += 1
+            continue
+        }
+        if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+            if seg.len() > 0 && !seg.ends_with(" ") { seg.push(" ") }
+            i += 1
+            continue
+        }
+        seg.push_byte(c)
+        i += 1
+    }
+    let t = std.text.trim(seg.clone())
+    if t != "" { segs.push(t) }
+    let inner = ""
+    for j in 0..segs.len() {
+        inner.push("    ${segs[j]}")
+        if j + 1 < segs.len() { inner.push(";") }
+        inner.push("\n")
+    }
+    "${f.name} is a function\n${f.name} () \n{ \n$inner}\n"
+}
+priv fn alias_shown(st: State, name: str) -> Option<str> {
+    let pre = "alias -- '$name="
+    let at = std.bytes.find(std.bytes.of_str(st.extra.clone()), 0, st.extra.len(), std.bytes.of_str(pre.clone()))
+    if at >= st.extra.len() { return .None }
+    let rest = st.extra[at + pre.len()..].clone()
+    let b = std.bytes.of_str(rest.clone())
+    let out = ""
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\'' {
+            if i + 3 < b.len() && b[i + 1] == '\\' && b[i + 2] == '\'' && b[i + 3] == '\'' { out.push("'"); i += 4; continue }
+            break
+        }
+        out.push_byte(b[i])
+        i += 1
+    }
+    .Some("$name is aliased to `$out'\n")
+}
 priv fn set_flags(args: Vec<str>, mut st: State) fails { Skip } {
     if args.len() < 2 { fail Skip { why: "set without words" } }
     let i: u64 = 1
@@ -1134,10 +1516,11 @@ priv fn set_flags(args: Vec<str>, mut st: State) fails { Skip } {
             match c {
                 'e' => st.exits = on,
                 'u' => st.sure = on,
+                'x' => st.xtrace = on,
                 'o' => {
                     i += 1
                     if i >= args.len() { fail Skip { why: "set -o" } }
-                    match args[i] { "pipefail" => st.whole_pipe = on, "errexit" => st.exits = on, "nounset" => st.sure = on, _ => fail Skip { why: "set -o ${args[i]}" } }
+                    match args[i] { "pipefail" => st.whole_pipe = on, "errexit" => st.exits = on, "nounset" => st.sure = on, "xtrace" => st.xtrace = on, _ => fail Skip { why: "set -o ${args[i]}" } }
                 },
                 _ => fail Skip { why: "set ${args[i]}" },
             }
@@ -1342,7 +1725,7 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     let kept: Vec<str> = []
     for x in sets { if x != "/go" { kept.push(x.clone()) } }
     // Rounds that leave nothing for the next one run side by side.
-    if input.feed is .None && !st.exits && !st.sure && !st.tells && !code && items.len() > 1 && !share(reads, kept) {
+    if input.feed is .None && !st.exits && !st.sure && !st.tells && !st.xtrace && !code && items.len() > 1 && !share(reads, kept) {
         let numbered: Vec<u64> = []
         for i in 0..items.len() { numbered.push(i) }
         let base = st.clone()
@@ -1365,6 +1748,12 @@ priv fn run_for(ctx: Ctx, name: str, words: Vec<Word>, body: Vec<Chain>, mut st:
     st.loops += 1
     for i in 0..items.len() {
         in_time(ctx)?
+        if st.xtrace {
+            let tw: Vec<str> = ["for", name.clone(), "in"]
+            for it in items.clone() { tw.push(it.clone()) }
+            let fake = Step { act: .Plain, words: [], sets: [], quiet: st.deaf, silent: false, write: [], input: [], here: false }
+            grumble(trace_line(st, tw), fake, mut st, mut out)?
+        }
         set(mut st, name, items[i].clone())
         run_list(ctx, body, mut st, mut input, "$tag-$i", mut out)?
         if st.leave > 2u8 { break }
@@ -1402,7 +1791,62 @@ pub fn kind_of_step(s: Step) -> str {
     }
 }
 
+priv fn saved_names(saved: Vec<(str, Option<str>, bool)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..saved.len() { out.push(saved[i].0.clone()) }
+    out
+}
+priv fn restore_inline(mut st: State, saved: Vec<(str, Option<str>, bool)>) {
+    for (name, old, was_shared) in saved {
+        match old {
+            .Some(v) => {
+                set_raw(mut st, name.clone(), v.clone())
+                if !was_shared {
+                    let shared: Vec<str> = []
+                    for n in st.shared { if n != name { shared.push(n.clone()) } }
+                    st.shared = shared
+                }
+            }
+            .None => drop_var(mut st, name.clone()),
+        }
+    }
+}
+
+/// Inline assignments before a command (`FOO=$x echo hi`): they apply while the command runs,
+/// then the old values come back, as Bash does for a regular builtin. Only plain assignments.
 priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if s.words.len() == 0 || s.sets.len() == 0 || s.call || s.shared {
+        run_known_inner(ctx, s, mut st, mut input, sorted, tag, .None, mut out)?
+        return
+    }
+    let cmd = fixed(s.words[0]) ?? fail Skip {}
+    if cmd == "read" { run_known_inner(ctx, s, mut st, mut input, sorted, tag, .None, mut out)?; return }
+    // Bash expands the command's words before the assignments in front of it take effect.
+    let pre_args = expand(ctx, s.words, mut st, tag)?
+    let saved: Vec<(str, Option<str>, bool)> = []
+    let saved_path = st.path.clone()
+    // A set that fails partway through must leave nothing of the earlier ones behind.
+    let looped = try {
+        for w in s.sets {
+            if w.how != 0u8 || w.bare || w.name.starts_with("BLOODSH_") || is_assoc(st, w.name.clone()) { fail Skip {} }
+            let v = one(ctx, w.word.bits, mut st, tag)?
+            let converted = if w.name == "PATH" { new_path(ctx, st, v.clone())? } else { "" }
+            if st.xtrace { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
+            let seen = has(saved_names(saved.clone()), w.name.clone())
+            if !seen { saved.push((w.name.clone(), raw_value(st, w.name.clone()), has(st.shared, w.name.clone()))) }
+            if w.name == "PATH" { st.path = converted }
+            set_raw(mut st, w.name.clone(), v)
+            if !has(st.shared, w.name.clone()) { st.shared.push(w.name.clone()) }
+        }
+        true
+    } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); st.path = saved_path.clone(); fail Skip { late, lost, why } } }
+    let bare = s.clone()
+    bare.sets = []
+    let done = try { run_known_inner(ctx, bare, mut st, mut input, sorted, tag, .Some(pre_args), mut out)?; true } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); st.path = saved_path.clone(); fail Skip { late, lost, why } } }
+    restore_inline(mut st, saved)
+    st.path = saved_path
+}
+priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, pre: Option<Vec<str>>, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if s.words.len() == 0 {
         // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
         let ran = false
@@ -1457,6 +1901,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
                 continue
             }
             let v = new_value(ctx, w, mut st, tag)?
+            if st.xtrace && w.how == 0u8 { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
             if is_list(v) && (has(st.shared, w.name) || from_outside(ctx, w.name)) { fail Skip { why: "an exported array" } }
             let fresh_o = save_local(ctx, s, w, mut st)?
             let .Some(fresh) = fresh_o else { continue }
@@ -1469,9 +1914,13 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         flush_early(mut st, mut out)
         return
     }
-    let args = expand(ctx, s.words, mut st, tag)?
+    let args = match pre { .Some(a) => a, .None => expand(ctx, s.words, mut st, tag)? }
     flush_early(mut st, mut out)
     if args.len() == 0 { fail Skip {} }
+    if st.xtrace {
+        for w in s.sets { let v = one(ctx, w.word.bits, mut st, tag)?; grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
+        grumble(trace_line(st, args.clone()), s, mut st, mut out)?
+    }
     if args[0] != "env" && args[0] != "printenv" { st.ran = true }
     if s.call {
         if s.sets.len() > 0 { fail Skip {} }
@@ -1497,7 +1946,11 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     match args[0] {
         "read" => { if ctx.sh.typed && input.feed is .None && !input.shut { fail Skip { why: "piped stdin for read" } }; st.code = take_line(args, s.sets.len() > 0, mut st, mut input)?; return },
         "[" | "test" => { st.code = if check(ctx, args)? { 0 } else { 1 }; return },
-        "printf" => { let mark = out.len(); print_format(ctx, args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return },
+        "printf" => {
+            if args.len() < 2 || (args.len() == 2 && args[1] == "--") { grumble("printf: usage: printf [-v var] format [arguments]\n", s, mut st, mut out)?; st.code = 2; return }
+            if args.len() > 1 && args[1].len() > 1 && args[1].starts_with("-") && args[1] != "--" && args[1] != "-v" { grumble(complaint(ctx, st, s, "printf: ${args[1]}: invalid option")?, s, mut st, mut out)?; grumble("printf: usage: printf [-v var] format [arguments]\n", s, mut st, mut out)?; st.code = 2; return }
+            let mark = out.len(); print_format(ctx, args, mut out)?; if s.silent { out.truncate(mark) }; st.code = 0; return
+        },
         "break" | "continue" => {
             if args.len() > 1 || st.loops == 0 { fail Skip {} }
             st.leave = if args[0] == "break" { 1u8 } else { 2u8 }
@@ -1582,6 +2035,87 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             return
         },
         "set" => { set_flags(args, mut st)?; st.code = 0; return },
+        "getopts" => { st.code = do_getopts(ctx, args, s, mut st, mut out)?; return },
+        "mapfile" | "readarray" => {
+            if ctx.sh.typed && input.feed is .None && !input.shut { fail Skip { why: "piped stdin for ${args[0]}" } }
+            st.code = do_mapfile(args, mut st, mut input)?;
+            return
+        },
+        "time" => {
+            if args.len() == 1 || (args.len() == 2 && args[1] == "-p") {
+                grumble(time_text(0, if args.len() == 2 { 2u8 } else { 1u8 }), s, mut st, mut out)?;
+                st.code = 0
+                return
+            }
+            fail Skip { why: "time" }
+        },
+        "type" => {
+            let aflag = false
+            let tflag = false
+            let pflag = false
+            let Pflag = false
+            let names: Vec<str> = []
+            let flags = true
+            for a in args[1..].clone() {
+                if flags && a == "--" { flags = false; continue }
+                if flags && names.len() == 0 && a.len() > 1 && a.starts_with("-") {
+                    for c in std.bytes.of_str(a[1..].clone()) {
+                        if c == 'a' { aflag = true } else if c == 't' { tflag = true } else if c == 'p' { pflag = true } else if c == 'P' { Pflag = true } else { fail Skip { why: "type $a" } }
+                    }
+                    continue
+                }
+                names.push(a.clone())
+            }
+            let code: u64 = 0
+            for name in names.clone() {
+                let kind = type_kind(ctx, st, name.clone())
+                let hits = type_hits(ctx, st, name.clone())
+                if aflag {
+                    let said = false
+                    if kind == "alias" { if alias_shown(st, name.clone()) is .Some(l) { out.push_str(l); said = true } }
+                    if kind == "function" {
+                        for f in st.funcs.clone() { if f.name == name { out.push_str(func_shown(f.clone())); said = true } }
+                        if !said { if bash_func_grep(ctx) is .Some(def) { out.push_str(func_shown(Func { name: name.clone(), body: [], src: "grep $def", whole: "", odd: "" })); said = true } }
+                    }
+                    if kind == "keyword" { out.push_str("$name is a shell keyword\n"); said = true }
+                    if kind == "builtin" { out.push_str("$name is a shell builtin\n"); said = true }
+                    for h in hits.clone() { out.push_str("$name is $h\n"); said = true }
+                    if !said { grumble(complaint(ctx, st, s, "type: $name: not found")?, s, mut st, mut out)?; code = 1 }
+                    continue
+                }
+                if tflag {
+                    let k = if kind != "" { kind.clone() } else if hits.len() > 0 { "file".clone() } else { "" }
+                    if k == "" { code = 1 } else { out.push_str("$k\n") }
+                    continue
+                }
+                if Pflag {
+                    if hits.len() > 0 { out.push_str("${hits[0]}\n") } else { code = 1 }
+                    continue
+                }
+                if pflag {
+                    if kind == "" && hits.len() > 0 { out.push_str("${hits[0]}\n") } else if kind == "" { code = 1 }
+                    continue
+                }
+                if kind == "alias" {
+                    let .Some(l) = alias_shown(st, name.clone()) else { fail Skip { why: "type" } }
+                    out.push_str(l)
+                    continue
+                }
+                if kind == "function" {
+                    let shown = false
+                    for f in st.funcs.clone() { if f.name == name { out.push_str(func_shown(f.clone())); shown = true } }
+                    if !shown { if bash_func_grep(ctx) is .Some(def) { out.push_str(func_shown(Func { name: name.clone(), body: [], src: "grep $def", whole: "", odd: "" })) } }
+                    continue
+                }
+                if kind == "keyword" { out.push_str("$name is a shell keyword\n"); continue }
+                if kind == "builtin" { out.push_str("$name is a shell builtin\n"); continue }
+                if hits.len() > 0 { out.push_str("$name is ${hits[0]}\n"); continue }
+                grumble(complaint(ctx, st, s, "type: $name: not found")?, s, mut st, mut out)?;
+                code = 1
+            }
+            st.code = code
+            return
+        },
         "eval" | "source" | "." => { run_inner(ctx, args, s, mut st, mut input, tag, mut out)?; return },
         "hash" | "typeset" | "shopt" | "alias" | "unalias" => { st.code = names_tool(ctx, args, s, mut st)?; return },
         "shift" => {
@@ -1642,7 +2176,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
             let text = own_vars_shown(ctx, args, st, s.at, had)?
             if !s.silent { out.push_str(text) }
             st.code = 0
-            for a in args[1..] { if var_shown(ctx, st, a)? is .None { st.code = 1 } }
+            if args[0] == "printenv" { for a in args[1..] { if var_shown(ctx, st, a)? is .None { st.code = 1 } } }
             return
         },
         "pwd" => {
@@ -1661,7 +2195,15 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         // Without Bash the first that reads takes all that is left, as `cat` would.
         if !own_files(ctx, args) { if ctx.sh.nobash { none.push_bytes(input.data.view_of()[input.pos..]); input.pos = input.data.len() } else { fail Skip {} } } else { feed = .None }
     }
-    let o = run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)?
+    let o = try { run_step(ctx, args, if input.shared { none } else { input.data }, feed, s.quiet, sorted, tag)? } catch { Skip { late, lost, why } => {
+        // A known program that is not there at all: Bash's own complaint and 127, not a refusal.
+        if !late && !lost && why == "" && is_archive(args[0].clone()) && !args[0].contains("/") && find_exe(ctx.sh, args[0].clone(), ctx.cwd) is .None && !script_ok(ctx, args[0].clone()) {
+            grumble(complaint(ctx, st, s, "${args[0]}: command not found")?, s, mut st, mut out)?
+            st.code = 127
+            return
+        }
+        fail Skip { late, lost, why }
+    } }
     if o.bloody { st.bloody_used = true }
     if o.err != "" && !s.quiet {
         if st.strict { fail Skip {} }
@@ -1840,6 +2382,12 @@ priv fn raw_value(st: State, name: str) -> Option<str> {
     if name == "#" { return .Some("${st.args.len()}") }
     if name == "*" { return .Some(std.text.join(st.args, " ")) }
     if name == "PIPESTATUS" { if !st.tells { return .None }; let all: Vec<str> = []; for c in st.each { all.push("$c") }; return .Some(list_of_items(all)) }
+    if name == "BASH_SOURCE" {
+        // Where this text is from: a sourced file, a function from the file that made it, else the script itself.
+        if st.from != "" { return .Some(st.from.clone()) }
+        if st.zero is .Some(z) { return .Some(z.clone()) }
+        return .None
+    }
     if name != "" && name.byte(0) >= '1' && name.byte(0) <= '9' { let n = std.text.parse_u64(name) catch { _ => return .None }; return if n <= st.args.len() { .Some(st.args[n - 1].clone()) } else { .None } }
     for i in 0..st.names.len() { if st.names[i] == name { return .Some(st.values[i].clone()) } }
     .None
@@ -1875,6 +2423,8 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
         return .Some("/usr/bin/bash")
     }
     if name == "BASH_REMATCH" { return .None }
+    if name == "BASH_SOURCE" { return .None }
+    if name == "OPTIND" { return .Some(value(st, name) ?? "1") }
     if name.starts_with("BLOODSH_") {
         // Only the caller sets them, and they are shown as they are. `direct` has none of our own.
         let there: Option<str> = .None
@@ -1970,19 +2520,27 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
         .Item { name, index, .. } => {
             if is_assoc(st, name.clone()) {
                 let key = assoc_key_of(ctx, index.clone(), mut st)? ?? fail Skip {}
-                let v = assoc_get(st, name.clone(), key)
-                if v is .None && st.sure { fail Skip { why: "$name[...], which is not set" } }
+                let v = assoc_get(st, name.clone(), key.clone())
+                if v is .None && st.sure { fail Skip { why: "$name[$key], which is not set" } }
                 v ?? ""
             } else {
                 let at = sum(ctx, index, mut st)?
                 let v = one_item(ctx, name, at, st)?
-                if v is .None && st.sure { fail Skip { why: "$name[...], which is not set" } }
+                if v is .None && st.sure { fail Skip { why: "$name[$at], which is not set" } }
                 v ?? ""
             }
         },
         .List { name, from, count, .. } => std.text.join(words_of_list(ctx, name, from, count, mut st)?, " "),
         .Count { name } => if is_assoc(st, name.clone()) { "${assoc_keys(st, name.clone()).len()}" } else if items_now(ctx, st, name)? is .Some(all) { "${those_there(all).len()}" } else { if st.sure { fail Skip { why: "$name[...], which is not set" } }; "0" },
         .Cut { name, op, text, to, .. } => {
+            if name.ends_with("[@]") || name.ends_with("[*]") {
+                // `${a[@]/pat/rep}` and the like: the cut is on each item, then the items stand as words joined.
+                if !(op == "/" || op == "//" || op == "#" || op == "##" || op == "%" || op == "%%") { fail Skip { why: "$name$op" } }
+                let all = words_of_list(ctx, name[..name.len() - 3].clone(), "", "", mut st)?
+                let out: Vec<str> = []
+                for v in all { out.push(cut_text(v, op, text, to)) }
+                return std.text.join(out, " ")
+            }
             let had = look_name(ctx, name, mut st)?
             if op == ":?" || op == "?" {
                 if had is .None || (op == ":?" && (had ?? "").len() == 0) {
@@ -2038,6 +2596,7 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
             own.errs = ""
             own.early = ""
             own.within = true
+            own.xdeep += 1
             // A failure in there ends nothing.
             own.exits = false
             own.calm = 0
@@ -2151,7 +2710,8 @@ priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_non
                     continue
                 }
                 if c == '*' || c == '?' { star = true }
-                if c == '[' || c == '\\' { dead = true; if c == '[' { star = true } }
+                if c == '[' { star = true }
+                if c == '\\' { dead = true }
                 cur.push_byte(c)
                 begun = true
             }
@@ -2164,10 +2724,26 @@ priv fn expand_some(ctx: Ctx, words: Vec<Word>, mut st: State, tag: str, may_non
     out
 }
 
+/// Whether every `[` in `b` opens a set that closes: a lone `[` is a plain letter in Bash, not the start of a pattern.
+priv fn brackets_ok(b: [u8]) -> bool {
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] != '[' { i += 1; continue }
+        let j = i + 1
+        if j < b.len() && (b[j] == '!' || b[j] == '^') { j += 1 }
+        if j < b.len() && b[j] == ']' { j += 1 }
+        let shut = false
+        while j < b.len() { if b[j] == ']' { shut = true; break }; j += 1 }
+        if !shut { return false }
+        i = j + 1
+    }
+    true
+}
+
 priv fn add(ctx: Ctx, b: [u8], star: bool, dead: bool, mut out: Vec<str>) needs { std.sys.Fs, Info } fails { Skip } {
     if star && dead { fail Skip {} }
     let s = std.bytes.to_str(b) catch { _ => fail Skip {} }
-    if star { fill_star(ctx, s, mut out)? } else { out.push(s) }
+    if star && brackets_ok(b) { fill_star(ctx, s, mut out)? } else { out.push(s) }
 }
 
 /// The files that fit a pattern, in Bash's order.

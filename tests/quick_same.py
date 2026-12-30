@@ -1,7 +1,7 @@
 """Every command here must answer the same without Bash as with it. Also says how many skipped Bash."""
 import json, os, random, re, shutil, sys, time
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Baselines, Later, Mcp, temp_dir
+from mcp_client import Baselines, Later, Mcp, fixture_of_dir, stats_rows, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 sys.stdout.reconfigure(encoding='utf-8')
@@ -141,12 +141,13 @@ def norm(c, s):
     # Order between unsorted rg results, files of a recursive count (ours go by name), background jobs, and time stamps, are not ours to match.
     return '\n'.join(sorted(s.split('\n'))) if c.startswith(('rg', 'grep -r')) or '| rg' in c or 'grep -r' in c or c == 'echo a & echo b' else s
 def server(mode): os.environ['BLOODSH_QUICK'] = mode; return Mcp([EXE])
-slow, fast, only = Later([EXE], env={'BLOODSH_QUICK': 'off'}), server(''), server('only')
+STATS = os.path.join(top, 'stats.txt')
+slow, fast, only = Later([EXE], env={'BLOODSH_QUICK': 'off'}), Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''}), server('only')
 PART = os.environ.get('PART')
 # Dates are other ones tomorrow, which file is newer is chance here, and what the environment holds is not for a file.
 def fleeting(c, a): return bool(re.search(r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d+ +(\d\d:\d\d|\d{4})\b|\b20\d\d-\d\d-\d\d\b', a) or re.search(r'\bdate\b|%Y|\bls -\w*t|\b(env|printenv|set|export)\b *($|[|;&)])', c))
-base = Baselines('quick_same' + (f'-{PART}' if PART else ''), ['cases.txt'], d, fleeting)
-bad, direct = [], [0]
+base = Baselines('quick_same' + (f'-{PART}' if PART else ''), [], d, fleeting, fixture=fixture_of_dir(d))
+bad = []
 # Bash can need many seconds for one command on a small, busy machine: cut off, it proves nothing.
 def check(c):
     run = lambda m: lambda: m.call('run', t=90, cmd=c, cwd=d, timeout_ms=60000)
@@ -156,8 +157,6 @@ def check(c):
         k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
         return c, a[max(0, k - 60):k + 200], b[max(0, k - 60):k + 200]
     r = base.check(c, run(slow), run(fast), differ)
-    o = run(only)()  # before the sum: it takes a while, and the others count too
-    direct[0] += o != 'needs bash\n[exit 199]'
     if r: bad.append(r)
 # Everyday commands that must not need Bash, or they are slow again.
 FAST = ['ls', 'ls -la long', 'ls -lh long', 'cat a.txt | wc -l', "find src -type f -name '*.py' | wc -l", "find . -name '*.py' -exec wc -l {} +", 'grep -rn foo src', 'grep -n foo a.txt | head -3', "awk '$3==\"ERROR\"{c++} END{print c+0}' app-*.log", "cat app-*.log | sed -n 's/.*ms=\\([0-9]*\\).*/\\1/p' | sort -nr | head -3", "sort -t= -k3 -rn app-1.log | uniq -c | head -3",
@@ -174,6 +173,8 @@ with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(check, (c for
 for c in C:
     if '$1 > 2}' in c or '> e1' in c: check(c)
 for c, a, b in sorted(bad)[:40]: print('DIFFERENT', json.dumps(c, ensure_ascii=False), '\n   bash ', json.dumps(a, ensure_ascii=False), '\n   quick', json.dumps(b, ensure_ascii=False))
-print(f'{len(C) - len(bad)}/{len(C)} the same, {direct[0]} without Bash, {time.time() - t:.0f} s {base.done()}')
-if len(sys.argv) < 2 and direct[0] < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
+fast.close(); only.close()
+direct = sum(int(r[4]) for r in stats_rows(STATS, least=len(C)))
+print(f'{len(C) - len(bad)}/{len(C)} the same, {direct} without Bash, {time.time() - t:.0f} s {base.done()}')
+if len(sys.argv) < 2 and direct < len(C) // 2: print('too few skipped Bash: is this an old build?'); bad.append(1)
 sys.exit(bool(bad))

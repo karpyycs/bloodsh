@@ -1,7 +1,7 @@
 """Checks that grep inside bloodsh finds what the real grep finds."""
 import os, re, shutil, sys
 from concurrent.futures import ThreadPoolExecutor
-from mcp_client import Baselines, Mcp, temp_dir
+from mcp_client import Baselines, Mcp, fixture_of_dir, temp_dir
 
 EXE = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'bloodsh.exe'))
 d = temp_dir('bloodsh-grep-')
@@ -55,7 +55,7 @@ def norm(s):
     return sorted(out)
 
 m = Mcp(EXE)
-bad, ran, base = [], [0], Baselines('grep_same', temp=d)
+bad, ran, base = [], [0], Baselines('grep_same', temp=d, fixture=fixture_of_dir(d))
 def check(cwd, cs):
     # Four independent groups at a time, three greps each, so the PC stays usable.
     with ThreadPoolExecutor(4) as ex:
