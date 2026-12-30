@@ -1208,3 +1208,9 @@ exec python -c "import sys; print('ok'); sys.exit(4)"
 export FOO=1; exec python -c "import os; print(os.environ.get('FOO'))"
 %%
 exec nosuch_xyz; echo never
+%%
+echo a > ex1.txt; exec cat ex1.txt; echo never
+%%
+exec ./s.sh; echo never
+%%
+exec tool.cmd --depth=0; echo never

@@ -259,7 +259,9 @@ def strict():
           'export SHELL=/usr/bin/bash; echo "$SHELL"', 'SHELL=/custom/x python env.py SHELL', 'export SHELL=/custom/x; python env.py SHELL',
           '/c/no_such_dir_xyz/blood; echo $?', './no_such_prog_xyz; echo $?', '/c/no_such_dir_xyz/blood | cat; echo $?',
           'ls -la a.txt nope 2>/dev/null | head',
-          'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never')]
+          'exec echo hi; echo never', "exec python -c \"import sys; print('ok'); sys.exit(4)\"", "trap 'echo bye' EXIT; exec echo hi", 'export FOO=1; exec python env.py FOO', 'exec -- echo hi', 'exec nosuch_xyz; echo never', 'exec ./s.sh; echo never',
+          'echo "$COMSPEC"', 'echo "$PROGRAMFILES"', 'echo "$PROGRAMDATA"', 'echo "$SYSTEMROOT"',
+          'ls -lt nope; echo $?', 'ls -la a.txt nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -279,7 +281,7 @@ def strict():
     norm = lambda r: (r[0], re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[1]), re.sub(rb'[0-9a-f]{7,40}', b'HASH', r[2]))
     own = os.path.join(top, 'nobash'); os.makedirs(os.path.join(own, 'sh')); shutil.copytree(os.path.join(ROOT, 'tools'), os.path.join(own, 'tools')); shutil.copy(EXE, own); shutil.copy(SH, own); asbash = os.path.join(own, 'sh', 'bash.exe'); shutil.copy(SH, asbash); open(os.path.join(own, 'nobash'), 'w').close()
     # These change the folder that `ls -la` shows: never beside the others.
-    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
+    WRITES = ['echo a >| new.txt; cat new.txt; rm new.txt', 'mkdir new; ls new; rmdir new', 'echo a > ex1.txt; exec cat ex1.txt; echo never']; wrote_as = [run(BASH, ['-c', c]) for c in WRITES]
     # `ls -la` and friends of a folder nothing else touches, answered by Git before the watcher starts.
     LSLA = ('ls -la lsla', 'ls -lt lsla', 'ls -lS lsla')
     lsla = os.path.join(d, 'lsla'); os.makedirs(lsla)
@@ -311,6 +313,8 @@ def strict():
             for (c, why), r in zip(NO.items(), ex.map(lambda c: run(SH, ['--strict-nobash', '-c', c]), NO)):
                 check(f'strict says why: {c}', r[0] == 199 and r[1] == b'' and r[2].startswith(b'bloodsh (--strict-nobash): ') and why.encode() in r[2] and r[2].endswith(END) and r[2].count(b'\n') == 1, r)
         for c, want in zip(WRITES, wrote_as): r = run(SH, [FLAG, '-c', c]); check(f'strict: {c}', r == want, (want, r))
+        p = os.path.join(d, 'ex1.txt')
+        if os.path.exists(p): os.remove(p)
         # The folder's own shown minute is the one thing that can move between two runs, so it is not compared.
         norm_la = lambda r: (r[0], re.sub(rb'\w{3} +\d+ +\d\d:\d\d', b'DATE', r[1]), r[2])
         for c, want_la in zip(LSLA, lsla_as):
@@ -346,6 +350,7 @@ def strict():
         pe = {'PATH': d + ';' + os.environ.get('PATH', '')}
         for c, want in (('tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n'), ('tool.cmd "--flag=a,b;c" "a b" plain; echo rc=$?', b'""--flag=a,b;c"|"a b"|plain||"\r\nrc=3\n'), ('./"sp ace/tool.cmd" --depth=0 "a b"; echo rc=$?', b'""--depth=0"|"a b"|||"\r\nrc=3\n'), ('env -u ZEDX tool.cmd --depth=0; echo rc=$?', b'""--depth=0"||||"\r\nrc=3\n')):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict: {c}', r == (0, want, b''), r)
+        r = run(SH, ['--strict-nobash', '-c', 'exec tool.cmd --depth=0; echo never'], env=pe); check('strict: exec tool.cmd', r == (3, b'""--depth=0"||||"\r\n', b''), r)
         for c in ('tool.cmd "a&b"; echo rc=$?', 'tool.cmd "100%"; echo rc=$?'):
             r = run(SH, ['--strict-nobash', '-c', c], env=pe); check(f'strict refuses unsafe .cmd words: {c}', r[0] == 199 and r[1] == b'' and b'tool.cmd: there is no such program' in r[2], r)
         for c, want in zip(NPM, npm_as):

@@ -184,6 +184,16 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             let odd = files_here(ctx, p, k)
             if odd != "" { return odd }
             let s = as_filed(p.steps[k])
+            // `exec <cmd>`: the command it replaces the shell with is what counts here.
+            if s.act is .Plain && !s.call && s.words.len() > 0 && (fixed(s.words[0]) ?? "") == "exec" {
+                let rest: Vec<Word> = []
+                for w in s.words[1..] { rest.push(w.clone()) }
+                if rest.len() > 0 && (fixed(rest[0].clone()) ?? "") == "--" { rest = rest[1..].to_vec() }
+                if rest.len() > 0 && (fixed(rest[0].clone()) ?? "").len() > 1 && (fixed(rest[0].clone()) ?? "").starts_with("-") { return "exec" }
+                let s2 = s.clone()
+                s2.words = rest
+                s = s2
+            }
             let last = k + 1 == p.steps.len()
             if s.write.len() > 0 && !last && s.words.len() > 0 { return "a redirect in the middle of a pipeline" }
             for w in s.errs { if !known_bits(w.bits) { return NESTED } }
@@ -1394,6 +1404,73 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
     let each_before: Vec<u64> = []
     g.each = []
     while k < n {
+        // `exec <cmd>`: the step becomes the command it replaces the shell with, and the shell ends after it.
+        let exec_leave = false
+        let exec_gone: Option<(str, u64)> = .None
+        let estep = p.steps[k].clone()
+        if estep.act is .Plain && !estep.call && estep.words.len() > 0 && (fixed(estep.words[0]) ?? "") == "exec" {
+            let rest: Vec<Word> = []
+            for w in estep.words[1..] { rest.push(w.clone()) }
+            if rest.len() > 0 && (fixed(rest[0].clone()) ?? "") == "--" { rest = rest[1..].to_vec() }
+            if rest.len() == 0 {
+                if estep.write.len() > 0 || estep.errs.len() > 0 || estep.input.len() > 0 { fail Skip { why: "exec" } }
+                p.steps[k].words = []
+            } else {
+                let peek = st.clone()
+                let target = one(here, rest[0].bits, mut peek, "$tag-e")?
+                if target.len() > 1 && target.starts_with("-") { fail Skip { why: "exec" } }
+                st.trap_exit = .None
+                if !has(st.dirty, "trap") { st.dirty.push("trap".clone()) }
+                // A `.cmd` of our own finding only in strict mode (`batch`): in plain mode the program
+                // that starts it is found by the name it is written with, as below.
+                let has_bat = batch(here.sh, target.clone(), here.cwd, []) is .Some(_)
+                if !has_bat && !target.contains("/") {
+                    for e in here.sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") {
+                        if dir.len() > 0 && !(dir == here.sh.unix) && ((std.sys.Fs.exists("$dir\\$target") catch { _ => false }) || (std.sys.Fs.exists("$dir\\$target.cmd") catch { _ => false }) || (std.sys.Fs.exists("$dir\\$target.bat") catch { _ => false })) { has_bat = true }
+                    } } }
+                }
+                if !target.contains("/") && find_exe(here.sh, target.clone(), here.cwd) is .None && !has_bat && !script_ok(here, target.clone()) {
+                    exec_gone = .Some(("exec: ${target}: not found", 127))
+                } else if target.contains("/") {
+                    let path = winpath(here, target.clone()) catch { _ => "" }
+                    let root_dir = target.len() == 2 && target.byte(0) == '/' && letter(target.byte(1))
+                    // `exec` finds its command by path, as Bash does: what it complains about and what a
+                    // script sees as its name is that path, not the words it was written with.
+                    let shown = if target.starts_with("/") {
+                        target.clone()
+                    } else if path == "" {
+                        target.clone()
+                    } else {
+                        // As a path: `.` and `..` segments gone, the drive a letter, through the same
+                        // conversions a variable goes through (`/tmp` for the temp folder and the like).
+                        let slashed = path.replace("\\", "/")
+                        let segs: Vec<str> = []
+                        for seg in slashed.split("/") {
+                            if seg == "" || seg == "." { continue }
+                            if seg == ".." { if segs.len() > 1 || (segs.len() == 1 && !(segs[0].len() == 2 && segs[0].byte(1) == ':')) { segs.truncate(segs.len() - 1) }; continue }
+                            segs.push(seg.clone())
+                        }
+                        let joined = if segs.len() > 0 && segs[0].len() == 2 && segs[0].byte(1) == ':' {
+                            let win = std.text.join(segs, "\\")
+                            unix_path(here, win.clone(), false) ?? "/${std.text.ascii_lower_str(win[..1].clone())}${win[2..].clone().replace("\\", "/")}"
+                        } else { "/${std.text.join(segs, "/")}" }
+                        joined
+                    }
+                    let isdir = (std.sys.Fs.exists(path.clone()) catch { _ => false }) && (try { (std.sys.Fs.stat(path.clone())?).kind is .Dir } catch { _ => false })
+                    if isdir || (path == "" && root_dir) {
+                        exec_gone = .Some(("${shown}: Is a directory", 126))
+                    } else if path != "" && first_gone(path.clone()) is .Some(w) && w == "No such file or directory" {
+                        exec_gone = .Some(("${shown}: No such file or directory", 127))
+                    } else {
+                        if script_ok(here, target.clone()) { rest[0] = Word { bits: [Bit.Text { s: shown.clone(), live: false }] } }
+                        p.steps[k].words = rest
+                    }
+                } else {
+                    p.steps[k].words = rest
+                }
+                exec_leave = true
+            }
+        }
         let row = if starts(p.steps[k]) { in_row(p, k) } else { 1 }
         // One that is not there says so and ends. Whether the one before it notices is chance.
         let lost: Option<(str, u64)> = if starts(p.steps[k]) { missing(here, st, p.steps[k])? } else { .None }
@@ -1430,7 +1507,13 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
             for w in s.input { words.push(one(here, w.bits, mut peek, "$tag-h")?) }
             if words.len() > 0 && words[0] != "echo" && words[0] != "printf" && is_hot(here, g, words) { fail Skip { why: "a file that is written twice at once" } }
         }
-        if lost is .Some(l) {
+        if exec_gone is .Some(g) {
+            let xwords = expand(here, s.words, mut own, "$tag-x$k")?
+            if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
+            flush_early(mut own, mut made)
+            grumble(complaint(here, own, s, g.0)?, s, mut own, mut made)?
+            own.code = g.1
+        } else if lost is .Some(l) {
             let xwords = expand(here, s.words, mut own, "$tag-x$k")?
             if own.xtrace { grumble(trace_line(own, xwords.clone()), s, mut own, mut made)? }
             flush_early(mut own, mut made)
@@ -1645,6 +1728,7 @@ priv fn run_pipe(ctx: Ctx, whole: Pipe, mut st: State, mut input: Input, mut g: 
         if own.code != 0 { worst = own.code }
         if n == 1 { own.errs = st.errs.clone(); own.piped = st.piped; own.strict = st.strict; st = own.clone() }
         if last { st.code = if n > 1 && st.whole_pipe { worst } else { own.code } }
+        if exec_leave && n == 1 { st.leave = 3u8; break }
         k += row
     }
     if p.flip { st.code = if st.code == 0 { 1 } else { 0 } }
@@ -1811,6 +1895,16 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
             match batched {
                 .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
                 .None => {
+                    if sheb_exe == "" && ctx.sh.nobash && script_ok(ctx, r.args[0].clone()) {
+                        // A shell script with no shebang runs under our own shell, as in quick.
+                        let own = if ctx.sh.own != "" { ctx.sh.own.clone() } else { own_shell() }
+                        if own != "" {
+                            sheb_exe = own
+                            sheb_head = []
+                            if ctx.sh.strict || ctx.sh.nobash { sheb_head.push("--strict-nobash") }
+                            sheb_head.push(r.args[0].clone())
+                        }
+                    }
                     if sheb_exe == "" { fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" } }
                     exe = sheb_exe.clone()
                     let all: Vec<str> = []
