@@ -142,7 +142,7 @@ def norm(c, s):
     return '\n'.join(sorted(s.split('\n'))) if c.startswith(('rg', 'grep -r')) or '| rg' in c or 'grep -r' in c or c == 'echo a & echo b' else s
 def server(mode): os.environ['BLOODSH_QUICK'] = mode; return Mcp([EXE])
 STATS = os.path.join(top, 'stats.txt')
-slow, fast, only = Later([EXE], env={'BLOODSH_QUICK': 'off'}), Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''}), server('only')
+slow, fast, only = Later([EXE], env={'BLOODSH_QUICK': 'off'}), Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': '0'}), server('only')
 PART = os.environ.get('PART')
 # Dates are other ones tomorrow, which file is newer is chance here, and what the environment holds is not for a file.
 def fleeting(c, a): return bool(re.search(r'\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) +\d+ +(\d\d:\d\d|\d{4})\b|\b20\d\d-\d\d-\d\d\b', a) or re.search(r'\bdate\b|%Y|\bls -\w*t|\b(env|printenv|set|export)\b *($|[|;&)])', c))

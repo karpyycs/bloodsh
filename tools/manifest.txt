@@ -19,3 +19,5 @@ bproto:bproto.main:bloody/bproto
 bpm:bpm.main:bloody/bpm
 bhash:bhash.main:bloody/bhash
 bsort:bsort.main:bloody/sort
+bgrep:bgrep.main:bloody/bgrep
+bhash:bhash.main:bloody/b3sum

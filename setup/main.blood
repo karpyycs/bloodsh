@@ -12,17 +12,14 @@ pub enum Tab { Mcp, Shell, Settings }
 /// A switch of the Settings tab: the file that turns it on, and what the window says.
 struct Setting { file: str, title: str, why: str, on: str, off: str }
 
-const SETTINGS: [Setting; 4] = [
-    Setting { file: "quick", title: "Quick mode", why: "Skips extra Bash compatibility checks for speed.", on: "Extra checks are skipped now.", off: "All checks are made again." },
-    Setting { file: "nobash", title: "No-Bash mode (strict)", why: "Never starts Git Bash. Unsupported Bash syntax returns an error.", on: "Git Bash is never started now.", off: "Git Bash does what bloodsh can't." },
+const SETTINGS: [Setting; 1] = [
     Setting { file: "compact", title: "Compact shell output", why: "Shorter lists of files and matches. Best left off for scripts.", on: "Lists of files and matches are shorter now.", off: "Output is as it was again." },
-    Setting { file: "bloody", title: "Bloody mode", why: "Prefer native Blood tools (bsed, bdiff, bsort, bwc, bdu, bjq, bfd, ...) over Git's MSYS2 tools.", on: "Native Blood tools are used now.", off: "Git's tools are used again." },
 ]
 
 /// One app that is here.
 struct Row { at: u64, app: App, status: Status, picture: ui.ImageId }
 
-struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, tab: Tab = .Mcp, shells: Vec<Row> = [], on: Vec<bool> = [false, false, false, false], daemon: u32 = 0, exe: str = "", note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
+struct State { pack: Pack, rows: Vec<Row>, git: bool, restart: bool = false, tab: Tab = .Mcp, shells: Vec<Row> = [], on: Vec<bool> = [false], daemon: u32 = 0, exe: str = "", note: str = "", bad: bool = false, todo: Option<Msg> = .None, list: Place = Place {} }
 
 /// How high the list is, how far it is scrolled and how far it can go.
 @derive(Copy)
@@ -322,10 +319,23 @@ fn quiet(what: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.
     code
 }
 
-/// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list`, and `--shell-quick`, `--shell-compact` and `--shell-nobash` with `on|off`: the other two tabs without a window.
+/// `--shell-install [app]`, `--shell-remove [app]`, `--shell-list`, and `--shell-compact`, `--shell-nobash`, `--shell-bloody` and `--shell-exact` with `on|off`: the other two tabs without a window.
+/// `--shell-quick on|off` is kept as the inverse of `--shell-exact`, so older scripts still work: quick is on by default.
 /// `--shell-path` is **Copy path**, and `--shell-clear-manual` takes that back.
 fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    if (what == "--shell-quick" || what == "--shell-compact" || what == "--shell-nobash" || what == "--shell-bloody") && (only == "on" || only == "off") {
+    if (what == "--shell-quick" || what == "--shell-exact") && (only == "on" || only == "off") {
+        {
+            let on = only == "on"
+            if what == "--shell-exact" {
+                set_on("exact", on)?
+                if on { set_on("quick", false)? }
+            } else {
+                if on { set_on("exact", false)?; set_on("quick", true)? } else { set_on("exact", true)?; set_on("quick", false)? }
+            }
+        } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
+        return 0
+    }
+    if (what == "--shell-compact" || what == "--shell-nobash" || what == "--shell-bloody") && (only == "on" || only == "off") {
         { set_on(what[8..].clone(), only == "on")? } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
         return 0
     }
@@ -333,7 +343,7 @@ fn quiet_shell(what: str, only: str, pack: Pack) -> u8 needs { Win, std.sys.Env,
         { if what == "--shell-path" { std.sys.Stdio.write_out("${manual_path(pack)?}\n") catch { _ => {} } } else { clear_manual()? } } catch { e => { std.sys.Stdio.eprintln(e.why); return 1 } }
         return 0
     }
-    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, --shell-path for the path to give any other app, --shell-clear-manual once that app has another shell, or --shell-quick, --shell-compact, --shell-nobash or --shell-bloody with on or off."); return 2 }
+    if what != "--shell-install" && what != "--shell-remove" && what != "--shell-list" { std.sys.Stdio.eprintln("Use --shell-install, --shell-remove or --shell-list, and the name of an app if you want just one, --shell-path for the path to give any other app, --shell-clear-manual once that app has another shell, or --shell-quick, --shell-exact, --shell-compact, --shell-nobash or --shell-bloody with on or off."); return 2 }
     let code: u8 = 0
     let fresh = current(pack)
     for x in shells() {
@@ -354,8 +364,8 @@ fn window(pack: Pack) -> u8 needs { Win, ui.WindowHost, std.sys.Env, std.sys.Fs,
     for a in apps() { if !(status(a, fresh) is .Missing) { count += 1 } }
     let using: u64 = 0
     for x in shells() { if !(shell_status(x, fresh) is .Missing) { using += 1 } }
-    // The Shell tab has the path below its apps, and the Settings tab the daemon and four switches.
-    let least = std.num.max(std.num.max(using, 1).to_f32() * ROW_H + PATH_H + 10.0, (PATH_H + 8.0) * 5.0 + 16.0)
+    // The Shell tab has the path below its apps, and the Settings tab the daemon and its one switch.
+    let least = std.num.max(std.num.max(using, 1).to_f32() * ROW_H + PATH_H + 10.0, (PATH_H + 8.0) * 2.0 + 16.0)
     let git = has_git()
     // As high as the list, if the screen is. Otherwise half an app shows that there is more.
     let rest = REST_H + if git { 0.0 } else { 66.0 }

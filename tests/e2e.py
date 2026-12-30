@@ -224,7 +224,8 @@ def warm():
 
 
 def quick_mode():
-    """`--quick`: what Bash is asked for otherwise, to be sure of every byte."""
+    """Quick mode is on by default (and with --quick): what Bash is asked for otherwise is done here.
+    With BLOODSH_QUICK=0, BLOODSH_QUICK=exact or --exact every byte is checked as Bash would."""
     d = temp_dir('bloodsh-fast-'); os.mkdir(os.path.join(d, 'sub'))
     open(os.path.join(d, 'args.py'), 'w').write('import os, sys\nprint(os.path.basename(os.getcwd()), *sys.argv[1:])\n')
     open(os.path.join(d, 'n.txt'), 'w', newline='\n').write('a 1\nb 2\na 3\nc 4\nb 5\n')
@@ -233,14 +234,15 @@ def quick_mode():
     asks = [('cd .. && python args.py up', 'sub', f'{top} up\n', True), ('python args.py --flag=/c/x -I/c/inc', '', f'{top} --flag=C:/x -IC:/inc\n', True),
             (loop, '', 'a 4\nb 7\nc 4\n', True), ('grep -rn "only here" .', '', '[exit 1]', True), ('grep -rn "a 3" .', '', './n.txt:3:a 3\n', True),
             ('shopt -q extglob; echo $BASHOPTS | grep -c .', '', '1\n', False)]
-    for how in ('--quick', ''):
-        log = os.path.join(d, f'stats{how}.tsv'); a = Mcp([EXE] + ([how] if how else []), env={'BLOODSH_STATS': log, 'BLOODSH_QUICK': ''})
+    for name, argv, qenv in (('default', [], ''), ('--quick', ['--quick'], ''), ('env0', [], '0'), ('envexact', [], 'exact'), ('--exact', ['--exact'], '')):
+        log = os.path.join(d, f'stats-{name}.tsv'); a = Mcp([EXE] + argv, env={'BLOODSH_STATS': log, 'BLOODSH_QUICK': qenv})
         for n, (cmd, sub, want, fast) in enumerate(asks, 1):
             r = a.call('run', cmd=cmd, cwd=os.path.join(d, sub)); row = stats_rows(log, n)[-1]
             r = r.replace('\r', '')
-            if how: check(f'quick: {cmd[:40]}', '\n'.join(sorted(r.split('\n'))) == '\n'.join(sorted(want.split('\n'))) and (row[4] == '1') == fast, (r, row))
-            elif 'only here' in cmd: check('without --quick a binary file is named', 'inary file' in r, r)
-            elif 'python' in cmd: check(f'without --quick the same: {cmd[:30]}', r == want, r)
+            if qenv in ('0', 'exact') or '--exact' in argv:
+                if 'only here' in cmd: check(f'{name}: a binary file is named', 'inary file' in r, r)
+                elif 'python' in cmd: check(f'{name}: the same: {cmd[:30]}', r == want, r)
+            else: check(f'quick ({name}): {cmd[:40]}', '\n'.join(sorted(r.split('\n'))) == '\n'.join(sorted(want.split('\n'))) and (row[4] == '1') == fast, (r, row))
         a.close()
 
 
@@ -283,12 +285,12 @@ def no_bash():
         time.sleep(.5); check('strict messy: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
     check('strict messy: no Bash was started', not seen.seen and seen.n > 2, (seen.seen, seen.n))
     for h in ('--help', '-h'):
-        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', '--update', 'BLOODSH_REFUSED_LOG', '--quick', '--exact', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_REFUSED_LOG': log}); call = lambda c: a.call('run', cmd=c, cwd=d)
     call('echo hi'); check('refused.log: nothing that worked', read() == '', read())
     call('curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'); call('if x'); a.call('run_batch', cmds=['echo 1', 'TOKEN=abc123 declare -A m=([k]=secret)', 'echo secret; trap "secret" EXIT'], cwd=d); a.close(); t = read()
-    check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
+    check('refused.log: MCP', t.count('--- BLOODSH ERROR 199 ---\n') == 3 and t.count('--- BLOODSH ERROR 2 ---\n') == 1 and t.count('source:   mcp\nsettings: quick, nobash\n') == 4 and 'reason:   process substitution <(...)\nshape:    curl <arg> <( echo <arg> )\n' in t and 'reason:   syntax near `(`\nshape:    <var>=<arg> declare -A <var>=( <arg> )\n' in t, t)
     check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
     a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=REFUSE, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
@@ -344,6 +346,47 @@ def update():
     finally:
         srv.shutdown()
     check('update: --help says it', '--update' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
+
+
+def bloody_pack():
+    """`--bloody-install`/`--bloody-remove` against a local server, on a copy of bloodsh.exe in its own folder."""
+    ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
+    import hashlib, http.server, io, threading, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as z:
+        z.writestr('sed.exe', b'MZ fake sed\n'); z.writestr('sort.exe', b'MZ fake sort\n'); z.writestr('BLOOD-LICENSE.txt', b'license\n')
+    pack = buf.getvalue(); good = hashlib.sha256(pack).hexdigest(); name = f'bloodsh-bloody-{ver}-windows-x64.zip'
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(s):
+            rel = lambda digest, with_digest=True: json.dumps({'tag_name': 'v' + ver, 'html_url': 'http://127.0.0.1/rel', 'assets': [
+                {'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/setup.exe', 'digest': 'sha256:' + '0' * 64},
+                {'name': name, 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/pack.zip', **({'digest': 'sha256:' + digest} if with_digest else {})},
+                {'name': 'SHA256SUMS.txt', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/SHA256SUMS.txt'}]}).encode()
+            body = {'/rel': rel(good), '/rel-bad': rel('0' * 64), '/rel-sums': rel('', False), '/dl/pack.zip': pack, '/dl/SHA256SUMS.txt': f'{good}  {name}\n'.encode(), '/dl/setup.exe': b'MZ fake setup'}.get(s.path)
+            if body is None: s.send_response(404); s.end_headers(); return
+            s.send_response(200); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
+        def log_message(s, *a): pass
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H); port = srv.server_port
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    leftovers = lambda: {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bloody-')}
+    before = leftovers()
+    def fresh():
+        d = temp_dir('bloodsh-pack-'); shutil.copy(EXE, os.path.join(d, 'bloodsh.exe')); return d
+    def run(d, *a, path='/rel'):
+        return subprocess.run([os.path.join(d, 'bloodsh.exe'), *a], capture_output=True, text=True, timeout=120, env={**os.environ, 'BLOODSH_UPDATE_URL': f'http://127.0.0.1:{port}{path}'})
+    try:
+        d = fresh(); bloody = os.path.join(d, 'tools', 'bloody', 'sed.exe')
+        t = run(d, '--bloody-install'); check('bloody-install: installs', t.returncode == 0 and 'Installed 2 Blood tools' in t.stdout and open(bloody, 'rb').read() == b'MZ fake sed\n' and os.path.exists(os.path.join(d, 'bloody')), t)
+        t = run(d, '--bloody-remove', path=''); check('bloody-remove: takes it out', t.returncode == 0 and not os.path.exists(os.path.dirname(bloody)) and not os.path.exists(os.path.join(d, 'bloody')), t)
+        d = fresh(); t = run(d, '--bloody-install', path='/rel-bad')
+        check('bloody-install: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to install' in t.stdout and not os.path.exists(os.path.join(d, 'tools', 'bloody')) and not os.path.exists(os.path.join(d, 'bloody')), t)
+        d = fresh(); t = run(d, '--bloody-install', path='/rel-sums')
+        check('bloody-install: SHA256SUMS.txt says it when no digest does', t.returncode == 0 and os.path.exists(os.path.join(d, 'tools', 'bloody', 'sort.exe')), t)
+        t = run(d, '--bloody-install', 'extra'); check('bloody-install: usage', t.returncode == 2 and '--bloody-install' in t.stdout, t)
+        check('bloody-install: temp files deleted', leftovers() == before, (before, leftovers()))
+    finally:
+        srv.shutdown()
+    check('bloody-install: --help says it', '--bloody-install' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout and '--bloody-remove' in subprocess.run([EXE, '--help'], capture_output=True, text=True).stdout)
 
 
 def new_program():
@@ -403,6 +446,7 @@ warm()
 no_bash()
 benchmark()
 update()
+bloody_pack()
 quick_mode()
 seen_before()
 load()

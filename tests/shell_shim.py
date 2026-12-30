@@ -29,6 +29,8 @@ def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
 def same(args, exe=SH, **k):
+    # Byte-for-byte parity with Git Bash is the exact mode: quick is on by default now, so ask for '0' unless a case says otherwise.
+    if 'BLOODSH_QUICK' not in k.get('env', {}): k['env'] = {'BLOODSH_QUICK': '0', **k.get('env', {})}
     a, b = run(BASH, args, **k), run(exe, args, **k)
     # Git Bash itself has two answers here: `python` may or may not be done before the pipe is closed. Ours must be one of them.
     for _ in range(40 if 'python say.py | nosuch' in str(args) else 0):
@@ -115,8 +117,8 @@ def twins(cases, native=(), env={}, workers=None):
     case in `native`, no Bash may take part in it."""
     def one(x):
         i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
-        for exe, more in ((BASH, {}), (SH, {}), (SH, {'BLOODSH_QUICK': 'only'})):
-            if more and i not in native: continue
+        for exe, more, only_leg in ((BASH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
+            if only_leg and i not in native: continue
             t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
             for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
             r = run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN)
@@ -270,7 +272,7 @@ def strict():
     OK += [(['-c', c], None) for c in ('grep -A2 foo a.txt', 'grep -B1 -A1 bar a.txt', 'grep -A2 foo nope; echo $?', 'grep -A2 foo a.txt nope 2>&1; echo $?', "grep -P 'foo' a.txt",
           'whoami', 'whoami /groups; echo $?', 'whoami /groups | grep -i x; echo $?',
           'date --badflag; echo $?', 'sort --badflag a.txt; echo $?', 'tail --badflag a.txt; echo $?',
-          'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?')]
+          'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?', 'cat -n nope; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -452,7 +454,7 @@ def refused():
     version = run(EXE, ['--version'])[1].decode().split()[1]
     report = lambda *a, **k: run(EXE, ['--report', *a], env={**e, **k})
     r = report(); check('report: nothing yet', r[0] == 0 and b'No strict-mode refusals logged yet.' in r[1] and not os.path.exists(log), r)
-    def entry(args, code, source, why, shape=None, settings='nobash', env={}, exe=SH, data=None):
+    def entry(args, code, source, why, shape=None, settings='quick, nobash', env={}, exe=SH, data=None):
         had = read(); r = run(exe, args, env={**e, **env}, data=data); new = read()[len(had):]
         want = rf'--- BLOODSH ERROR {code} ---\ntime:     \d{{4}}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nversion:  {re.escape(version)}\nsource:   {source}\nsettings: {settings}\nexit:     {code}\nreason:   {re.escape(why)}\n' + (rf'shape:    {re.escape(shape)}\n' if shape else '') + r'\n'
         check(f'refused.log: {args} {env}'[:200], r[0] == code and re.fullmatch(want, new), (r, new)); return r
@@ -475,7 +477,7 @@ def refused():
     for a, x in ((['-c', 'trap : EXIT'], {}), ([F, '-c', 'false'], {}), ([F, '-c', 'nosuch'], {}), ([F, '-c', 'trap x EXIT'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-i'], {'BLOODSH_REFUSED_LOG': 'off'}), ([F, '-c', 'trap : EXIT'], {'BLOODSH_NOBASH': '0'}), (['-i', '-c', 'exit 199'], {}), (['-c', 'if'], {})):
         run(SH, a, env={**e, **x}); check(f'refused.log: not for {a} {x}', read() == all, read()[len(all):])
     r = report(); t = r[1].decode()
-    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: none\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x process substitution >(...)\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
+    check('report', r[0] == 0 and t.startswith(f'bloodsh {version}\nsettings: quick\ndaemon: running\n') and f'({all.count("--- BLOODSH")} logged)' in t and '   1x process substitution >(...)\n' in t and all.rstrip('\n').split('\n\n')[-1] in t, r)
     check('report: settings', b'settings: quick, nobash\n' in report(BLOODSH_NOBASH='1', BLOODSH_QUICK='1')[1]); check('report: other words', report('--nope')[0] == 2)
     # Many at once, from both: none is lost or torn, and the last 200 stay.
     with ThreadPoolExecutor(8) as ex: list(ex.map(lambda i: run(SH, [F, *(['-i'] if i % 2 else ['-c', 'trap x EXIT'])], env=e), range(100)))
@@ -700,7 +702,7 @@ def sudden_end():
 
 def with_mcp():
     """An MCP server answers shells as well: one process, one memory."""
-    e = {'BLOODSH_PIPE': NAME + '-mcp', 'BLOODSH_STATS': 'off'}; name = e['BLOODSH_PIPE']
+    e = {'BLOODSH_PIPE': NAME + '-mcp', 'BLOODSH_STATS': 'off', 'BLOODSH_QUICK': '0'}; name = e['BLOODSH_PIPE']
     m = Mcp([EXE], env=e); other = Mcp([EXE], env=e)
     try:
         m.call('run', cmd='grep -rn foo .', cwd=d); r = run(SH, ['-c', 'grep -rn foo .'], env=e)
@@ -737,7 +739,7 @@ def bloody():
     """`--bloody`: the bundled Blood tools answer first, `jq` is always there, and with `--strict-nobash` no Bash starts."""
     # Every bundled tool is there and answers `--version` itself.
     put('b.txt', b'foo bar\nfoo\n')
-    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort')]
+    named = [('rg', 'rg.exe'), ('awk', 'awk.exe'), ('jq', 'jq.exe')] + [(n, os.path.join('bloody', n + '.exe')) for n in ('sed', 'diff', 'wc', 'du', 'fd', 'bat', 'bcsv', 'btoml', 'sqlite3', 'sd', 'loc', 'fzf', 'bmd', 'bbench', 'bproto', 'bpm', 'bhash', 'sort', 'bgrep', 'b3sum')]
     for name, sub in named:
         x = os.path.join(ROOT, 'tools', sub)
         check(f'bloody: {name} is bundled', os.path.isfile(x), x)
@@ -764,10 +766,18 @@ def bloody():
     r = run(SH, ['--bloody', '--strict-nobash', '-c', 'sort --version']); check('bloody: sort is bsort', r[0] == 0 and r[1].startswith(b'bsort '), r)
     r = run(SH, ['--strict-nobash', '-c', 'sort --version']); check('bloody: without it, sort is Git', r[0] == 0 and r[1].startswith(b'sort (GNU'), r)
     r = run(SH, ['--bloody', '--strict-nobash', '-c', "printf 'b\\na\\n' | sort -o sout.txt; cat sout.txt; sort -k2,2n b.txt"]); check('bloody: sort writes and keys', r == (0, b'a\nb\nfoo\nfoo bar\n', b''), r)
+    # `b3sum` is bhash (BLAKE3 by default, its --version says so); `bgrep` is itself. `grep`, `cat` and
+    # `find` are deliberately not remapped: bgrep takes rg's flags not grep's, bat is not cat (its -n/-A
+    # spellings differ, -b/-v/-e/-t are errors), and fd's arguments are not find's. `md5sum` stays Git's:
+    # bhash knows only blake3 and sha256.
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'b3sum --version']); check('bloody: b3sum is bhash', r[0] == 0 and r[1].startswith(b'bhash '), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'bgrep --version']); check('bloody: bgrep is bgrep', r[0] == 0 and r[1].startswith(b'bgrep '), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'grep --version | head -1']); check('bloody: grep is not bgrep', r[0] == 0 and not r[1].startswith(b'bgrep'), r)
+    r = run(SH, ['--bloody', '--strict-nobash', '-c', 'md5sum --version | head -1']); check('bloody: md5sum is Git', r[0] == 0 and r[1].startswith(b'md5sum (GNU'), r)
     # Real work with `--bloody --strict-nobash`, and no Bash starts for it.
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
-        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
+        for c in ("echo '{\"a\":7}' | jq -c .a", "printf 'b\na\n' | sort", "printf 'x\ny\n' | wc -l; wc --version", "echo hello | sed 's/hello/hi/'", "diff a.txt b.txt; echo rc=$?", "printf 'one two\n' | awk '{print $2}'", 'grep -rn foo src', 'fd a.txt', 'du -s . | head -1', 'rg foo src | head -1', 'bhash --sha256 a.txt | head -c 16; echo', 'sha256sum a.txt | head -c 16; echo', 'b3sum a.txt | head -c 16; echo', 'bgrep -c foo a.txt', 'bat a.txt | head -1', 'sqlite3 :memory: "select 42;"', "echo hello | sd hello hi", 'loc . | head -3', 'fzf --version', 'bmd --version', 'bcsv --version', 'btoml --version', 'bbench --version', 'bproto --version', 'bpm --version', 'sort --version | head -1', "printf 'b\na\n' | sort -V"):
             r = run(SH, ['--bloody', '--strict-nobash', '-c', c])
             check(f'bloody strict: {c}', r[0] in (0, 1) and r[2] == b'', r)
         r = run(SH, ['--bloody', '--strict-nobash', '-c', 'export PATH="/c/nonexistent:$PATH"; echo ok']); check('bloody strict: our own tools first in PATH', r == (0, b'ok\n', b''), r)
@@ -777,6 +787,8 @@ def bloody():
     # (an install with bloody on) must not make them appear without the flag.
     r = run(SH, ['--strict-nobash', '-c', 'fd --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no fd without it', r[0] == 127, r)
     r = run(SH, ['--strict-nobash', '-c', 'bat --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no bat without it', r[0] == 127, r)
+    # `b3sum` is not a Git program to hijack: without `--bloody` it is whatever PATH has (here, nothing: 127, never 199).
+    r = run(SH, ['--strict-nobash', '-c', 'b3sum --version'], env={'PATH': r'C:\Windows\System32'}); check('bloody: no b3sum without it', r[0] == 127, r)
 
 def win_argv():
     """`bloodsh-sh.exe` reads its command line as Windows wrote it, not as MSYS2 rewrites it.

@@ -74,6 +74,8 @@ test "PATH segments are tidied as Git Bash tidies them" {
     let s = path_ctx(true)
     assert unix_path(s.clone(), "%SystemRoot%\\system32;.\\bin;\\\\server\\share\\dir;C:\\Windows", true) == .Some("%SystemRoot%/system32:./bin://server/share/dir:/c/Windows")
     assert unix_path(s.clone(), "C:\\foo:bar;C:\\Windows", true) == .Some("C:/foo:bar:/c/Windows")
+    // A Git folder spelled with other casing: as a drive segment, not raw `C:/...` in the list.
+    assert unix_path(s.clone(), "C:\\Program Files\\Git\\CMD", true) == .Some("/c/Program Files/Git/CMD")
 }
 
 priv fn new_path_cases() needs { std.sys.Fs } {
@@ -302,9 +304,10 @@ test "versions, as --update compares them" {
 }
 
 test "a release as --update reads it" {
-    let r = release_parse("{\"tag_name\":\"v0.16.0\",\"html_url\":\"https://example.test/r\",\"assets\":[{\"name\":\"other.zip\",\"browser_download_url\":\"https://example.test/z\"},{\"name\":\"bloodsh-setup.exe\",\"browser_download_url\":\"https://example.test/s.exe\",\"digest\":\"sha256:abc\"}]}")?
+    let r = release_parse("{\"tag_name\":\"v0.16.0\",\"html_url\":\"https://example.test/r\",\"assets\":[{\"name\":\"other.zip\",\"browser_download_url\":\"https://example.test/z\"},{\"name\":\"bloodsh-setup.exe\",\"browser_download_url\":\"https://example.test/s.exe\",\"digest\":\"sha256:abc\"},{\"name\":\"bloodsh-bloody-0.16.0-windows-x64.zip\",\"browser_download_url\":\"https://example.test/b.zip\",\"digest\":\"sha256:def\"},{\"name\":\"SHA256SUMS.txt\",\"browser_download_url\":\"https://example.test/sums\"}]}")?
     assert r.tag == "v0.16.0" && r.latest == "0.16.0" && r.html_url == "https://example.test/r"
     assert r.asset_url == "https://example.test/s.exe" && r.digest == "sha256:abc"
+    assert r.bloody_name == "bloodsh-bloody-0.16.0-windows-x64.zip" && r.bloody_url == "https://example.test/b.zip" && r.bloody_digest == "sha256:def" && r.sums_url == "https://example.test/sums"
     let bare = release_parse("{\"tag_name\":\"0.15.2\",\"assets\":[]}")?
     assert bare.latest == "0.15.2" && bare.asset_url == "" && bare.digest == "" && bare.html_url == ""
 }

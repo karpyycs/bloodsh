@@ -15,7 +15,7 @@ P = r'''def [a-z]+\(|def [a-z_0-9]+\(|^\s*def \w+|\bfoo\b|\bfoo|foo\b|\b(def~cla
 P = [p.replace('~', '|') for p in P]
 C = [f"grep {f} -e '{p}' big" for f in ('-rn', '-rnE', '-rlE', '-rniE', '-rcE', '-rhE', '-rnwE', '-rE -m 1', '-rnE -A1') for p in P if not (p in ('50%.done', '[a-c-e]') and f in ('-rlE', '-rcE'))]
 C += ["grep -rnE -e 'def [a-z]+' -e '\\bbar' big", "grep -rn -e 'fo*_1' -e bar big", "grep -rnE --include=*.txt 'foo_[0-9]+' big", "cd big && grep -rnE 'foo_[0-9]+' . | head -20", "grep -rnE '[a-z]+\\(' big/1 big/2 --exclude=f1*", "grep -rnE '[a-z]+\\(' big | wc -l", "grep -rnoE '[a-z]+\\(' big", "grep -rnvE '[a-z]+' big"]
-off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE])
+off = Later([EXE], env={'BLOODSH_QUICK': 'off'}); os.environ['BLOODSH_QUICK'] = '0'; on = Mcp([EXE])
 bad = []; base = Baselines('grep_big', temp=d, fixture=fixture_of_dir(d))
 # Over MCP there is no word about a binary file beside others that match. Whether `lat.txt` is one depends on the language.
 def told(s): return re.sub(r'(?m)^grep: big/lat\.txt: binary file matches\n?', '', s)

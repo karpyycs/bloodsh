@@ -54,7 +54,7 @@ def norm(s):
         out.append(l)
     return sorted(out)
 
-m = Mcp(EXE)
+m = Mcp(EXE, env={'BLOODSH_QUICK': '0'})
 bad, ran, base = [], [0], Baselines('grep_same', temp=d, fixture=fixture_of_dir(d))
 def check(cwd, cs):
     # Four independent groups at a time, three greps each, so the PC stays usable.

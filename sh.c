@@ -31,8 +31,9 @@ static int has_file(const wchar_t *name);
 static int compacts(int flag);
 static int bloody_on(int flag);
 static int quick_on(int flag);
-// `--compact`, `--quick` and `--bloody` were there.
-static int asked_compact, asked_quick, asked_bloody;
+static int exact_on(int flag);
+// `--compact`, `--quick`, `--exact` and `--bloody` were there.
+static int asked_compact, asked_quick, asked_exact, asked_bloody;
 
 // Tells refused.log, as `log_refused` in refused.blood does.
 static void log_refusal(int code) {
@@ -638,12 +639,12 @@ static int same_file(HANDLE a, HANDLE b) {
            x.dwVolumeSerialNumber == y.dwVolumeSerialNumber && x.nFileIndexHigh == y.nFileIndexHigh && x.nFileIndexLow == y.nFileIndexLow;
 }
 
-// Whether a file of this name beside bloodsh.exe turns something on: see `bloodsh-setup.exe`. The four
+// Whether a file of this name beside bloodsh.exe turns something on: see `bloodsh-setup.exe`. The
 // settings are asked about by name in every invocation, so each is statted once per process.
 static int has_file(const wchar_t *name) {
-    static const wchar_t *settings[] = {L"quick", L"compact", L"bloody", L"nobash"};
-    static int seen[4];
-    for (int i = 0; i < 4; i++) {
+    static const wchar_t *settings[] = {L"quick", L"compact", L"bloody", L"nobash", L"exact"};
+    static int seen[5];
+    for (int i = 0; i < 5; i++) {
         if (wcscmp(name, settings[i])) continue;
         if (!seen[i]) {
             wchar_t file[620];
@@ -657,10 +658,36 @@ static int has_file(const wchar_t *name) {
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
-// Whether checks are skipped. BLOODSH_QUICK beats the flag and the file.
+// Whether any bloody tool is beside this program: --bloody without the pack finds only Git's tools.
+static int bloody_packed(void) {
+    wchar_t file[620];
+    WIN32_FIND_DATAW found;
+    if (!root_folder(file, 600)) return 0;
+    HANDLE h = FindFirstFileW(wcscat(file, L"tools\\bloody\\*.exe"), &found);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    FindClose(h);
+    return 1;
+}
+
+// Whether every check runs. BLOODSH_QUICK beats the flag and the files, as in main.blood:
+// 0 and `exact` say so, 1, `quick` and `true` say the opposite, and `off`/`only` are their
+// own modes. Unset (or empty) is --exact or the file `exact`.
+static int exact_on(int flag) {
+    if (is_set(L"BLOODSH_QUICK", L"off") || is_set(L"BLOODSH_QUICK", L"only")) return 0;
+    if (is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true")) return 0;
+    if (is_set(L"BLOODSH_QUICK", L"0") || is_set(L"BLOODSH_QUICK", L"exact")) return 1;
+    wchar_t v[20];
+    DWORD n = GetEnvironmentVariableW(L"BLOODSH_QUICK", v, 20);
+    if (n && v[0]) return 1;
+    return flag || has_file(L"exact");
+}
+
+// Whether checks are skipped. On by default, as in main.blood: --quick is still accepted
+// and decides nothing on its own any more.
 static int quick_on(int flag) {
-    if (!GetEnvironmentVariableW(L"BLOODSH_QUICK", NULL, 0)) return flag || has_file(L"quick");
-    return is_set(L"BLOODSH_QUICK", L"quick") || is_set(L"BLOODSH_QUICK", L"1") || is_set(L"BLOODSH_QUICK", L"true");
+    (void)flag;
+    if (is_set(L"BLOODSH_QUICK", L"off") || is_set(L"BLOODSH_QUICK", L"only")) return 0;
+    return !exact_on(asked_exact);
 }
 
 static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *size) {
@@ -683,6 +710,7 @@ static uint8_t *question(const Task *t, int login, int flag, int quick, DWORD *s
         if (same_file(out, err)) a->how |= ASK_MERGED;
         if (login) a->how |= ASK_LOGIN;
         if (quick_on(quick)) a->how |= ASK_QUICK;
+        if (exact_on(asked_exact)) a->how |= ASK_EXACT;
         if (is_set(L"BLOODSH_QUICK", L"off")) a->how |= ASK_OFF;
         if (is_set(L"BLOODSH_QUICK", L"only")) a->how |= ASK_ONLY;
         if (compacts(flag)) a->how |= ASK_COMPACT;
@@ -875,9 +903,9 @@ int32_t bloodsh_sh(void) {
     const wchar_t *tail = tail_of(GetCommandLineW());
     int login;
     // Ours alone: Bash never sees it.
-    static const wchar_t *ours[] = {L"--compact", L"--strict-nobash", L"--quick", L"--bloody"};
-    int set[4] = {0};
-    for (int i = 0; i < 4;) {
+    static const wchar_t *ours[] = {L"--compact", L"--strict-nobash", L"--quick", L"--bloody", L"--exact"};
+    int set[5] = {0};
+    for (int i = 0; i < 5;) {
         size_t n = wcslen(ours[i]);
         if (!wcsncmp(tail, ours[i], n) && (!tail[n] || blank(tail[n]))) set[i] = 1, tail = skip(tail + n), i = 0;
         else i++;
@@ -885,6 +913,7 @@ int32_t bloodsh_sh(void) {
     int flag = asked_compact = set[0];
     asked_quick = set[2];
     asked_bloody = set[3];
+    asked_exact = set[4];
     strict = no_bash(set[1]);
     wchar_t *cmd = command_of(tail, &login);
     Task task = {0};
@@ -933,7 +962,7 @@ static int find_daemon(HANDLE *pipe, ULONG *id) {
 
 // `bloodsh --status` (0), `--start` (1) and `--stop` (2). 3 is for `--report`: only whether it runs.
 int32_t bloodsh_life(int32_t what) {
-    static const wchar_t *files[] = {L"quick", L"compact", L"bloody", L"nobash"};
+    static const wchar_t *files[] = {L"quick", L"compact", L"bloody", L"nobash", L"exact"};
     HANDLE pipe = NULL;
     ULONG id = 0;
     int found = find_daemon(&pipe, &id);
@@ -944,8 +973,9 @@ int32_t bloodsh_life(int32_t what) {
         else line_of("daemon: stopped\n");
         line_of("settings:");
         int n = 0;
-        for (int i = 0; i < 4; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
+        for (int i = 0; i < 5; i++) if (has_file(files[i])) line_of("%s %ls", n++ ? "," : "", files[i]);
         line_of(n ? "\n" : " none\n");
+        if (has_file(L"bloody") && !bloody_packed()) line_of("bloody: pack not installed (run bloodsh --bloody-install)\n");
         return 0;
     }
     if (what == 1) {

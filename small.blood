@@ -288,7 +288,7 @@ pub fn unix_path(ctx: Ctx, path: str, many: bool) -> Option<str> {
             // It must be spelled as the folder is.
             if q[git.len()..] == low[git.len()..] { .Some(q[git.len()..].clone()) } else { .None }
         } else if low == tmp || low.starts_with("$tmp/") { .Some("/tmp${q[tmp.len()..]}") } else { .Some("/${std.text.ascii_lower_str(q[..1].clone())}${q[2..]}") }
-        if seg is .Some(x) { out.push(x.clone()) } else if many && ctx.sh.strict { out.push(q.clone()) } else { return .None }
+        if seg is .Some(x) { out.push(x.clone()) } else if many && ctx.sh.strict { out.push("/${std.text.ascii_lower_str(q[..1].clone())}${q[2..]}".clone()) } else { return .None }
     }
     .Some(std.text.join(out, ":"))
 }

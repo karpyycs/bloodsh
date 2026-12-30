@@ -12,6 +12,10 @@ pub struct Release {
     html_url: str
     asset_url: str
     digest: str
+    bloody_name: str = ""
+    bloody_url: str = ""
+    bloody_digest: str = ""
+    sums_url: str = ""
 }
 
 /// `v0.15.2` as `0.15.2`.
@@ -92,9 +96,16 @@ pub fn release_parse(text: str) -> Release fails { std.json.Bad } {
     if root.get_field("assets")? is .Some(first) {
         let list = first
         while list.next_elem()? is .Some(a) {
-            if a.str_or("name", "")? == "bloodsh-setup.exe" {
+            let name = a.str_or("name", "")?
+            if name == "bloodsh-setup.exe" {
                 out.asset_url = a.str_or("browser_download_url", "")?
                 out.digest = a.str_or("digest", "")?
+            } else if name.starts_with("bloodsh-bloody-") && name.ends_with(".zip") {
+                out.bloody_name = name.clone()
+                out.bloody_url = a.str_or("browser_download_url", "")?
+                out.bloody_digest = a.str_or("digest", "")?
+            } else if name == "SHA256SUMS.txt" {
+                out.sums_url = a.str_or("browser_download_url", "")?
             }
         }
     }
@@ -203,5 +214,95 @@ pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.
         return if installed.0 == 255 { 1 } else { installed.0.to_u8() }
     }
     tell("Updated bloodsh $VERSION -> ${rel.latest}.\n")
+    0
+}
+
+/// Whether the bloody pack is in beside `root` (any `.exe` in its tools\bloody): with none there,
+/// --bloody finds only Git's own tools, and --status/--report say so instead of failing.
+pub fn bloody_present(root: str) -> bool needs { std.sys.Fs } {
+    for e in std.sys.Fs.list("$root\\tools\\bloody") catch { _ => return false } {
+        if e.name.ends_with(".exe") { return true }
+    }
+    false
+}
+
+priv fn bloody_release(curl: str, url: str, json_path: str) -> Option<Release> needs { std.sys.Process, std.sys.Fs } {
+    if !update_fetch(curl.clone(), url.clone(), json_path.clone(), true) { return .None }
+    let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(json_path.clone()) catch { _ => return .None })
+    let rel_o: Option<Release> = try { .Some(release_parse(text)?) } catch { _ => .None }
+    let rel = rel_o ?? return .None
+    if rel.latest == "" { return .None }
+    .Some(rel)
+}
+
+/// The SHA-256 a SHA256SUMS.txt text names for `name`, or nothing.
+priv fn sums_digest(text: str, name: str) -> str {
+    for line in text.split("\n") {
+        let f: Vec<str> = []
+        for w in line.replace("\t", " ").trim().split(" ") { if w.trim() != "" { f.push(w.trim().clone()) } }
+        if f.len() >= 2 {
+            let file = if f[1].starts_with("*") { f[1][1..].clone() } else { f[1].clone() }
+            if file == name { return std.text.ascii_lower_str(f[0].clone()) }
+        }
+    }
+    "".clone()
+}
+
+/// `bloodsh --bloody-install`: download the release's bloody pack zip with curl, check its SHA-256
+/// (the asset's digest, or SHA256SUMS.txt), and unpack it in-process into tools\bloody beside
+/// bloodsh.exe, turning bloody mode on with the flag file there. Nothing is installed unverified.
+pub fn run_bloody_install() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if std.sys.Env.arg(1) is .Some(_) { tell("bloodsh --bloody-install\n"); return 2 }
+    let root = { folder(std.sys.Process.self_path()?) } catch { _ => "" }
+    if root == "" { tell("bloodsh --bloody-install: could not find bloodsh.exe\n"); return 1 }
+    let tmp = "${std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"}\\bloodsh-bloody-${std.sys.Process.pid()}"
+    let json_path = "$tmp.json"
+    let zip_path = "$tmp.zip"
+    let sums_path = "$tmp.sums"
+    defer { std.sys.Fs.remove(json_path.clone()) catch { _ => {} }; std.sys.Fs.remove(zip_path.clone()) catch { _ => {} }; std.sys.Fs.remove(sums_path.clone()) catch { _ => {} } }
+    let curl = update_curl()
+    let given = std.sys.Env.var("BLOODSH_UPDATE_URL") ?? ""
+    let rel_o: Option<Release> = if given != "" { bloody_release(curl.clone(), given.clone(), json_path.clone()) } else {
+        let by_tag = bloody_release(curl.clone(), "https://api.github.com/repos/karpyycs/bloodsh/releases/tags/v$VERSION".clone(), json_path.clone())
+        if by_tag is .Some(_) { by_tag } else { bloody_release(curl.clone(), "https://api.github.com/repos/karpyycs/bloodsh/releases/latest".clone(), json_path.clone()) }
+    }
+    let .Some(rel) = rel_o else { tell("bloodsh --bloody-install: could not read the release\n"); return 1 }
+    if rel.bloody_url == "" { tell("bloodsh --bloody-install: release ${rel.latest} has no bloody pack asset (bloodsh-bloody-${rel.latest}-windows-x64.zip)\n"); return 1 }
+    let want0 = if rel.bloody_digest.starts_with("sha256:") { rel.bloody_digest[7..].clone() } else { rel.bloody_digest.clone() }
+    let want = if want0 != "" { want0 } else if rel.sums_url != "" {
+        if !update_fetch(curl.clone(), rel.sums_url.clone(), sums_path.clone(), false) { tell("bloodsh --bloody-install: could not download ${rel.sums_url}\n"); return 1 }
+        let text = std.sys.decode_utf8_lossy(std.sys.Fs.read(sums_path.clone()) catch { _ => return 1 })
+        sums_digest(text.clone(), rel.bloody_name.clone())
+    } else { "".clone() }
+    let want = std.text.ascii_lower_str(want)
+    if want.len() != 64 { tell("bloodsh --bloody-install: the release names no SHA-256 for the bloody pack; refusing to install it unverified\n"); return 1 }
+    if !update_fetch(curl.clone(), rel.bloody_url.clone(), zip_path.clone(), false) { tell("bloodsh --bloody-install: could not download ${rel.bloody_url}\n"); return 1 }
+    let raw = std.sys.Fs.read(zip_path.clone()) catch { _ => return 1 }
+    let got = sha256_hex(std.bytes.Bytes.from_vec(raw.clone()))
+    if got != want {
+        tell("bloodsh --bloody-install: checksum mismatch for ${rel.bloody_name.clone()}: expected $want, got $got; refusing to install it\n")
+        return 1
+    }
+    let dir = "$root\\tools\\bloody"
+    let n_o = bloody_unpack(std.bytes.Bytes.from_vec(move raw), dir.clone())
+    let .Some(n) = n_o else { tell("bloodsh --bloody-install: could not unpack the bloody pack into $dir\n"); return 1 }
+    let flagged = true
+    std.sys.Fs.write("$root\\bloody".clone(), std.bytes.Bytes.into_vec(std.bytes.Bytes.new())) catch { _ => { flagged = false } }
+    if flagged { tell("Installed $n Blood tools into $dir. Bloody mode is on (the flag file beside bloodsh.exe); use --bloody or BLOODSH_BLOODY=1 where it is not.\n") } else { tell("Installed $n Blood tools into $dir. Turn bloody mode on with --bloody, BLOODSH_BLOODY=1 or bloodsh-setup --shell-bloody on.\n") }
+    0
+}
+
+/// `bloodsh --bloody-remove`: take the pack out again, and bloody mode with it.
+pub fn run_bloody_remove() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if std.sys.Env.arg(1) is .Some(_) { tell("bloodsh --bloody-remove\n"); return 2 }
+    let root = { folder(std.sys.Process.self_path()?) } catch { _ => "" }
+    if root == "" { tell("bloodsh --bloody-remove: could not find bloodsh.exe\n"); return 1 }
+    let dir = "$root\\tools\\bloody"
+    let had = std.sys.Fs.exists(dir.clone()) catch { _ => false }
+    if had { std.sys.Fs.remove_tree(dir.clone()) catch { _ => {} } }
+    let flag = "$root\\bloody"
+    if std.sys.Fs.exists(flag.clone()) catch { _ => false } { std.sys.Fs.remove(flag.clone()) catch { _ => {} } }
+    if std.sys.Fs.exists(dir.clone()) catch { _ => false } { tell("bloodsh --bloody-remove: could not remove $dir\n"); return 1 }
+    tell(if had { "Removed the bloody pack from $dir and turned bloody mode off.\n" } else { "No bloody pack is installed beside bloodsh.exe; nothing to remove.\n" })
     0
 }

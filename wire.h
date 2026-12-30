@@ -23,6 +23,7 @@ enum {
     ASK_BIG = 4096,   // it has more to read than it could send: only programs that the caller starts can have that
     ASK_FED = 1024,   // `input` is all that it has to read
     ASK_BLOODY = 8192, // --bloody
+    ASK_EXACT = 16384, // --exact, BLOODSH_QUICK=0/exact, or the file `exact`: no quick checks skipped
 };
 // What comes back: a byte for the kind, four for the size, and that many more.
 enum {

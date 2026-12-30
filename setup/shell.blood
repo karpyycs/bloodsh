@@ -185,7 +185,7 @@ fn named(what: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs } {
     false
 }
 
-/// A setting is a file of this name beside bloodsh.exe: `quick`, `compact` or `nobash`.
+/// A setting is a file of this name beside bloodsh.exe: `quick`, `compact`, `bloody`, `nobash` or `exact`.
 fn setting_file(name: str) -> str needs { std.sys.Env } { "${target()}\\$name" }
 pub fn is_on(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { exists(setting_file(name)) }
 

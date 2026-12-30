@@ -4,6 +4,11 @@ name: release
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'docs/**'
+      - 'bucket/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -128,5 +133,34 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           V: ${{ needs.version.outputs.version }}
         run: |
-          (cd dist && sha256sum bloodsh-setup.exe "bloodsh-$V-windows-x64.zip") > dist/SHA256SUMS.txt
-          gh release create "v$V" dist/bloodsh-setup.exe "dist/bloodsh-$V-windows-x64.zip" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --generate-notes --notes "Open bloodsh-setup.exe and pick your apps."
+          (cd dist && sha256sum bloodsh-setup.exe "bloodsh-$V-windows-x64.zip" "bloodsh-bloody-$V-windows-x64.zip") > dist/SHA256SUMS.txt
+          gh release create "v$V" dist/bloodsh-setup.exe "dist/bloodsh-$V-windows-x64.zip" "dist/bloodsh-bloody-$V-windows-x64.zip" dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "bloodsh $V" --generate-notes --notes "Open bloodsh-setup.exe and pick your apps."
+      - name: Update Scoop bucket
+        if: needs.version.outputs.new == 'true' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          export HASH=$(sha256sum "dist/bloodsh-$V-windows-x64.zip" | cut -d' ' -f1)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote set-url origin "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git fetch origin main
+          git checkout -B main origin/main
+          python - <<'PY'
+          import json, os
+          v, h = os.environ['V'], os.environ['HASH']
+          p = 'bucket/bloodsh.json'
+          j = json.load(open(p, encoding='utf-8'))
+          j['version'] = v
+          a = j['architecture']['64bit']
+          a['url'] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{v}/bloodsh-{v}-windows-x64.zip"
+          a['hash'] = h
+          json.dump(j, open(p, 'w', encoding='utf-8', newline='\n'), indent=4)
+          open(p, 'a', encoding='utf-8').write('\n')
+          PY
+          git add bucket/bloodsh.json
+          if git diff --cached --quiet; then echo "Scoop manifest is already at $V"; exit 0; fi
+          git commit -m "chore: update Scoop manifest to $V [skip ci]"
+          git pull --rebase origin main
+          git push origin main

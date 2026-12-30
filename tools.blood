@@ -131,9 +131,12 @@ priv fn keeps_readonly(args: Vec<str>) -> bool {
 
 /// Whether `name` is a read-only program whose in-process handler may be passed over for Git's own:
 /// the `PROGRAMS` without the ones that have their own fallback (`ls`, `sed`, `grep`, `jq`), answer
-/// for themselves (`find`), or are programs of their own (`rg`, `git`). Shell builtins that the
-/// handlers above run (`echo`, `xargs`, `sleep`, ...) are not here, so their refusals stand.
+/// for themselves (`find`), or are programs of their own (`rg`, `git`). `cat` is here though it sits
+/// in `OWN`: our handler declines forms like `-n`, and then Git's `cat` has its say instead of a
+/// refusal. Other shell builtins that the handlers above run (`echo`, `xargs`, `sleep`, ...) are not
+/// here, so their refusals stand.
 priv fn reads_only(name: str) -> bool {
+    if name == "cat" { return true }
     for p in PROGRAMS {
         if p == name { return !(name == "ls" || name == "sed" || name == "grep" || name == "jq" || name == "find" || name == "rg" || name == "git") }
     }
@@ -598,9 +601,15 @@ priv fn sed_has_F(s: str) -> bool {
 }
 
 /// In `--bloody` mode, the bundled Blood tool for a Git tool of the same job, or `path` itself. `grep` is
-/// not among them: bgrep as grep does not keep grep's output, so ours still answers for it. `sort` is:
+/// not among them: bgrep takes rg's flags and regexps, not grep's (BRE patterns, `-c` over many files),
+/// so ours still answers for it and bgrep is its own command. `cat` and `find` are not either: bat's
+/// `-n`/`-A` spellings and fd's arguments are not cat's or find's, so Git's programs still answer the
+/// forms our built-ins decline. `sort` is:
 /// bsort as `tools/bloody/sort.exe` takes words as a Windows program (see `of_bloody`), on the quick
 /// path here and on the write path alike. `sha256sum` maps to `bhash --sha256` (see `program`).
+/// `b3sum` and `bgrep` are not remapped: Git has neither, and `bloody_first` puts `tools\bloody`
+/// first on PATH in `--bloody` mode, so they run as themselves there - and as whatever PATH has
+/// without it (nothing, when PATH has no b3sum: 127, not a hijack to a Git exe that is not there).
 priv fn bloody_exe(ctx: Ctx, path: str) -> str needs { std.sys.Fs } {
     if !ctx.sh.bloody || ctx.sh.tools == "" { return path.clone() }
     let flat = path.replace("\\", "/")
@@ -658,7 +667,7 @@ pub fn program(ctx: Ctx, path: str, given: Vec<str>, input: std.bytes.Bytes, fee
     let args = real_args(ctx, given)?
     let exe = bloody_exe(ctx, path)
     let used_bloody = exe != path
-    if used_bloody && exe.ends_with("\\bhash.exe") {
+    if used_bloody && args[0].clone() == "sha256sum" && exe.ends_with("\\bhash.exe") {
         // `bhash --sha256` for a `sha256sum` of Git's that ours skipped (its flags): only the flags bhash
         // understands, `--binary`/`-b` dropped (it is the only thing Git's does on Windows anyway).
         let ok = true

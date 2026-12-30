@@ -30,7 +30,7 @@ def pair(c):
     if r: bad.append(r)
 STATS = os.path.join(d, '.git', 'stats.txt')
 off = Later([EXE], env={'BLOODSH_QUICK': 'off'})
-os.environ['BLOODSH_QUICK'] = ''; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': ''})
+os.environ['BLOODSH_QUICK'] = '0'; on = Mcp([EXE], env={'BLOODSH_STATS': STATS, 'BLOODSH_QUICK': '0'})
 # Those that change the repo run in order, the others side by side.
 turn = [c for c in C if c.startswith('git')]
 with ThreadPoolExecutor(min(6, os.cpu_count())) as ex: list(ex.map(pair, (c for c in C if c not in turn)))
