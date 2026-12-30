@@ -1,101 +1,94 @@
-<!-- Banner slot: drop your banner image at docs/banner.png and uncomment the line below -->
 <!-- <p align="center"><img src="docs/banner.png" alt="Speed up your harness with bloodsh" width="100%"></p> -->
 
 # bloodsh
 
-**A fast native shell and MCP server for AI coding agents on Windows.**
+A fast shell and MCP server for AI coding agents on Windows, written in [Blood](https://github.com/anomalyco/blood) and C.
 
-Starting Git Bash on Windows costs ~60–100 ms per command—and seconds on recursive searches or multi-command inspections. `bloodsh` (written in [Blood](https://github.com/anomalyco/blood) + C) handles everyday shell commands, pipes, loops, arrays, regex, `grep`, `find`, `diff`, archives, read-only `git`, and `jq` **in-process** with zero Bash startup, falling back to Git Bash only when a command genuinely needs it (or refusing cleanly in `--strict-nobash` mode).
+Git Bash takes 60-100 ms to start per command on Windows, and much longer on recursive searches or chained checks. bloodsh handles the common shell syntax and tools in-process (pipes, loops, arrays, regex, grep, find, diff, tar/zip/xz, read-only git, and jq) without starting Bash. Anything it cannot handle safely falls back to Git Bash, or fails with exit 199 if you turn on `--strict-nobash`.
 
-- **Drop-in `bash.exe` replacement:** Speeds up your agent's built-in terminal (`Claude Code`, `Pi`, `OpenCode`, `DSH`, or any app that takes a shell path).
-- **Two-tool MCP server (`run` & `run_batch`):** Runs independent commands in parallel in one turn, compacts verbose listings, and keeps replies under client size limits.
-- **Zero idle overhead:** Lazy Git Bash warm-pooling starts **zero** Git Bash processes on native-only sessions.
-
----
+You can use it as your agent's shell (`sh\bash.exe` / `bloodsh-sh.exe`), as a two-tool MCP server (`run` and `run_batch`), or both together. When both are active they share one process and file cache, and Git Bash is never started at all unless a command actually needs it.
 
 ## Install
 
-Requires **Windows 64-bit** and [Git for Windows](https://git-scm.com/download/win).
+Needs Windows 64-bit and [Git for Windows](https://git-scm.com/download/win).
 
-### 1. Installer (recommended — registers your apps automatically)
-1. Download **`bloodsh-setup.exe`** from [Releases](https://github.com/karpyycs/bloodsh/releases) and open it.
-2. Click **Install** next to your apps in the **MCP** and/or **Shell** tabs.
-3. Restart your app (for OpenCode, click **Restart opencode** or run `opencode service restart`).
+### Setup app
 
-### 2. Scoop
+1. Download `bloodsh-setup.exe` from [Releases](https://github.com/karpyycs/bloodsh/releases) and open it.
+2. Click Install next to your apps under the MCP and/or Shell tabs.
+3. Restart your app (for OpenCode, use the Restart opencode button or run `opencode service restart`).
+
+### Scoop
+
 ```powershell
 scoop bucket add bloodsh https://github.com/karpyycs/bloodsh
 scoop install bloodsh
 ```
 
-### 3. Let your agent install it
-Drop this repo link into your coding agent—[**`AGENTS.md`**](AGENTS.md) has the exact non-interactive install, configuration, and verification instructions.
+### Let your agent install it
+
+Give your agent this repo URL and point it at [AGENTS.md](AGENTS.md). It has the headless install commands, config paths, and verification steps.
 
 ### Updating
-Once installed, update straight from your terminal (downloads `bloodsh-setup.exe`, verifies SHA-256, stops the old daemon cleanly, and updates in place):
+
 ```cmd
 bloodsh --update
 ```
 
----
+This checks GitHub Releases, verifies the SHA-256 of `bloodsh-setup.exe`, stops the old daemon, and installs the new version.
 
-## Speed
+## Benchmarks
 
-### In real harnesses (6-command repo inspection, mock LLM, zero API cost)
+Mock-LLM repo inspection (6 commands, zero API cost, medians of 3 runs on Windows 11):
 
-| Harness | Default (No bloodsh) | bloodsh Shell only | Fastest config (`run_batch`) | Speedup | Git Bash started? |
+| Harness | Without bloodsh | Shell only | Fastest (`run_batch`) | Speedup | Git Bash started? |
 |---|---:|---:|---:|---:|:---:|
-| **Claude Code** `2.1.358` | 2206 ms (7 turns) | 570 ms (7 turns) | **378 ms** (2 turns) | **5.8×** | **no** |
-| **Pi** `1.12.0` | 2102 ms (7 turns) | **459 ms** (7 turns) | **577 ms** (2 turns, -46% bytes) | **4.6×** | **no** |
-| **OpenCode** `v2.7.0` | 3424 ms (7 turns) | 1920 ms (7 turns) | **1183 ms** (2 turns) | **2.9×** | **no** |
-| **DSH** `0.4.0-rc.1` | 4380 ms (`pwsh`) | 3211 ms (sandboxed) | **1583 ms** (2 turns, -54% bytes) | **2.8×** | **no** |
+| Claude Code `2.1.358` | 2206 ms (7 turns) | 570 ms (7 turns) | 378 ms (2 turns) | 5.8x | no |
+| Pi `1.12.0` | 2102 ms (7 turns) | 459 ms (7 turns) | 577 ms (2 turns, -46% bytes) | 4.6x | no |
+| OpenCode `v2.7.0` | 3424 ms (7 turns) | 1920 ms (7 turns) | 1183 ms (2 turns) | 2.9x | no |
+| DSH `0.4.0-rc.1` | 4380 ms (pwsh) | 3211 ms (sandboxed) | 1583 ms (2 turns, -54% bytes) | 2.8x | no |
 
-### Direct engine (10 everyday commands, sum of medians)
+Direct engine (10 commands, sum of medians):
 
-| Git Bash | PowerShell | `bloodsh` shell | `bloodsh` strict | `bloodsh` MCP `run` |
+| Git Bash | PowerShell | bloodsh shell | bloodsh strict | bloodsh MCP `run` |
 |---:|---:|---:|---:|---:|
-| 1919.0 ms | 9319.3 ms | **45.3 ms** (42×) | **44.4 ms** (43×) | **13.4 ms** (143×) |
+| 1919.0 ms | 9319.3 ms | 45.3 ms (42x) | 44.4 ms (43x) | 13.4 ms (143x) |
 
-**Test it on your own machine** (built-in, ~4 seconds, no Python or repo required):
+Run the built-in benchmark on your own machine (takes ~4 seconds, no Python needed):
+
 ```cmd
 bloodsh --benchmark
 ```
 
-Full per-command and per-harness tables live in [**`docs/benchmarks.md`**](docs/benchmarks.md).
+Full per-command and per-harness tables are in [docs/benchmarks.md](docs/benchmarks.md).
 
----
+## Modes
 
-## Modes & Settings
+All four can be toggled in `bloodsh-setup.exe` (Settings tab), passed as flags, or set via `BLOODSH_*` env vars:
 
-Toggle these in **`bloodsh-setup.exe` → Settings**, via CLI flags, or via `BLOODSH_*` environment variables:
-
-- **`--strict-nobash`** (`BLOODSH_NOBASH=1`): Guarantees Git Bash is **never** spawned. Unsupported Bash-only syntax (signal traps, `>(...)`, background `&`) exits `199` with an exact reason and logs a redacted shape to `~/.bloodsh/refused.log` (inspect with `bloodsh --report`).
-- **`--bloody`** (`BLOODSH_BLOODY=1`): Prefers 21 bundled native [Blood](https://github.com/anomalyco/blood) tools (`rg`, `awk`, `jq`, `sed`, `diff`, `wc`, `du`, `fd`, `bat`, `sort`, `sqlite3`, `bhash`, and more) over Git's MSYS2 binaries. In-process `diff`, `tar`, `gzip`, `zstd`, `xz`, `zip`/`unzip`, read-only `git`, and everyday `jq` run automatically in every mode.
-- **`--quick`** (`BLOODSH_QUICK=1`): Skips extra compatibility checks for maximum speed.
-- **`--compact`** (`BLOODSH_COMPACT=1`): Trims repetitive file listings and grep output in shell mode to save tokens.
-
----
+- `--strict-nobash` (`BLOODSH_NOBASH=1`): never starts Git Bash. Bash-only features (signal traps, `>(...)`, background `&`) exit 199 with a reason and log a redacted command shape to `~/.bloodsh/refused.log`.
+- `--bloody` (`BLOODSH_BLOODY=1`): prefers 21 bundled native [Blood](https://github.com/anomalyco/blood) tools (`rg`, `awk`, `jq`, `sed`, `diff`, `wc`, `du`, `fd`, `bat`, `sort`, `sqlite3`, `bhash`, and others) over Git's MSYS2 binaries. In-process `diff`, `tar`, `gzip`, `zstd`, `xz`, `zip`/`unzip`, read-only `git`, and everyday `jq` run in all modes.
+- `--quick` (`BLOODSH_QUICK=1`): skips extra compatibility checks to run faster.
+- `--compact` (`BLOODSH_COMPACT=1`): trims noisy file listings and grep output in shell mode.
 
 ## Commands
 
-| Command | What it does |
+| Command | Description |
 |---|---|
-| `bloodsh` | Starts the MCP server over stdio (your AI app launches this automatically) |
+| `bloodsh` | Runs the MCP server over stdio (started by your app) |
 | `bloodsh --version` | Prints the installed version |
-| `bloodsh --benchmark` (`--bench`) | Runs a self-contained speed test (`[--runs N] [--json]`) on a temp fixture & private daemon |
-| `bloodsh --update [--check]` | Checks GitHub Releases, verifies SHA-256, and runs `bloodsh-setup.exe --install` |
-| `bloodsh --stats [24h\|7d\|all\|--clear]` | Shows command counts, timing, turns folded, and bytes saved (`--clear` resets logs) |
-| `bloodsh --report [--clear]` | Shows top `--strict-nobash` refusal reasons + redacted shapes (`--clear` resets log) |
+| `bloodsh --benchmark` (`--bench`) | Times Git Bash, bloodsh shell, and in-process execution (`[--runs N] [--json]`) |
+| `bloodsh --update [--check]` | Checks GitHub Releases and installs updates after verifying SHA-256 |
+| `bloodsh --stats [24h\|7d\|all\|--clear]` | Shows command counts, timing, turns folded, and bytes saved |
+| `bloodsh --report [--clear]` | Prints top `--strict-nobash` refusal reasons and recent redacted entries |
 | `bloodsh --start` / `--stop` / `--status` | Controls the background shell daemon (auto-starts on demand, idles out after 30 min) |
-| `bloodsh -c "cmd"` / `bloodsh-sh -c "cmd"` | Runs a single command like `bash.exe -c` (`bloodsh-sh.exe` starts faster) |
+| `bloodsh -c "cmd"` / `bloodsh-sh -c "cmd"` | Runs one command like `bash.exe -c` (`bloodsh-sh.exe` starts faster) |
 
----
+## Docs
 
-## Documentation
-
-- [**`AGENTS.md`**](AGENTS.md) — Quick-start guide for AI agents (auto-install, tool tips, exit codes, env vars)
-- [**`docs/reference.md`**](docs/reference.md) — Deep dive: Shell stand-in, DSH sandbox, `--strict-nobash` matrix, `--bloody` bundled tools, daemon details, env vars, and building from source
-- [**`docs/benchmarks.md`**](docs/benchmarks.md) — Full 10-command direct matrix, 8-command burst numbers, and all 4 harness tables
+- [AGENTS.md](AGENTS.md): setup instructions, CLI controls, exit codes, and env vars for AI agents
+- [docs/reference.md](docs/reference.md): shell setup per app, DSH sandbox, daemon behavior, `--strict-nobash` coverage, `--bloody` tools, env vars, and building from source
+- [docs/benchmarks.md](docs/benchmarks.md): full 10-command direct matrix, 8-command burst, and per-harness mock-LLM tables
 
 ## License
 
