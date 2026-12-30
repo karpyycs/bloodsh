@@ -49,9 +49,22 @@ pub fn archive_readonly(words: Vec<Word>) -> bool {
     }
     if name == "zip" { return false }
     if name == "unzip" {
-        for a in args {
-            if a == "-l" || a == "-p" { return true }
-            if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") { for c in std.bytes.of_str(a) { if c == 'l' || c == 'p' { return true } } }
+        let i: u64 = 0
+        while i < args.len() {
+            let a = args[i].clone()
+            if a.starts_with("-") && a.len() > 1 && !a.starts_with("--") {
+                let b = std.bytes.of_str(a.clone())
+                let j: u64 = 1
+                let takes_next = false
+                while j < b.len() {
+                    let c = b[j]
+                    if c == 'd' { if j + 1 >= b.len() { takes_next = true }; break }
+                    if c == 'l' || c == 'p' { return true }
+                    j += 1
+                }
+                if takes_next { i += 1 }
+            }
+            i += 1
         }
         return false
     }
@@ -442,6 +455,7 @@ priv fn zip_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> 
 
 priv fn zip_bad_path(p: str) -> bool {
     let n = p.replace("\\", "/")
+    if n.contains(":") { return true }
     if n.starts_with("/") { return true }
     if n.len() > 2 && letter(n.byte(0)) && n.byte(1) == ':' { return true }
     for part in n.split("/") { if part == ".." { return true } }
@@ -452,6 +466,26 @@ priv fn zip_member_hit(pat: str, path: str) -> bool {
     if pat.contains("*") || pat.contains("?") || pat.contains("[") { matches(std.bytes.of_str(pat.clone()), std.bytes.of_str(path.clone())) } else { pat == path }
 }
 
+/// Whether a symlink at `entry` pointing at `target` would land outside the folder it is unpacked into:
+/// an absolute target, or `..` steps past that folder (junked names sit in the folder itself).
+priv fn zip_link_escapes(entry: str, target: str, junk: bool) -> bool {
+    let t = target.replace("\\", "/")
+    if t.contains(":") || t.starts_with("/") { return true }
+    let depth: u64 = 0
+    if !junk {
+        let parts = entry.replace("\\", "/").split("/")
+        let i: u64 = 0
+        while i + 1 < parts.len() {
+            let p = parts[i].clone()
+            if p.len() > 0 && p != "." { depth += 1 }
+            i += 1
+        }
+    }
+    for part in target.replace("\\", "/").split("/") {
+        if part == ".." { if depth == 0 { return true }; depth -= 1 } else if part.len() > 0 && part != "." { depth += 1 }
+    }
+    false
+}
 /// `unzip [options] archive [members...]`: list, print or unpack, refusing paths out of the folder first.
 priv fn unzip_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let list = false
@@ -522,9 +556,17 @@ priv fn unzip_in(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes) -> Option<Out
         out.push_str("$pre$tot                     ${wanted.len()} file${if wanted.len() == 1 { "" } else { "s" }}\n")
         return .Some(Out { data: move out, code: 0 })
     }
-    // Nothing is written until every name is known to stay inside.
+    // Nothing is written until every name (and every symlink target) is known to stay inside.
     for idx in wanted.clone() {
-        if zip_bad_path(entries[idx].path.clone()) { return .Some(trouble("unzip: refusing to extract ${entries[idx].path}", 2)) }
+        let e = entries[idx].clone()
+        if zip_bad_path(e.path.clone()) { return .Some(trouble("unzip: refusing to extract ${e.path}", 2)) }
+        let mode = (e.external_attrs >> 16) & 0o170000u32
+        if mode == 0o120000u32 {
+            let body: Option<Vec<u8>> = try { .Some(arch.bytes_at(idx, opts)?) } catch { _ => .None }
+            let body = body ?? return .None
+            let target = std.bytes.to_str(body.clone()) catch { _ => return .None }
+            if zip_link_escapes(e.path.clone(), target.clone(), junk) { return .Some(trouble("unzip: refusing to extract ${e.path}", 2)) }
+        }
     }
     let opts2 = opts
     if to_stdout {

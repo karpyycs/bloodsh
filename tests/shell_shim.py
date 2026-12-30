@@ -906,7 +906,14 @@ def archives():
     with _zf.ZipFile(os.path.join(d, 'evil.zip'), 'w') as zz:
         zz.writestr('../evil.txt', 'evil\n'); zz.writestr('/abs.txt', 'abs\n')
     r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evout; unzip -o -d evout evil.zip; echo rc=$?'])
-    check('unzip: traversal refused', r[0] == 0 and b'rc=2\n' in r[1] and not os.path.exists(os.path.join(d, 'evil.txt')) and not os.path.exists(os.path.join(d, 'evout', 'evil.txt')), r)    # None of the strict archive work above started Bash.
+    check('unzip: traversal refused', r[0] == 0 and b'rc=2\n' in r[1] and not os.path.exists(os.path.join(d, 'evil.txt')) and not os.path.exists(os.path.join(d, 'evout', 'evil.txt')), r)
+    with _zf.ZipFile(os.path.join(d, 'evil-link.zip'), 'w') as zz:
+        for nm, tgt in (('link', '/etc/passwd'), ('sub/link2', '../../evil.txt')):
+            zi = _zf.ZipInfo(nm); zi.create_system = 3; zi.external_attr = 0o120777 << 16; zz.writestr(zi, tgt)
+        zz.writestr('ok.txt', 'ok\n')
+    r = run(SH, ['--strict-nobash', '-c', 'mkdir -p evlout; unzip -o -d evlout evil-link.zip; echo rc=$?'])
+    check('unzip: symlink escape refused before writing', r[0] == 0 and b'rc=2\n' in r[1] and not os.path.lexists(os.path.join(d, 'evlout', 'link')) and not os.path.lexists(os.path.join(d, 'evlout', 'sub', 'link2')) and not os.path.lexists(os.path.join(d, 'evlout', 'ok.txt')), r)
+    # None of the strict archive work above started Bash.
     want = run(BASH, ['-c', 'tar -tzf a2.tgz'])
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:

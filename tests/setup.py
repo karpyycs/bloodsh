@@ -198,6 +198,15 @@ code, out = run(env, '--install')
 moved = [f for f in os.listdir(at('.bloodsh')) if '.moved' in f] + [f for f in os.listdir(at(r'.bloodsh\tools')) if '.moved' in f]
 old = [f for f in os.listdir(at('.bloodsh')) if '.old' in f]
 check('update: moved files cleaned, a daemon answers', code == 0 and not moved and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]) and (pid2 == pid1 or not old), (moved, old, pid1, pid2, out))
+try:
+    with open(B, 'ab') as f: f.write(b'x')
+except OSError: pass  # a running image can refuse it; the differs-check below is only for exercising the stop path
+mcp = subprocess.Popen([B], env={**env, 'BLOODSH_PIPE': PIPE + '-m'}, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+end = time.time() + 10
+while PIPE + '-m' not in os.listdir('\\\\.\\pipe\\') and time.time() < end: time.sleep(.05)
+code, out = run(env, '--install')
+check('update: a bare MCP server is not killed, the daemon answers', code == 0 and mcp.poll() is None and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]), (out, mcp.poll(), life('--status')))
+mcp.kill(); mcp.wait(timeout=30)
 for pid, _n in ours(): subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
 time.sleep(.5)# Calls that come while it ends go to the next one.
 life('--start'); mix = [subprocess.Popen([SH, '-c', f'echo {i}'], env=env, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) if i != 6 else subprocess.Popen([B, '--stop'], env=env, stdout=subprocess.PIPE) for i in range(16)]

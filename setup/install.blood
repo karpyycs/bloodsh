@@ -205,6 +205,7 @@ pub extern service Win {
     fn daemon(exe: [u8]) -> u32 = "setup_daemon"
     fn life(exe: [u8], start: i32) -> i32 = "setup_life"
     fn kill(pid: u32) -> i32 = "setup_kill"
+    fn sleep(ms: u32) -> i32 = "setup_sleep"
 }
 
 /// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.
@@ -438,12 +439,12 @@ fn put_files(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     if was_daemon {
         set_daemon(false) catch { _ => {} }
         let tries: u64 = 0
-        while tries < 30 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1 }
+        while tries < 40 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1; Win.sleep(50) }
         if Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 {
             // Talking to it is not ours to do (its pipe refuses this process): end it by id.
             let _ = Win.kill(dpid)
             tries = 0
-            while tries < 300 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1 }
+            while tries < 300 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1; Win.sleep(50) }
         }
     }
     let all = p.files.clone()

@@ -1192,3 +1192,7 @@ echo a.txt | xargs sh -c "echo hi"
 find . -name a.txt -exec sh -c 'echo found' \;
 %%
 echo "[$BASH_SOURCE]"
+%%
+printf 'a\nb' | { mapfile -t arr; echo "${arr[0]}|${arr[1]}|${#arr[@]}"; }
+%%
+set -x; x=1; FOO=$x echo hi

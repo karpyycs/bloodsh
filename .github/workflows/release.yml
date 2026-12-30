@@ -101,9 +101,10 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: .blood/baselines
-          # No test hash: each file's own meta (tools + fixture hash, see Baselines) decides what is reusable,
-          # so adding a case reuses the answers already kept instead of starting every suite from zero.
-          key: baselines-windows-2025-${{ steps.baselines.outputs.tools }}
+          # The hash belongs on the exact key too: actions/cache skips re-saving on an exact hit, so without it
+          # new baselines would never be kept. Restores reuse the prefix, and each file's own meta (tools +
+          # fixture hash, see Baselines) decides what is reusable; a kept answer that no longer matches is asked again.
+          key: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-${{ hashFiles('tests/**') }}
           restore-keys: baselines-windows-2025-${{ steps.baselines.outputs.tools }}-
       - uses: actions/cache@v6
         with:

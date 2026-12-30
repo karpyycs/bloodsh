@@ -155,7 +155,37 @@ int32_t setup_restart(const uint8_t *exe, size_t len) {
 
 // The process that answers shells right now, by the exe it runs from, or 0. Asking its pipe who
 // serves is refused this process (it runs in a job of its own), so the processes are looked at instead.
+// Only a true daemon (`<exe> --daemon`) counts: a bare bloodsh.exe is an MCP server some editor
+// is using, and must never be stopped, killed, or reported as the daemon.
 #include <tlhelp32.h>
+typedef LONG (WINAPI *setup_ntqip)(HANDLE, ULONG, PVOID, ULONG, PULONG);
+typedef struct { USHORT Length; USHORT MaximumLength; wchar_t *Buffer; } setup_us;
+static int setup_is_daemon(HANDLE p) {
+    static setup_ntqip qip = NULL;
+    static int tried = 0;
+    if (!tried) { tried = 1; HMODULE n = GetModuleHandleW(L"ntdll.dll"); if (n) qip = (setup_ntqip)GetProcAddress(n, "NtQueryInformationProcess"); }
+    if (!qip) return 0;
+    // The buffer holds the UNICODE_STRING and the command line right after it (60: ProcessCommandLineInformation).
+    BYTE *buf = malloc(65536);
+    if (!buf) return 0;
+    setup_us *cmd = (setup_us *)buf;
+    int has = 0;
+    if (qip(p, 60, buf, 65536, NULL) == 0 && cmd->Buffer && cmd->Length >= 16) {
+        wchar_t *text = cmd->Buffer;
+        size_t n = cmd->Length / sizeof(wchar_t);
+        if ((BYTE *)text >= buf && (BYTE *)text + cmd->Length <= buf + 65536) {
+            for (size_t i = 0; i + 8 <= n; i++) {
+                if (text[i] == L'-' && text[i + 1] == L'-' && text[i + 2] == L'd' && text[i + 3] == L'a' &&
+                    text[i + 4] == L'e' && text[i + 5] == L'm' && text[i + 6] == L'o' && text[i + 7] == L'n') {
+                    wchar_t after = i + 8 < n ? text[i + 8] : L'\0';
+                    if (after == L'\0' || after == L' ' || after == L'\"' || after == L'\t') { has = 1; break; }
+                }
+            }
+        }
+    }
+    free(buf);
+    return has;
+}
 uint32_t setup_daemon(const uint8_t *exe, size_t len) {
     wchar_t *path = widen(exe, len), name[700];
     uint32_t found = 0;
@@ -169,7 +199,7 @@ uint32_t setup_daemon(const uint8_t *exe, size_t len) {
             HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
             if (!p) continue;
             DWORD n = 700;
-            if (QueryFullProcessImageNameW(p, 0, name, &n) && n < 700 && _wcsicmp(name, path) == 0) found = e.th32ProcessID;
+            if (QueryFullProcessImageNameW(p, 0, name, &n) && n < 700 && _wcsicmp(name, path) == 0 && setup_is_daemon(p)) found = e.th32ProcessID;
             CloseHandle(p);
             if (found) break;
         } while (Process32NextW(snap, &e));
@@ -178,6 +208,8 @@ uint32_t setup_daemon(const uint8_t *exe, size_t len) {
     free(path);
     return found;
 }
+// Waits a little, so waiting for the daemon to end is not a busy spin.
+int32_t setup_sleep(uint32_t ms) { Sleep(ms); return 1; }
 // Ends the daemon by its process id, for when talking to it is not ours to do.
 int32_t setup_kill(uint32_t pid) {
     HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);

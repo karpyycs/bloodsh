@@ -1218,8 +1218,9 @@ priv fn trace_quote(w: str) -> str {
 
 priv fn trace_line(st: State, words: Vec<str>) -> str {
     let ps4 = raw_value(st, "PS4") ?? "+ "
-    let lead = if ps4.len() > 0 { ps4[..1].clone() } else { "+".clone() }
-    let rest = if ps4.len() > 1 { ps4[1..].clone() } else if ps4.len() == 1 { "".clone() } else { " ".clone() }
+    // Slicing by bytes is only safe when the first byte is ASCII; a multi-byte lead takes the whole PS4 as rest.
+    let lead = if ps4.len() == 0 { "+".clone() } else if ps4.byte(0) < 128 { ps4[..1].clone() } else { "".clone() }
+    let rest = if ps4.len() == 0 { " ".clone() } else if ps4.byte(0) < 128 { if ps4.len() > 1 { ps4[1..].clone() } else { "".clone() } } else { ps4.clone() }
     let pre = ""
     for _ in 0..st.xdeep + 1 { pre.push(lead.clone()) }
     let shown: Vec<str> = []
@@ -1357,7 +1358,8 @@ priv fn do_mapfile(args: Vec<str>, mut st: State, mut input: Input) -> u64 fails
                         }
                     } else {
                         let .Some(n) = whole(v.clone()) else { fail Skip { why: "mapfile $v" } }
-                        if c == 'n' { most = n } else { if n < 0 { fail Skip { why: "mapfile $v" } }; skip = n.to_u64() }
+                        if n < 0 { fail Skip { why: "mapfile $v" } }
+                        if c == 'n' { most = n } else { skip = n.to_u64() }
                     }
                     j = b.len()
                     continue
@@ -1384,7 +1386,7 @@ priv fn do_mapfile(args: Vec<str>, mut st: State, mut input: Input) -> u64 fails
         let line = std.bytes.to_str(data[at..stop]) catch { _ => fail Skip {} }
         at = stop
         if skipped < skip { skipped += 1; continue }
-        items.push(if strip && line.len() > 0 { line[..line.len() - 1].clone() } else { line })
+        items.push(if strip && e < data.len() { line[..line.len() - 1].clone() } else { line })
     }
     input.pos += at
     if is_assoc(st, name.clone()) { drop_var(mut st, name.clone()) }
@@ -1789,7 +1791,54 @@ pub fn kind_of_step(s: Step) -> str {
     }
 }
 
+priv fn saved_names(saved: Vec<(str, Option<str>, bool)>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..saved.len() { out.push(saved[i].0.clone()) }
+    out
+}
+priv fn restore_inline(mut st: State, saved: Vec<(str, Option<str>, bool)>) {
+    for (name, old, was_shared) in saved {
+        match old {
+            .Some(v) => {
+                set_raw(mut st, name.clone(), v.clone())
+                if !was_shared {
+                    let shared: Vec<str> = []
+                    for n in st.shared { if n != name { shared.push(n.clone()) } }
+                    st.shared = shared
+                }
+            }
+            .None => drop_var(mut st, name.clone()),
+        }
+    }
+}
+
+/// Inline assignments before a command (`FOO=$x echo hi`): they apply while the command runs,
+/// then the old values come back, as Bash does for a regular builtin. Only plain assignments.
 priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    if s.words.len() == 0 || s.sets.len() == 0 || s.call || s.shared {
+        run_known_inner(ctx, s, mut st, mut input, sorted, tag, .None, mut out)?
+        return
+    }
+    let cmd = fixed(s.words[0]) ?? fail Skip {}
+    if cmd == "read" { run_known_inner(ctx, s, mut st, mut input, sorted, tag, .None, mut out)?; return }
+    // Bash expands the command's words before the assignments in front of it take effect.
+    let pre_args = expand(ctx, s.words, mut st, tag)?
+    let saved: Vec<(str, Option<str>, bool)> = []
+    for w in s.sets {
+        if w.how != 0u8 || w.bare || w.name == "PATH" || w.name.starts_with("BLOODSH_") { fail Skip {} }
+        let v = one(ctx, w.word.bits, mut st, tag)?
+        if st.xtrace { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
+        let seen = has(saved_names(saved.clone()), w.name.clone())
+        if !seen { saved.push((w.name.clone(), raw_value(st, w.name.clone()), has(st.shared, w.name.clone()))) }
+        set_raw(mut st, w.name.clone(), v)
+        if !has(st.shared, w.name.clone()) { st.shared.push(w.name.clone()) }
+    }
+    let bare = s.clone()
+    bare.sets = []
+    let done = try { run_known_inner(ctx, bare, mut st, mut input, sorted, tag, .Some(pre_args), mut out)?; true } catch { Skip { late, lost, why } => { restore_inline(mut st, saved.clone()); fail Skip { late, lost, why } } }
+    restore_inline(mut st, saved)
+}
+priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bool, tag: str, pre: Option<Vec<str>>, mut out: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     if s.words.len() == 0 {
         // `x=$?` still sees the old code; `x=$(...)` leaves the one of its command.
         let ran = false
@@ -1857,11 +1906,11 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
         flush_early(mut st, mut out)
         return
     }
-    let args = expand(ctx, s.words, mut st, tag)?
+    let args = match pre { .Some(a) => a, .None => expand(ctx, s.words, mut st, tag)? }
     flush_early(mut st, mut out)
     if args.len() == 0 { fail Skip {} }
     if st.xtrace {
-        for w in s.sets { let v = fixed(w.word) ?? fail Skip {}; grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
+        for w in s.sets { let v = one(ctx, w.word.bits, mut st, tag)?; grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
         grumble(trace_line(st, args.clone()), s, mut st, mut out)?
     }
     if args[0] != "env" && args[0] != "printenv" { st.ran = true }
