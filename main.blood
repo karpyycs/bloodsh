@@ -45,8 +45,9 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          --compact, --quick, --exact and --strict-nobash go in front of it
   --compact              with -c: shorter lists of files and matches
   --bloody               prefer the bundled Blood tools (jq, sed, diff, sort, wc, du, fd,
-                         bat, bhash, ...) over Git's MSYS2 ones; bloodsh's own built-ins
-                         still come first, and --strict-nobash may be combined with it
+                         bat, bhash, b3sum, bgrep, ...) over Git's MSYS2 ones; the pack
+                         beyond rg/awk/jq comes from --bloody-install. Ours still come
+                         first, and --strict-nobash may be combined with it
   --start                starts the background daemon that answers shells, until --stop.
                          Without it they start one themselves, which ends after 30 idle minutes
   --stop                 ends it and all that it started, right after the commands that run

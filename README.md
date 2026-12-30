@@ -64,12 +64,19 @@ Full per-command and per-harness tables are in [docs/benchmarks.md](docs/benchma
 
 ## Modes
 
-All four can be toggled in `bloodsh-setup.exe` (Settings tab), passed as flags, or set via `BLOODSH_*` env vars:
+Quick mode is on by default. The setup app's Settings tab has just two rows (the background daemon and compact output); the rest are flags, env vars, or the setup app's `--shell-*` CLI switches:
 
+- `--quick` is the default (`BLOODSH_QUICK=1`): skips extra Bash compatibility checks to run faster. Use `--exact` or `BLOODSH_QUICK=0` to run every check. `--quick` is still accepted, so older scripts keep working.
 - `--strict-nobash` (`BLOODSH_NOBASH=1`): never starts Git Bash. Bash-only features (signal traps, `>(...)`, background `&`) exit 199 with a reason and log a redacted command shape to `~/.bloodsh/refused.log`.
-- `--bloody` (`BLOODSH_BLOODY=1`): prefers 21 bundled native [Blood](https://github.com/anomalyco/blood) tools (`rg`, `awk`, `jq`, `sed`, `diff`, `wc`, `du`, `fd`, `bat`, `sort`, `sqlite3`, `bhash`, and others) over Git's MSYS2 binaries. In-process `diff`, `tar`, `gzip`, `zstd`, `xz`, `zip`/`unzip`, read-only `git`, and everyday `jq` run in all modes.
-- `--quick` (`BLOODSH_QUICK=1`): skips extra compatibility checks to run faster.
-- `--compact` (`BLOODSH_COMPACT=1`): trims noisy file listings and grep output in shell mode.
+- `--compact` (`BLOODSH_COMPACT=1`): trims noisy file listings and grep output in shell mode. This is the one mode switch left in the setup app's Settings tab.
+- `--bloody` (`BLOODSH_BLOODY=1`, experimental): prefers bundled native [Blood](https://github.com/anomalyco/blood) tools over Git's MSYS2 binaries (`sed`/`bsed`, `diff`/`bdiff`, `sort`/`bsort`, `wc`/`bwc`, `du`/`bdu`, `fd`/`bfd`, `awk`/`gawk`, `rg`, `jq`/`bjq`, `sha256sum`, `b3sum`, `bgrep`, and friends). The installer ships only `rg`, `awk` and `jq` (about 10 MB); the rest come from the bloody pack:
+
+```cmd
+bloodsh --bloody-install
+bloodsh --bloody-remove
+```
+
+That downloads the pack for this version, checks its SHA-256, and unpacks it beside `bloodsh.exe`. In-process `diff`, `tar`, `gzip`, `zstd`, `xz`, `zip`/`unzip`, read-only `git`, and everyday `jq` run in all modes regardless.
 
 ## Commands
 
@@ -77,8 +84,9 @@ All four can be toggled in `bloodsh-setup.exe` (Settings tab), passed as flags, 
 |---|---|
 | `bloodsh` | Runs the MCP server over stdio (started by your app) |
 | `bloodsh --version` | Prints the installed version |
-| `bloodsh --benchmark` (`--bench`) | Times Git Bash, bloodsh shell, and in-process execution (`[--runs N] [--json]`) |
+| `bloodsh --benchmark` (`--bench`) | Times Git Bash, bloodsh shell, and in-process execution (`[--runs N] [--json]`; add `--bloody` for the experimental tools) |
 | `bloodsh --update [--check]` | Checks GitHub Releases and installs updates after verifying SHA-256 |
+| `bloodsh --bloody-install` / `--bloody-remove` | Downloads (and checks) the experimental bloody pack beside `bloodsh.exe`, or takes it out again |
 | `bloodsh --stats [24h\|7d\|all\|--clear]` | Shows command counts, timing, turns folded, and bytes saved |
 | `bloodsh --report [--clear]` | Prints top `--strict-nobash` refusal reasons and recent redacted entries |
 | `bloodsh --start` / `--stop` / `--status` | Controls the background shell daemon (auto-starts on demand, idles out after 30 min) |
