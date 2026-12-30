@@ -1,0 +1,292 @@
+/// `bloodsh --benchmark`: how fast Git Bash, this shell on a private daemon, and the in-process
+/// runner are on one small fixture, on this PC. The fixture folder and the daemon are its own,
+/// and both are gone when it ends: nothing it does touches the caller's daemon, stats or refusals.
+namespace bloodsh
+
+const BENCH_CMDS: [str; 7] = [
+    "echo hi",
+    "ls -la",
+    "cat README.txt | head -20",
+    "grep -rn \"TODO\" .",
+    "find . -maxdepth 2 -type f | sort",
+    "awk '{print $1}' README.txt | sort | uniq -c",
+    "echo '{\"a\":7}' | jq -c .a",
+]
+
+/// The middle time of `times` (nanoseconds): the average of the two middle ones when even.
+pub fn bench_median(times: Vec<u64>) -> u64 {
+    let v = times.clone()
+    v.sort()
+    let n = v.len()
+    if n == 0 { return 0 }
+    if n % 2 == 1 { return v[n / 2] }
+    (v[n / 2 - 1] + v[n / 2]) / 2
+}
+
+/// Nanoseconds as tenths of a millisecond, so no floats are needed anywhere.
+pub fn bench_tenths(ns: u64) -> u64 { ns / 100_000 }
+
+priv fn bench_ms_text(t10: u64) -> str { "${t10 / 10}.${t10 % 10}" }
+
+/// `a` times `b`, as tenths: how many times faster `a` is than `b`.
+priv fn bench_ratio10(a: u64, b: u64) -> u64 {
+    if b == 0 { return 0 }
+    a * 10 / b
+}
+
+/// The environment for what the benchmark starts: the caller's, without the bench's own settings
+/// pointing at the caller's files, plus `extra`.
+priv fn bench_env(extra: Vec<str>) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    for e in own_vars() {
+        let up = std.text.ascii_upper_str(e.split("=")[0].clone())
+        if up == "BLOODSH_PIPE" || up == "BLOODSH_STATS" || up == "BLOODSH_REFUSED_LOG" { continue }
+        out.push(e.clone())
+    }
+    out.push("BLOODSH_STATS=off")
+    out.push("BLOODSH_REFUSED_LOG=off")
+    for e in extra { out.push(e.clone()) }
+    out
+}
+
+/// Runs `exe` with `args` in `cwd`, discarding what it prints: when it ended (nanoseconds from
+/// `begun`) and its exit code, or 0 and 255 when it could not start or ran out of time.
+priv fn bench_run(exe: str, args: Vec<str>, cwd: str, env: Vec<str>, timeout_ns: u64) -> (u64, u64) needs { std.sys.Process, std.sys.Clock } {
+    let c = std.sys.command(exe.clone())
+    c.args = args.clone()
+    c.cwd = cwd.clone()
+    c.env = .Some(env.clone())
+    c.timeout_ns = timeout_ns
+    let begun = std.sys.Clock.now()
+    let r = try { Option.Some(std.sys.run_bytes(c, 0)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(got) = r else { return (0, 255) }
+    (std.sys.Clock.now() - begun, exit_code(got.status))
+}
+
+/// One run of `cmd` through `exe -c`, in nanoseconds, or 0 when it could not run.
+priv fn bench_external(exe: str, cmd: str, cwd: str, env: Vec<str>, timeout_ns: u64) -> u64 needs { std.sys.Process, std.sys.Clock } {
+    let args: Vec<str> = ["-c", cmd.clone()]
+    let r = bench_run(exe, args, cwd, env, timeout_ns)
+    if r.1 == 255 && r.0 == 0 { return 0 }
+    r.0
+}
+
+/// One run of `cmd` in this process, in nanoseconds.
+priv fn bench_mcp(sh: Shell, cmd: str, cwd: str, id: str) -> u64 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info, Warm } {
+    let job = Job { cmd: cmd.clone(), cwd: cwd.clone(), timeout_ms: 30_000, keep: false, id: id.clone() }
+    let begun = std.sys.Clock.now()
+    let d = run_job(sh, job, DEFAULT_BUDGET)
+    let ns = std.sys.Clock.now() - begun
+    if d.timed_out { return 0 }
+    ns
+}
+
+/// The one small fixture everything is timed on: about twenty files and a README with TODOs in it.
+/// Its folder, or nothing when it could not be made.
+priv fn bench_fixture(sh: Shell) -> str needs { std.sys.Process, std.sys.Fs } {
+    let dir = "${folder(sh.tmp)}\\bloodsh-bench-${std.sys.Process.pid()}"
+    std.sys.Fs.remove_tree(dir.clone()) catch { _ => {} }
+    let subs: [str; 3] = ["a", "b", "c"]
+    for s in subs { std.sys.Fs.make_dir_all("$dir\\$s") catch { _ => return "" } }
+    let readme = ""
+    for i in 0..200u64 {
+        if i % 25 == 0 { readme.push("line ${i + 1} alpha TODO fix this\n") } else { readme.push("line ${i + 1} alpha beta gamma delta\n") }
+    }
+    std.sys.Fs.write("$dir\\README.txt", std.bytes.of_str(readme)) catch { _ => return "" }
+    std.sys.Fs.write("$dir\\data.json", std.bytes.of_str("{\"a\": 7, \"items\": [1, 2, 3]}\n")) catch { _ => return "" }
+    for f in 0..18u64 {
+        let text = ""
+        for j in 0..30u64 {
+            if j % 10 == 0 { text.push("file $f line $j words TODO here\n") } else { text.push("file $f line $j plain words to read\n") }
+        }
+        std.sys.Fs.write("$dir\\${subs[f % 3]}\\file-$f.txt", std.bytes.of_str(text)) catch { _ => return "" }
+    }
+    dir
+}
+
+/// `bloodsh-sh.exe` beside this program, or the `sh\bash.exe` of an installed copy, or nothing.
+priv fn bench_sh_exe(root: str) -> str needs { std.sys.Fs } {
+    if root == "" { return "" }
+    if std.sys.Fs.exists("$root\\bloodsh-sh.exe") catch { _ => false } { return "$root\\bloodsh-sh.exe" }
+    if std.sys.Fs.exists("$root\\sh\\bash.exe") catch { _ => false } { return "$root\\sh\\bash.exe" }
+    ""
+}
+
+/// Starts a daemon of our own on `env`'s pipe, detached, and says whether it started.
+priv fn bench_start_daemon(self_exe: str, env: Vec<str>) -> bool needs { std.sys.Process } {
+    let c = std.sys.command(self_exe.clone())
+    let args: Vec<str> = ["--daemon"]
+    c.args = args
+    c.env = .Some(env.clone())
+    let child = try { Option.Some(std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(kid) = child else { return false }
+    match std.sys.IoChild.detach(kid) {
+        .Ok(_) => true,
+        .Err(std.sys.IoDetachError { child: left, .. }) => { left.abort(); false }
+    }
+}
+
+/// A median in tenths of a millisecond, right-aligned in `width`, or `-` when there is none.
+priv fn bench_cell(v: Option<u64>, width: u64) -> str {
+    let s = if v is .Some(t) { bench_ms_text(t) } else { "-".clone() }
+    if s.len() < width { return "${" ".repeat(width - s.len())}$s" }
+    s
+}
+
+/// A column heading, right-aligned in `width`.
+priv fn bench_col(text: str, width: u64) -> str {
+    if text.len() < width { return "${" ".repeat(width - text.len())}$text" }
+    text.clone()
+}
+
+priv fn bench_total(vs: Vec<Option<u64>>) -> Option<u64> {
+    let t: u64 = 0
+    let any = false
+    for v in vs { if v is .Some(t10) { t += t10; any = true } }
+    if any { .Some(t) } else { .None }
+}
+
+priv fn bench_json_num(v: Option<u64>) -> str {
+    if v is .Some(t) { bench_ms_text(t) } else { "null".clone() }
+}
+
+/// `bloodsh --benchmark [--runs N] [--json]`
+pub fn run_benchmark(sh: Shell) -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, Info, Warm } {
+    let runs: u64 = 5
+    let json = false
+    let i: u64 = 1
+    while std.sys.Env.arg(i) is .Some(a) {
+        if a == "--json" { json = true } else if a == "--runs" {
+            i += 1
+            runs = std.text.parse_u64(std.sys.Env.arg(i) ?? "") catch { _ => 0 }
+            if runs == 0 || runs > 50 { tell("bloodsh --benchmark [--runs N] [--json]\n"); return 2 }
+        } else if a.starts_with("--runs=") {
+            runs = std.text.parse_u64(a[7..].clone()) catch { _ => 0 }
+            if runs == 0 || runs > 50 { tell("bloodsh --benchmark [--runs N] [--json]\n"); return 2 }
+        } else { tell("bloodsh --benchmark [--runs N] [--json]\n"); return 2 }
+        i += 1
+    }
+    // Our own runs must not land in the caller's stats or refusals.
+    let own = sh.clone()
+    own.refused = ""
+    own.settings = ""
+    let dir = bench_fixture(own)
+    if dir == "" { tell("bloodsh --benchmark: could not make its temp folder\n"); return 1 }
+    defer { std.sys.Fs.remove_tree(dir.clone()) catch { _ => {} } }
+    let root = { folder(std.sys.Process.self_path()?) } catch { _ => "" }
+    let self_exe = if root != "" { "$root\\bloodsh.exe" } else { "bloodsh.exe".clone() }
+    let pipe = "bloodsh-bench-${std.sys.Process.pid()}"
+    let pipe_env = bench_env(["BLOODSH_PIPE=$pipe"])
+    let plain_env = bench_env([])
+    let sh_exe = bench_sh_exe(root)
+    let daemon = false
+    if sh_exe != "" && bench_start_daemon(self_exe.clone(), pipe_env.clone()) {
+        // Until it answers one command: a daemon that never starts leaves the column out, not an error.
+        daemon = true
+        let tries: u64 = 0
+        while tries < 50 && bench_external(sh_exe.clone(), "echo bench-ready", dir.clone(), pipe_env.clone(), 2_000_000_000) == 0 {
+            std.sys.Clock.sleep(std.time.millis(100))
+            tries += 1
+        }
+        if tries >= 50 { daemon = false }
+    }
+    defer {
+        if daemon { let done = bench_run(self_exe.clone(), ["--stop"], dir.clone(), pipe_env.clone(), 5_000_000_000) }
+    }
+    let git_exe = if std.sys.Fs.exists(own.bash.clone()) catch { _ => false } { own.bash.clone() } else { "".clone() }
+    let col_git = git_exe != ""
+    let col_sh = daemon && sh_exe != ""
+    let med_git: Vec<Option<u64>> = []
+    let med_sh: Vec<Option<u64>> = []
+    let med_mcp: Vec<Option<u64>> = []
+    for idx in 0..BENCH_CMDS.len() {
+        let cmd = BENCH_CMDS[idx].clone()
+        if col_git {
+            let _ = bench_external(git_exe.clone(), cmd.clone(), dir.clone(), plain_env.clone(), 30_000_000_000)
+            let times: Vec<u64> = []
+            for r in 0..runs { let ns = bench_external(git_exe.clone(), cmd.clone(), dir.clone(), plain_env.clone(), 30_000_000_000); if ns > 0 { times.push(ns) } }
+            med_git.push(if times.len() == 0 { .None } else { .Some(bench_tenths(bench_median(times))) })
+        } else { med_git.push(.None) }
+        if col_sh {
+            let _ = bench_external(sh_exe.clone(), cmd.clone(), dir.clone(), pipe_env.clone(), 30_000_000_000)
+            let times: Vec<u64> = []
+            for r in 0..runs { let ns = bench_external(sh_exe.clone(), cmd.clone(), dir.clone(), pipe_env.clone(), 30_000_000_000); if ns > 0 { times.push(ns) } }
+            med_sh.push(if times.len() == 0 { .None } else { .Some(bench_tenths(bench_median(times))) })
+        } else { med_sh.push(.None) }
+        let _ = bench_mcp(own.clone(), cmd.clone(), dir.clone(), "bench-warm-$idx")
+        let times: Vec<u64> = []
+        for r in 0..runs { let ns = bench_mcp(own.clone(), cmd.clone(), dir.clone(), "bench-$idx-$r"); if ns > 0 { times.push(ns) } }
+        med_mcp.push(if times.len() == 0 { .None } else { .Some(bench_tenths(bench_median(times))) })
+    }
+    // Eight at once, against each column's wall clock.
+    let burst: Vec<str> = []
+    for k in 0..8u64 { burst.push(BENCH_CMDS[k % 7].clone()) }
+    let burst_git: Option<u64> = .None
+    let burst_sh: Option<u64> = .None
+    let burst_mcp: Option<u64> = .None
+    if col_git {
+        let times: Vec<u64> = []
+        for r in 0..runs + 1 {
+            let begun = std.sys.Clock.now()
+            let _ = std.tasks.par_map_dynamic(burst.clone(), 1) { c => bench_external(git_exe.clone(), c, dir.clone(), plain_env.clone(), 30_000_000_000) }
+            if r > 0 { times.push(std.sys.Clock.now() - begun) }
+        }
+        if times.len() > 0 { burst_git = .Some(bench_tenths(bench_median(times))) }
+    }
+    if col_sh {
+        let times: Vec<u64> = []
+        for r in 0..runs + 1 {
+            let begun = std.sys.Clock.now()
+            let _ = std.tasks.par_map_dynamic(burst.clone(), 1) { c => bench_external(sh_exe.clone(), c, dir.clone(), pipe_env.clone(), 30_000_000_000) }
+            if r > 0 { times.push(std.sys.Clock.now() - begun) }
+        }
+        if times.len() > 0 { burst_sh = .Some(bench_tenths(bench_median(times))) }
+    }
+    {
+        let times: Vec<u64> = []
+        for r in 0..runs + 1 {
+            let jobs: Vec<Job> = []
+            for k in 0..burst.len() { jobs.push(Job { cmd: burst[k].clone(), cwd: dir.clone(), timeout_ms: 30_000, keep: false, id: "bench-burst-$r-$k" }) }
+            let begun = std.sys.Clock.now()
+            let _ = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(own.clone(), j, DEFAULT_BUDGET) }
+            if r > 0 { times.push(std.sys.Clock.now() - begun) }
+        }
+        if times.len() > 0 { burst_mcp = .Some(bench_tenths(bench_median(times))) }
+    }
+    let tot_git = bench_total(med_git.clone())
+    let tot_sh = bench_total(med_sh.clone())
+    let tot_mcp = bench_total(med_mcp.clone())
+    if json {
+        let s = "{\"version\":${quote(VERSION)},\"runs\":$runs,\"commands\":["
+        for idx in 0..BENCH_CMDS.len() {
+            if idx > 0 { s.push(",") }
+            s.push("{\"cmd\":${quote(BENCH_CMDS[idx].clone())},\"git_bash_ms\":${bench_json_num(med_git[idx])},\"bloodsh_shell_ms\":${bench_json_num(med_sh[idx])},\"bloodsh_mcp_ms\":${bench_json_num(med_mcp[idx])}}")
+        }
+        s.push("],\"totals_ms\":{\"git_bash\":${bench_json_num(tot_git)},\"bloodsh_shell\":${bench_json_num(tot_sh)},\"bloodsh_mcp\":${bench_json_num(tot_mcp)}}")
+        s.push(",\"burst_ms\":{\"git_bash\":${bench_json_num(burst_git)},\"bloodsh_shell\":${bench_json_num(burst_sh)},\"bloodsh_mcp\":${bench_json_num(burst_mcp)}}")
+        let sp_sh = if tot_git is .Some(g) && tot_sh is .Some(t) { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
+        let sp_mcp = if tot_git is .Some(g) && tot_mcp is .Some(t) { bench_ms_text(bench_ratio10(g, t)) } else { "null".clone() }
+        s.push(",\"speedup_vs_git_bash\":{\"bloodsh_shell\":$sp_sh,\"bloodsh_mcp\":$sp_mcp}}")
+        tell("$s\n")
+        return 0
+    }
+    let s = "bloodsh $VERSION benchmark\n"
+    s.push("median of $runs runs each (plus one warm-up), milliseconds; lower is faster\n\n")
+    s.push("command${" ".repeat(46 - "command".len())}${bench_col("Git Bash", 12)}${bench_col("bloodsh shell", 15)}${bench_col("bloodsh MCP", 13)}\n")
+    for idx in 0..BENCH_CMDS.len() {
+        let cmd = BENCH_CMDS[idx].clone()
+        let shown = if cmd.len() > 44 { "${cmd[..42].clone()}.." } else { cmd.clone() }
+        s.push("$shown${" ".repeat(46 - shown.len())}${bench_cell(med_git[idx], 12)}${bench_cell(med_sh[idx], 15)}${bench_cell(med_mcp[idx], 13)}\n")
+    }
+    s.push("total of the medians above${" ".repeat(46 - "total of the medians above".len())}${bench_cell(tot_git, 12)}${bench_cell(tot_sh, 15)}${bench_cell(tot_mcp, 13)}\n")
+    s.push("parallel burst, 8 at once (wall)${" ".repeat(46 - "parallel burst, 8 at once (wall)".len())}${bench_cell(burst_git, 12)}${bench_cell(burst_sh, 15)}${bench_cell(burst_mcp, 13)}\n")
+    if !col_git && !col_sh { s.push("\nGit Bash and bloodsh-sh were not found beside this program: only the in-process column ran.\n") } else if !col_git { s.push("\nGit Bash was not found: no comparison, no speedup.\n") } else if !col_sh { s.push("\nbloodsh-sh.exe was not found beside this program (or its daemon did not start): the shell column is left out.\n") }
+    if tot_git is .Some(g) {
+        let parts = ""
+        if tot_sh is .Some(t) { parts.push("bloodsh shell: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
+        if tot_mcp is .Some(t) { if parts.len() > 0 { parts.push(" | ") }; parts.push("bloodsh MCP: ${bench_ms_text(bench_ratio10(g, t))}x faster than Git Bash") }
+        if parts.len() > 0 { s.push("\n$parts\n") }
+    }
+    tell(s)
+    0
+}

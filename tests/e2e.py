@@ -274,7 +274,7 @@ def no_bash():
             time.sleep(.5); check('strict: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
         check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
     for h in ('--help', '-h'):
-        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
+        t = subprocess.run([EXE, h], capture_output=True, text=True, stdin=subprocess.DEVNULL); check(h, t.returncode == 0 and all(x in t.stdout for x in ('--version', '--stats', '--report', '--benchmark', 'BLOODSH_REFUSED_LOG', '--quick', '--strict-nobash', '--compact', '--daemon', '-c "command"', 'BLOODSH_NOBASH', 'BLOODSH_QUICK')) and t.stderr == '', t)
     log = os.path.join(d, 'refused.log'); read = lambda: open(log, encoding='utf-8').read() if os.path.exists(log) else ''
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_REFUSED_LOG': log}); call = lambda c: a.call('run', cmd=c, cwd=d)
     call('echo hi'); check('refused.log: nothing that worked', read() == '', read())
@@ -283,6 +283,27 @@ def no_bash():
     check('refused.log: MCP, no secrets', not re.search('secret|abc123|12345|TOKEN', t), t)
     a = Mcp([EXE], env={'BLOODSH_REFUSED_LOG': log}); a.call('run', cmd=REFUSE, cwd=d); a.close(); check('refused.log: only in strict mode', read() == t, read()[len(t):])
     a = Mcp([EXE, '--strict-nobash'], env={'BLOODSH_NOBASH': '0'}); r = a.call('run', cmd=ARRAY, cwd=d); check('BLOODSH_NOBASH=0 beats the flag', r == '2\n', r); a.close()
+
+def benchmark():
+    """`--benchmark`: its own fixture and daemon, gone when it ends, and no stats or refusals written."""
+    daemons = lambda: set(subprocess.run(['powershell', '-NoProfile', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='bloodsh.exe'\" | ? CommandLine -like '*--daemon*' | % ProcessId"], capture_output=True, text=True).stdout.split())
+    before = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
+    stats = os.path.join(tempfile.gettempdir(), f'bloodsh-bench-stats-{os.getpid()}.tsv'); refused = stats + '.log'
+    env = {**os.environ, 'BLOODSH_STATS': stats, 'BLOODSH_REFUSED_LOG': refused}
+    t = subprocess.run([EXE, '--benchmark', '--runs', '1'], capture_output=True, text=True, env=env, timeout=180)
+    check('benchmark: table', t.returncode == 0 and all(x in t.stdout for x in ('benchmark', 'Git Bash', 'bloodsh shell', 'bloodsh MCP', 'echo hi', 'ls -la', 'TODO', 'parallel burst', 'faster than Git Bash')), t)
+    t = subprocess.run([EXE, '--bench', '--runs', '1', '--json'], capture_output=True, text=True, env=env, timeout=180)
+    try: j = json.loads(t.stdout)
+    except Exception: j = {}
+    cmds = j.get('commands', [])
+    check('benchmark: json', t.returncode == 0 and j.get('version') == '0.15.2' and j.get('runs') == 1 and len(cmds) == 7 and cmds[0].get('cmd') == 'echo hi' and all(isinstance(c.get(k), (int, float)) for c in cmds for k in ('git_bash_ms', 'bloodsh_shell_ms', 'bloodsh_mcp_ms')) and set(j.get('totals_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('burst_ms', {})) == {'git_bash', 'bloodsh_shell', 'bloodsh_mcp'} and set(j.get('speedup_vs_git_bash', {})) == {'bloodsh_shell', 'bloodsh_mcp'}, (t.returncode, t.stdout[:400], t.stderr[:200]))
+    check('benchmark: no stats or refusals written', not os.path.exists(stats) and not os.path.exists(refused), (stats, refused))
+    t = subprocess.run([EXE, '--benchmark', '--runs', 'nope'], capture_output=True, text=True, env=env, timeout=60)
+    check('benchmark: usage', t.returncode == 2 and '--benchmark [--runs N] [--json]' in t.stdout, t)
+    time.sleep(.5)
+    after = (daemons(), {f for f in os.listdir(tempfile.gettempdir()) if f.startswith('bloodsh-bench-')})
+    check('benchmark: nothing left behind', after == before, (before, after))
+
 
 def new_program():
     """One installed while bloodsh runs. The key stands in for the one with your PATH."""
@@ -339,6 +360,7 @@ with ThreadPoolExecutor() as pool:
 new_program()
 warm()
 no_bash()
+benchmark()
 quick_mode()
 seen_before()
 load()

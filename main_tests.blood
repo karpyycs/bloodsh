@@ -229,6 +229,17 @@ test "the log keeps its last 200 entries" {
     }
 }
 
+test "the benchmark's median and tenths of a millisecond" {
+    assert bench_median([3, 1, 2]) == 2
+    assert bench_median([4, 1, 2, 3]) == 2
+    assert bench_median([7]) == 7
+    assert bench_median([]) == 0
+    assert bench_median([10, 10, 10, 10]) == 10
+    assert bench_tenths(1_500_000) == 15
+    assert bench_tenths(999) == 0
+    assert bench_tenths(0) == 0
+}
+
 test "env parsing and timeout over env" {
     let ea = env_parse(["env", "-u", "FOO", "BAR=1", "BAZ=", "python", "x"])
     assert ea.unsets.len() == 1 && ea.unsets[0] == "FOO"

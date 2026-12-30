@@ -23,6 +23,11 @@ Your AI app starts it by itself, as an MCP server. All of it is optional:
                          what it did and how much output it saved. --clear empties that log
   --report [--clear]     what --strict-nobash refused, to paste into an issue: the reasons and
                          the shape of each command, never its text. --clear empties that log
+  --benchmark [--runs N] [--json], --bench
+                         times Git Bash, this shell and the in-process runner on one small
+                         fixture of its own (median of N runs, default 5, plus a warm-up).
+                         The fixture and its private daemon are removed when it ends, and
+                         no stats or refusals are written
   --quick                skips extra Bash compatibility checks for speed
   --strict-nobash        never starts Git Bash; what only Bash can do is an error:
                          signal traps, >(...), background &
@@ -90,7 +95,6 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
         return 0
     }
     let stats = stats_path()
-    trim_stats(stats)
     let .Some(sh) = open_shell() else {
         std.sys.Stdio.eprintln("bloodsh: Git Bash not found. Install Git for Windows or set BLOODSH_GIT to its folder.")
         return 1
@@ -115,6 +119,8 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     }
     if sh.mode == "only" && sh.own == "" { sh.own = own_shell() }
     if bloody_on { sh.bloody = true; sh = bloody_first(sh) }
+    if std.sys.Env.arg(0) is .Some(b0) && (b0 == "--benchmark" || b0 == "--bench") { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_benchmark(sh) } }
+    trim_stats(stats)
     provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
     0
 }
