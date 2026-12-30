@@ -101,7 +101,7 @@ Open `bloodsh-setup.exe`, go to the Shell tab and hit Install next to your app. 
 
 DSH has no setting for its shell, so it gets a small plugin, `~/.bloodsh/dsh`. Each agent that had the `pwsh` tool has `bash` instead, and those without a shell still have none. Restart DSH after installing or removing it. DSH's sandbox stays on, and Git Bash can't start inside it. What bloodsh can't do by itself is refused there, and DSH offers to ask you for a run without the sandbox. That includes Git's own `perl` (but not `tar`, `gzip` or `zstd`: those run in-process now, with no program to start). Agents with DSH's persistent terminal, like its Minimal preset, keep PowerShell.
 
-They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell.
+They all get `sh\bash.exe`. That's the same program as `bloodsh-sh.exe`, under a name every app accepts: Claude Code only takes a shell called `bash` or `sh`, and opencode tells its model which shell it has by the file's name. For another app, hit Copy path at the bottom and paste it where that app asks for its shell. Claude Code's Shell setting (`~/.claude/settings.json`) powers both the Claude Code CLI and Claude Desktop's Code tab, while the Claude Desktop chat app only supports MCP.
 
 In milliseconds, in this repo (`python tests/bench.py --direct`, median of 7 after a warm-up):
 

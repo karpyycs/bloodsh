@@ -153,25 +153,39 @@ int32_t setup_restart(const uint8_t *exe, size_t len) {
     return code == 0;
 }
 
-// The process that answers shells right now, or 0. It looks once a second, so it only calls when there is somebody new:
-// each call would tell a daemon that it is still needed.
-#include "../wire.c"
-uint32_t setup_daemon(void) {
-    static HANDLE known;
-    static ULONG id;
-    wchar_t name[256];
-    if (known) {
-        if (WaitForSingleObject(known, 0) != WAIT_OBJECT_0 && pipe_name(name, 256) && (WaitNamedPipeW(name, 1) || GetLastError() == ERROR_SEM_TIMEOUT)) return id;
-        CloseHandle(known), known = NULL;
+// The process that answers shells right now, by the exe it runs from, or 0. Asking its pipe who
+// serves is refused this process (it runs in a job of its own), so the processes are looked at instead.
+#include <tlhelp32.h>
+uint32_t setup_daemon(const uint8_t *exe, size_t len) {
+    wchar_t *path = widen(exe, len), name[700];
+    uint32_t found = 0;
+    if (!path || len >= 1000) { free(path); return 0; }
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) { free(path); return 0; }
+    PROCESSENTRY32W e = {.dwSize = sizeof e};
+    if (Process32FirstW(snap, &e)) {
+        do {
+            if (_wcsicmp(e.szExeFile, L"bloodsh.exe") != 0) continue;
+            HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, e.th32ProcessID);
+            if (!p) continue;
+            DWORD n = 700;
+            if (QueryFullProcessImageNameW(p, 0, name, &n) && n < 700 && _wcsicmp(name, path) == 0) found = e.th32ProcessID;
+            CloseHandle(p);
+            if (found) break;
+        } while (Process32NextW(snap, &e));
     }
-    if (!pipe_name(name, 256)) return 0;
-    HANDLE pipe = CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
-    if (pipe == INVALID_HANDLE_VALUE) return 0;
-    if (GetNamedPipeServerProcessId(pipe, &id)) known = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
-    CloseHandle(pipe);
-    return known ? id : 0;
+    CloseHandle(snap);
+    free(path);
+    return found;
 }
-
+// Ends the daemon by its process id, for when talking to it is not ours to do.
+int32_t setup_kill(uint32_t pid) {
+    HANDLE p = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    if (!p) return 0;
+    int ok = TerminateProcess(p, 0) != 0 && WaitForSingleObject(p, 3000) == WAIT_OBJECT_0;
+    CloseHandle(p);
+    return ok;
+}
 // Runs `<exe> --start` or `--stop` and waits for it. Returns 1 if that went well.
 int32_t setup_life(const uint8_t *exe, size_t len, int32_t start) {
     wchar_t *path = widen(exe, len), line[1200];

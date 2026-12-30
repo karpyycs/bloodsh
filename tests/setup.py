@@ -144,6 +144,9 @@ code, out = run(env, '--shell-list'); check('shell: no app, no line', (code, out
 put(OC, json.dumps(oc, ensure_ascii=False, indent=2) + '\n'); put(PI, json.dumps(pi, indent=2) + '\n')
 load = lambda p: json.loads(get(p))
 code, out = run(env, '--shell-list'); check('shell: both are ready', (code, out) == (0, 'opencode: ready\nPi: ready\n'), out)
+put(at(r'.local\bin\claude.exe'), '')
+code, out = run(env, '--list'); check('claude: the CLI alone is found', 'Claude Code: ready' in out, out)
+os.remove(at(r'.local\bin\claude.exe'))
 code, out = run(env, '--shell-compact', 'on'); check('shell: nothing to make compact yet', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-nobash', 'on'); check('shell: nor to keep Bash out of', code == 1 and not os.path.exists(at('.bloodsh')), out)
 code, out = run(env, '--shell-quick', 'on'); check('shell: nor to make quick', code == 1 and not os.path.exists(at('.bloodsh')), out)
@@ -183,7 +186,20 @@ said = [p.communicate(timeout=30)[0] for p in busy]
 code, out = life('--stop'); check('life: stopped, and nothing is left', (code, out) == (0, 'stopped\n') and ours() == [], (out, ours()))
 check('life: those before it had their answer', all(s == b'1\n2\n3\nend\n' for s in said), said)
 check('life: no pipe', PIPE not in os.listdir('\\\\.\\pipe\\') and life('--status')[1].startswith('daemon: stopped'))
-# Calls that come while it ends go to the next one.
+# Updating while it runs: the daemon stops first, so no old binary or daemon is left behind.
+with open(B, 'ab') as f: f.write(b'x')
+pidof = lambda: int(re.search(r'PID (\d+)', life('--status')[1]).group(1)) if re.search(r'PID (\d+)', life('--status')[1]) else 0
+life('--start'); pid1 = pidof()
+code, out = run(env, '--install')
+pid2 = pidof()
+check('update: the new binary is in place and a daemon answers', code == 0 and subprocess.run([B, '--version'], capture_output=True, text=True).stdout.startswith('bloodsh ') and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]), (pid1, pid2, out))
+put(at(r'.bloodsh\bloodsh.exe.moved-1'), 'junk'); put(at(r'.bloodsh\tools\junk.moved'), 'junk')
+code, out = run(env, '--install')
+moved = [f for f in os.listdir(at('.bloodsh')) if '.moved' in f] + [f for f in os.listdir(at(r'.bloodsh\tools')) if '.moved' in f]
+old = [f for f in os.listdir(at('.bloodsh')) if '.old' in f]
+check('update: moved files cleaned, a daemon answers', code == 0 and not moved and ('daemon: running' in life('--status')[1] or 'something else listens' in life('--status')[1]) and (pid2 == pid1 or not old), (moved, old, pid1, pid2, out))
+for pid, _n in ours(): subprocess.run(['taskkill', '/F', '/PID', str(pid)], capture_output=True)
+time.sleep(.5)# Calls that come while it ends go to the next one.
 life('--start'); mix = [subprocess.Popen([SH, '-c', f'echo {i}'], env=env, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL) if i != 6 else subprocess.Popen([B, '--stop'], env=env, stdout=subprocess.PIPE) for i in range(16)]
 said = [p.communicate(timeout=30)[0] for p in mix]
 check('life: stopped in a burst', all(s == b'%d\n' % i for i, s in enumerate(said) if i != 6), said)

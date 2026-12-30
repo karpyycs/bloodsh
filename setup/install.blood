@@ -189,7 +189,7 @@ fn clean_up() needs { Win, std.sys.Env, std.sys.Fs } {
     for other in apps() { let s = status(other, true); if s is .Installed || s is .Old { return } }
     if shell_used() { return }
     // It would hold its own file.
-    if Win.daemon() != 0 { let _ = set_daemon(false) catch { _ => {} } }
+    if Win.daemon(std.bytes.of_str("${target()}\\bloodsh.exe")) != 0 { let _ = set_daemon(false) catch { _ => {} } }
     // An open app can still hold a file; the next install cleans up.
     clear(target())
     on_path(false)
@@ -202,8 +202,9 @@ pub extern service Win {
     fn room() -> i32 = "setup_room"
     fn restart(exe: [u8]) -> i32 = "setup_restart"
     fn copy(text: [u8]) -> i32 = "setup_copy"
-    fn daemon() -> u32 = "setup_daemon"
+    fn daemon(exe: [u8]) -> u32 = "setup_daemon"
     fn life(exe: [u8], start: i32) -> i32 = "setup_life"
+    fn kill(pid: u32) -> i32 = "setup_kill"
 }
 
 /// Lets you type `bloodsh` in a new terminal. The tests use a registry key of their own.
@@ -426,29 +427,42 @@ fn put_files(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     let to = target()
     for dir in [to.clone(), "$to\\tools", "$to\\tools\\bloody", "$to\\sh"] {
         for e in std.sys.Fs.list(dir) catch { _ => [] } {
-            if e.name.ends_with(".old") { std.sys.Fs.remove("$dir\\${e.name}") catch { _ => {} } }
+            if e.name.ends_with(".old") || e.name.contains(".moved") { std.sys.Fs.remove("$dir\\${e.name}") catch { _ => {} } }
+        }
+    }
+    // A running daemon holds bloodsh.exe: stop it first, so replacing it below is clean and no
+    // daemon of the old binary is left behind. Each look for it waits a little while it ends.
+    let exe_new = p.get("bloodsh.exe")
+    let dpid = Win.daemon(std.bytes.of_str("$to\\bloodsh.exe"))
+    let was_daemon = dpid != 0 && exists("$to\\bloodsh.exe") && (std.sys.Fs.read("$to\\bloodsh.exe") catch { _ => [] }) != exe_new
+    if was_daemon {
+        set_daemon(false) catch { _ => {} }
+        let tries: u64 = 0
+        while tries < 30 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1 }
+        if Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 {
+            // Talking to it is not ours to do (its pipe refuses this process): end it by id.
+            let _ = Win.kill(dpid)
+            tries = 0
+            while tries < 300 && Win.daemon(std.bytes.of_str("$to\\bloodsh.exe")) != 0 { tries += 1 }
         }
     }
     let all = p.files.clone()
     all.push((SHIM, p.get("bloodsh-sh.exe")))
-    let newer = false
     for f in all {
         if f.0 == "version" || f.0.starts_with("agent/") || (f.0.starts_with("dsh/") && !dsh_used()) { continue }
         let path = "$to\\${f.0.replace("/", "\\")}"
         if exists(path) {
             let same = (std.sys.Fs.read(path) catch { _ => [] }) == f.1
             if same { continue }
-            if f.0 == "bloodsh.exe" { newer = true }
             let n: u64 = 1
             while exists("$path-$n.old") { n += 1 }
             std.sys.Fs.rename(path, "$path-$n.old") catch { _ => fail Oops { why: "Can't replace $path." } }
         }
         write(path, f.1)?
     }
-    // One that runs is still the old one.
-    if newer && Win.daemon() != 0 { { set_daemon(false)?; set_daemon(true)? } catch { _ => {} } }
+    // The daemon that was stopped for the new binary comes back on it.
+    if was_daemon { set_daemon(true) catch { _ => {} } }
 }
-
 /// Deletes a folder of ours. What an open app holds stays.
 fn clear(dir: str) needs { std.sys.Fs } {
     for e in std.sys.Fs.list(dir) catch { _ => [] } {
