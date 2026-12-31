@@ -44,7 +44,8 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys
     if !can_start(args[0]) || is_shell(args[0]) { return .None }
     let given: Vec<str> = []
     for a in args[1..] {
-        if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
+        let t = tmp_arg(sh.tmp, a)
+        if t != a { given.push(t) } else if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { return .None }
     }
     let exe = ""
     if find_exe(sh, args[0], cwd) is .Some(e) { if of_git(sh, e) { return .None }; exe = e } else if batch(sh, args[0], cwd, given.clone()) is .Some(b) {
@@ -61,6 +62,23 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys
         given = all
     } else { return .None }
     .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge, env: front })
+}
+
+/// Rewrites `/tmp`, `/tmp/x`, `--flag=/tmp/x`, `name=/tmp/x`, `-I/tmp/x` to the Windows temp folder (`folder(tmp)`).
+pub fn tmp_arg(tmp: str, a: str) -> str {
+    let b = std.bytes.of_str(a)
+    let i: u64 = 0
+    while i < b.len() && (letter(b[i]) || (b[i] >= '0' && b[i] <= '9') || b[i] == '-' || b[i] == '_') { i += 1 }
+    if i < b.len() && i > 0 && b[i] == '=' { i += 1 } else if !(i == 0 || (i == 2 && b[0] == '-' && letter(b[1]))) { return a.clone() }
+    let rest = a[i..].clone()
+    if rest != "/tmp" && !rest.starts_with("/tmp/") { return a.clone() }
+    for c in std.bytes.of_str(rest) {
+        if c == ':' || c == '*' || c == '?' || c == '[' || c == ']' || c == '\'' || c == '`' || c == '"' { return a.clone() }
+    }
+    let base = folder(tmp).replace("\\", "/")
+    while base.len() > 3 && base.ends_with("/") { base = base[..base.len() - 1].clone() }
+    if base.len() == 0 { return a.clone() }
+    "${a[..i]}$base${rest[4..]}"
 }
 
 /// Best-effort Windows argument conversion for `--quick` mode when `as_given` isn't 100% certain.

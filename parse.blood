@@ -942,6 +942,10 @@ pub fn may_set(name: str) -> bool {
     true
 }
 
+priv fn hex_digit(c: u8) -> Option<u64> {
+    if c >= '0' && c <= '9' { .Some((c - '0').to_u64()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a').to_u64() + 10) } else if c >= 'A' && c <= 'F' { .Some((c - 'A').to_u64() + 10) } else { .None }
+}
+
 priv fn put(mut w: Word, s: [u8], live: bool) fails { Skip } {
     w.bits.push(.Text { s: std.bytes.to_str(s) catch { _ => fail Skip {} }, live })
 }
@@ -1277,11 +1281,66 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
             p.i += 1
             if d == '\'' { break }
             if d == '\\' {
-                match byte(b, p.i) { 'n' => t.push_byte('\n'), 't' => t.push_byte('\t'), 'r' => t.push_byte('\r'), '\\' => t.push_byte('\\'), '\'' => t.push_byte('\''), _ => fail Skip { why: "an escape in $$'...'" } }
+                let e = byte(b, p.i)
                 p.i += 1
+                match e {
+                    'a' => t.push_byte(7u8),
+                    'b' => t.push_byte(8u8),
+                    'e' | 'E' => t.push_byte(27u8),
+                    'f' => t.push_byte(12u8),
+                    'n' => t.push_byte('\n'),
+                    'r' => t.push_byte('\r'),
+                    't' => t.push_byte('\t'),
+                    'v' => t.push_byte(11u8),
+                    '\\' => t.push_byte('\\'),
+                    '\'' => t.push_byte('\''),
+                    '"' => t.push_byte('"'),
+                    '?' => t.push_byte('?'),
+                    'x' => {
+                        let v: u64 = 0
+                        let n: u64 = 0
+                        while n < 2 {
+                            let .Some(h) = hex_digit(byte(b, p.i)) else { break }
+                            v = v * 16 + h
+                            n += 1
+                            p.i += 1
+                        }
+                        if n == 0 || v == 0 { fail Skip { why: "an escape in $$'...'" } }
+                        t.push_byte(v.to_u8())
+                    },
+                    'u' | 'U' => {
+                        let most: u64 = if e == 'u' { 4 } else { 8 }
+                        let v: u64 = 0
+                        let n: u64 = 0
+                        while n < most {
+                            let .Some(h) = hex_digit(byte(b, p.i)) else { break }
+                            v = v * 16 + h
+                            n += 1
+                            p.i += 1
+                        }
+                        if n == 0 || v == 0 || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) { fail Skip { why: "an escape in $$'...'" } }
+                        if v < 0x80 {
+                            t.push_byte(v.to_u8())
+                        } else if v < 0x800 {
+                            t.push_byte((0xC0 + v / 64).to_u8())
+                            t.push_byte((0x80 + v % 64).to_u8())
+                        } else if v < 0x10000 {
+                            t.push_byte((0xE0 + v / 4096).to_u8())
+                            t.push_byte((0x80 + v / 64 % 64).to_u8())
+                            t.push_byte((0x80 + v % 64).to_u8())
+                        } else {
+                            t.push_byte((0xF0 + v / 262_144).to_u8())
+                            t.push_byte((0x80 + v / 4096 % 64).to_u8())
+                            t.push_byte((0x80 + v / 64 % 64).to_u8())
+                            t.push_byte((0x80 + v % 64).to_u8())
+                        }
+                    },
+                    _ => fail Skip { why: "an escape in $$'...'" },
+                }
             } else { t.push_byte(d) }
         }
-        put(mut w, t.view_of(), false)?
+        let s = std.bytes.to_str(t.view_of()) catch { _ => fail Skip { why: "an escape in $$'...'" } }
+        w.bits.push(.Text { s, live: false })
     } else if live && ends_word(b, p.i + 1) {
         put(mut w, b[p.i..p.i + 1], false)?
         p.i += 1

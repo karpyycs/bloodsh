@@ -187,6 +187,13 @@ test "quick mode turns Bash's paths into Windows ones" {
     assert quick_arg("out_dir=/c/x/") == "out_dir=C:/x/"
     assert quick_arg("-I/c/inc") == "-IC:/inc"
     for a in ["", "/", "/c", "/usr/bin", "x/c/y", "a=b", "--flag=/usr", "--flag=x/c/y", "../c/x", "=/c/x", "s/c/d/", "https://x.y/c/d", "-abc/c/x"] { assert quick_arg(a) == a }
+    let t = "C:\\Users\\me\\Temp\\bloodsh"
+    assert tmp_arg(t, "/tmp/bm.mjs") == "C:/Users/me/Temp/bm.mjs"
+    assert tmp_arg(t, "/tmp") == "C:/Users/me/Temp"
+    assert tmp_arg(t, "--file=/tmp/bm.mjs") == "--file=C:/Users/me/Temp/bm.mjs"
+    assert tmp_arg(t, "-I/tmp/inc") == "-IC:/Users/me/Temp/inc"
+    assert tmp_arg(t, "/tmp/a b/c.mjs") == "C:/Users/me/Temp/a b/c.mjs"
+    for a in ["/tmpfoo", "/tmp/a:b", "/tmp/*.js", "console.log('/tmp/x')", "C:/tmp/a"] { assert tmp_arg(t, a) == a }
 }
 
 test "what a waiting Bash may run" {
@@ -267,6 +274,18 @@ test "strict_why ignores supported stderr redirects and quotes" {
         assert strict_why(c, "") == "a redirect of stderr in this place"
     }
     assert strict_why("cmd 2>&1", "a redirect of stderr in this place") == "a redirect of stderr in this place"
+}
+
+test "ANSI-C unicode and hex escapes" {
+    let d = "$"
+    assert shown_words("echo ${d}'\\uFEFF'") == "echo \u{FEFF}"
+    assert shown_words("echo ${d}'\\U0001F600'") == "echo \u{1F600}"
+    assert shown_words("echo ${d}'\\x41\\xef\\xbb\\xbf'") == "echo A\u{FEFF}"
+    assert shown_words("echo ${d}'\\a\\b\\e\\f\\v\\\"\\?'") == "echo \u{07}\u{08}\u{1B}\u{0C}\u{0B}\"?"
+    for bad in ["\\uD800", "\\u0000", "\\U00110000", "\\x00", "\\xZZ", "\\uZZ", "\\xff"] {
+        let skipped = try { let _ = parse("echo ${d}'$bad'")?; false } catch { Skip { why, .. } => why == "an escape in ${d}'...'" }
+        assert skipped
+    }
 }
 
 test "a refused command keeps its shape" {
