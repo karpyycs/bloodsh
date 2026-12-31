@@ -665,9 +665,105 @@ priv fn git_blob(mut store: git.object.Store, oid: Option<git.Oid>, worktree_pat
     try { .Some(store.read_blob(id)?) } catch { _ => .None }
 }
 
-/// `git diff` in its map and patch forms between the index, the worktree and at most two revisions.
-/// Renames, `--stat` and every other option go to git.exe; a patch whose index line would not use the
-/// same 7-digit abbreviations, or whose worktree side carries CR line endings, also goes there.
+/// True when `data` holds any NUL byte (treated as binary and left to git.exe).
+priv fn git_is_binary(data: [u8]) -> bool {
+    for c in data { if c == 0u8 { return true } }
+    false
+}
+
+/// Counts insertions and deletions inside the hunks of a single-file unified patch.
+priv fn git_patch_counts(patch: [u8]) -> (u64, u64) {
+    let ins: u64 = 0
+    let del: u64 = 0
+    let in_hunk = false
+    let start: u64 = 0
+    let n = patch.len()
+    let i: u64 = 0
+    while i <= n {
+        if i == n || patch[i] == '\n' {
+            if i > start {
+                let first = patch[start]
+                if i - start >= 3 && first == '@' && patch[start + 1] == '@' && patch[start + 2] == ' ' {
+                    in_hunk = true
+                } else if in_hunk {
+                    if first == '+' { ins += 1 } else if first == '-' { del += 1 }
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    (ins, del)
+}
+
+/// Git's diff.c `scale_linear`: guarantees at least 1 mark for any non-zero count.
+priv fn git_stat_scale(it: u64, width: u64, max_change: u64) -> u64 {
+    if it == 0 { return 0 }
+    ((it * (width - 1)) / max_change) + 1
+}
+
+priv fn git_push_rep(mut out: std.bytes.Bytes, ch: u8, count: u64) {
+    let k: u64 = 0
+    while k < count { out.push_byte(ch); k += 1 }
+}
+
+priv fn git_sorted_paths(fds: Vec<git.diff.FileDiff>) -> bool {
+    let i: u64 = 1
+    while i < fds.len() {
+        if fds[i].path <= fds[i - 1].path { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn git_has_path(paths: Vec<str>, target: str) -> bool {
+    for p in paths { if p == target { return true } }
+    false
+}
+
+/// Combines `tree -> index` and `index -> worktree` diffs into `tree -> worktree`,
+/// or `.None` on any case (e.g. TypeChanged, unsorted input) left to git.exe.
+priv fn git_merge_rev_wt(t_to_ix: Vec<git.diff.FileDiff>, ix_to_wt: Vec<git.diff.FileDiff>) -> Option<Vec<git.diff.FileDiff>> {
+    if !git_sorted_paths(t_to_ix.clone()) || !git_sorted_paths(ix_to_wt.clone()) { return .None }
+    let out: Vec<git.diff.FileDiff> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < t_to_ix.len() || j < ix_to_wt.len() {
+        if i >= t_to_ix.len() {
+            out.push(ix_to_wt[j].clone()); j += 1; continue
+        }
+        if j >= ix_to_wt.len() {
+            out.push(t_to_ix[i].clone()); i += 1; continue
+        }
+        let a = t_to_ix[i].clone()
+        let b = ix_to_wt[j].clone()
+        if a.path < b.path {
+            out.push(a); i += 1
+        } else if a.path > b.path {
+            out.push(b); j += 1
+        } else {
+            // Same path in both diffs: combine T -> I -> W.
+            i += 1; j += 1
+            if a.kind is git.diff.DeltaKind.Added && b.kind is git.diff.DeltaKind.Deleted {
+                continue
+            } else if a.kind is git.diff.DeltaKind.Added && b.kind is git.diff.DeltaKind.Modified {
+                out.push(git.diff.FileDiff { kind: git.diff.DeltaKind.Added, path: a.path.clone(), old_oid: .None, new_oid: b.new_oid, old_mode: a.old_mode, new_mode: b.new_mode })
+            } else if a.kind is git.diff.DeltaKind.Modified && b.kind is git.diff.DeltaKind.Deleted {
+                out.push(git.diff.FileDiff { kind: git.diff.DeltaKind.Deleted, path: a.path.clone(), old_oid: a.old_oid, new_oid: .None, old_mode: a.old_mode, new_mode: b.new_mode })
+            } else if a.kind is git.diff.DeltaKind.Modified && b.kind is git.diff.DeltaKind.Modified {
+                out.push(git.diff.FileDiff { kind: git.diff.DeltaKind.Modified, path: a.path.clone(), old_oid: a.old_oid, new_oid: b.new_oid, old_mode: a.old_mode, new_mode: b.new_mode })
+            } else {
+                return .None
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// `git diff` in its map, `--stat` and patch forms between the index, the worktree and at most two
+/// revisions. Renames, binary files, long elided paths, non-default `--stat=` widths and every other
+/// option go to git.exe; a patch whose index line would not use the same 7-digit abbreviations, or
+/// whose worktree side carries CR line endings without conversion, also goes there.
 priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     let store = git_store(repo) ?? return .None
     let cached = false
@@ -677,9 +773,22 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
     for a0 in args {
         let a = a0.clone()
         if a == "--cached" || a == "--staged" { cached = true; continue }
-        if a == "--name-only" { mode = "name-only"; continue }
-        if a == "--name-status" { mode = "name-status"; continue }
-        if a == "-p" || a == "--patch" { mode = "patch"; continue }
+        if a == "--name-only" {
+            if mode != "" && mode != "name-only" { return .None }
+            mode = "name-only"; continue
+        }
+        if a == "--name-status" {
+            if mode != "" && mode != "name-status" { return .None }
+            mode = "name-status"; continue
+        }
+        if a == "--stat" {
+            if mode != "" && mode != "stat" { return .None }
+            mode = "stat"; continue
+        }
+        if a == "-p" || a == "--patch" {
+            if mode != "" && mode != "patch" { return .None }
+            mode = "patch"; continue
+        }
         if a == "--no-renames" { renames_off = true; continue }
         if a == "--color=never" || a == "--no-color" { continue }
         if a.starts_with("-") { return .None }
@@ -692,9 +801,11 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
     let .Some(ix) = ix_o else { return .None }
     if ix.has_conflicts() || ix.has_gitlinks() { return .None }
     // Which change list, and where each side's bytes come from in a patch: repository objects ("o")
-    // or the working file ("w") for the new side of an unstaged diff.
+    // or the working file ("w") for the new side of an unstaged/single-rev diff.
     let fds_o: Option<Vec<git.diff.FileDiff>> = .None
     let worktree_new = false
+    let single_rev_wt = false
+    let wt_warn_paths: Vec<str> = []
     if cached && revs.len() == 0 {
         let ht = git_head_tree(repo, mut store) ?? return .None
         fds_o = try { .Some(git.diff.diff_tree_to_index(mut store, ht, ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
@@ -705,6 +816,17 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
         if repo.bare { return .None }
         worktree_new = true
         fds_o = try { .Some(git.diff.diff_index_to_worktree(repo, ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+    } else if !cached && revs.len() == 1 {
+        if repo.bare { return .None }
+        let t = git_rev_tree(repo, mut store, revs[0].clone()) ?? return .None
+        let t_ix: Option<Vec<git.diff.FileDiff>> = try { .Some(git.diff.diff_tree_to_index(mut store, .Some(t), ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+        let ix_wt: Option<Vec<git.diff.FileDiff>> = try { .Some(git.diff.diff_index_to_worktree(repo, ix, git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
+        let .Some(a) = t_ix else { return .None }
+        let .Some(b) = ix_wt else { return .None }
+        for fd in b.clone() { wt_warn_paths.push(fd.path.clone()) }
+        worktree_new = true
+        single_rev_wt = true
+        fds_o = git_merge_rev_wt(a, b)
     } else if !cached && revs.len() == 2 {
         let t1 = git_rev_tree(repo, mut store, revs[0].clone()) ?? return .None
         let t2 = git_rev_tree(repo, mut store, revs[1].clone()) ?? return .None
@@ -712,14 +834,20 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
     } else { return .None }
     let .Some(fds) = fds_o else { return .None }
     let convert = gitcfg_convert(cfg)
-    if worktree_new && convert {
+    if worktree_new && (convert || single_rev_wt) {
         let kept: Vec<git.diff.FileDiff> = []
         for fd in fds {
             if fd.kind is git.diff.DeltaKind.Modified && fd.old_oid is .Some(o) && !git_has_attrs(repo, fd.path.clone()) {
                 let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())
                 let wb = std.bytes.Bytes.new()
                 let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
-                if read_ok && git.Oid.hash_object(store.format, git.ObjectKind.Blob, git_norm_crlf(wb.view_of()).view_of()).to_hex() == o.to_hex() { continue }
+                if read_ok {
+                    let norm = if convert { git_norm_crlf(wb.view_of()) } else { wb.view_of().to_vec() }
+                    if git.Oid.hash_object(store.format, git.ObjectKind.Blob, norm.view_of()).to_hex() == o.to_hex() {
+                        if fd.old_mode == fd.new_mode { continue }
+                        return .None
+                    }
+                }
             }
             kept.push(fd.clone())
         }
@@ -727,13 +855,14 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
     }
     let renames_on = !renames_off && cfg.renames != "false" && cfg.renames != "no" && cfg.renames != "0"
     if renames_on && git_maybe_renamed(fds.clone()) { return .None }
-    // With conversion to CRLF on, git warns for each changed working file that still has bare LF lines,
-    // unless `core.safecrlf` is off, when it says nothing.
+    // With conversion to CRLF on, git warns for each unstaged changed working file that still has
+    // bare LF lines, unless `core.safecrlf` is off, when it says nothing.
     let errt = ""
     if worktree_new && (cfg.autocrlf == "true" || cfg.eol == "crlf" || cfg.eol == "native") && cfg.safecrlf != "false" && cfg.safecrlf != "no" && cfg.safecrlf != "0" && cfg.safecrlf != "off" {
         if cfg.safecrlf == "true" || cfg.safecrlf == "warn" { return .None }
         for j in 0..fds.len() {
             if fds[j].kind is git.diff.DeltaKind.Deleted { continue }
+            if single_rev_wt && !git_has_path(wt_warn_paths.clone(), fds[j].path.clone()) { continue }
             if git_has_attrs(repo, fds[j].path.clone()) { return .None }
             let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fds[j].path.clone())
             let wb = std.bytes.Bytes.new()
@@ -752,6 +881,105 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
                 out.push_str("$letter\t${fd.path.clone()}\n")
             }
         }
+        let mix = if errt == "" { "" } else { "$errt${(try out.to_str()).ok() ?? ""}" }
+        return .Some(Out { data: move out, code: 0, err: errt, mix })
+    }
+    if mode == "stat" {
+        if fds.len() == 0 {
+            let mix = errt.clone()
+            return .Some(Out { data: move out, code: 0, err: errt, mix })
+        }
+        let paths: Vec<str> = []
+        let adds: Vec<u64> = []
+        let dels: Vec<u64> = []
+        let max_name: u64 = 0
+        let max_change: u64 = 0
+        let total_add: u64 = 0
+        let total_del: u64 = 0
+        for j in 0..fds.len() {
+            let fd = fds[j]
+            if git_bad_path(fd.path.clone()) { return .None }
+            if fd.path.len() > 50 { return .None }
+            if fd.kind is git.diff.DeltaKind.TypeChanged { return .None }
+            if fd.old_oid is .Some(o1) && fd.new_oid is .Some(o2) && o1.to_hex() == o2.to_hex() { return .None }
+            let wt_path: Option<str> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) { .Some(std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())) } else { .None }
+            if wt_path is .None && !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
+            let old_data = git_blob(mut store, fd.old_oid, .None) ?? return .None
+            let new_data = git_blob(mut store, fd.new_oid, wt_path) ?? return .None
+            if worktree_new && convert {
+                new_data = git_norm_crlf(new_data.view_of())
+            } else if worktree_new {
+                for c in new_data.view_of() { if c == '\r' { return .None } }
+            }
+            if git_is_binary(old_data.view_of()) || git_is_binary(new_data.view_of()) { return .None }
+            let patch = git.diff.format_file_patch(fd.path.clone(), fd.old_mode, fd.new_mode, fd.old_oid, fd.new_oid, old_data.view_of(), new_data.view_of(), 0)
+            let (ins, dl) = git_patch_counts(patch.view_of())
+            let tot = ins + dl
+            if fd.path.len() > max_name { max_name = fd.path.len() }
+            if tot > max_change { max_change = tot }
+            total_add += ins
+            total_del += dl
+            paths.push(fd.path.clone())
+            adds.push(ins)
+            dels.push(dl)
+        }
+        let num_w = "$max_change".len()
+        let fixed_w = 1 + max_name + 3 + num_w + 1
+        if max_change > 0 && fixed_w + 2 > 79 { return .None }
+        let gw: u64 = if max_change == 0 {
+            0
+        } else {
+            let max_g = 79 - fixed_w
+            if max_change > max_g { max_g } else { max_change }
+        }
+        for j in 0..paths.len() {
+            out.push_byte(' ')
+            out.push_str(paths[j].clone())
+            git_push_rep(mut out, ' ', max_name - paths[j].len())
+            out.push_str(" | ")
+            let tot_j = adds[j] + dels[j]
+            let num_s = "$tot_j"
+            git_push_rep(mut out, ' ', num_w - num_s.len())
+            out.push_str(num_s)
+            if tot_j > 0 {
+                out.push_byte(' ')
+                let add_c: u64 = 0
+                let del_c: u64 = 0
+                if max_change <= gw {
+                    add_c = adds[j]
+                    del_c = dels[j]
+                } else {
+                    let bar_tot = git_stat_scale(tot_j, gw, max_change)
+                    if adds[j] > 0 && dels[j] > 0 && bar_tot < 2 { bar_tot = 2 }
+                    if adds[j] < dels[j] {
+                        add_c = git_stat_scale(adds[j], gw, max_change)
+                        del_c = bar_tot - add_c
+                    } else {
+                        del_c = git_stat_scale(dels[j], gw, max_change)
+                        add_c = bar_tot - del_c
+                    }
+                }
+                git_push_rep(mut out, '+', add_c)
+                git_push_rep(mut out, '-', del_c)
+            }
+            out.push_byte('\n')
+        }
+        let nf = paths.len()
+        let file_w = if nf == 1 { "file" } else { "files" }
+        out.push_str(" $nf $file_w changed")
+        if total_add == 0 && total_del == 0 {
+            out.push_str(", 0 insertions(+), 0 deletions(-)")
+        } else {
+            if total_add > 0 {
+                let ins_w = if total_add == 1 { "insertion" } else { "insertions" }
+                out.push_str(", $total_add $ins_w(+)")
+            }
+            if total_del > 0 {
+                let del_w = if total_del == 1 { "deletion" } else { "deletions" }
+                out.push_str(", $total_del $del_w(-)")
+            }
+        }
+        out.push_byte('\n')
         let mix = if errt == "" { "" } else { "$errt${(try out.to_str()).ok() ?? ""}" }
         return .Some(Out { data: move out, code: 0, err: errt, mix })
     }

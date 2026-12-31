@@ -436,13 +436,12 @@ def strict():
         for c, want in zip(GITWHILE, gitwhile_as):
             r = run(SH, [FLAG, '-c', c], cwd=os.path.join(top, 'git-sh')); check(f'strict: {c}', r == want, (want, r))
     check('strict: a git listing in a read loop starts no Bash', not seen.seen and seen.n > 5, (seen.seen, seen.n))
-    # `git diff --stat` and one-revision diffs are not matched in-process, and real git's CRLF warnings
-    # on stderr used to be grounds to refuse them (199) where no Bash stands behind. The file changed
-    # below is bare LF with autocrlf on, so the warnings are there to be kept, word for word.
+    # `git diff --stat` and one-revision diffs run in-process (matching CRLF warnings on stderr word
+    # for word when autocrlf is on and the working file is bare LF).
     repo = os.path.join(top, 'git-sh')
     for a in (['config', 'core.autocrlf', 'true'], ['config', '--unset', 'core.safecrlf']): subprocess.run(['git', *a], cwd=repo, capture_output=True)
     open(os.path.join(repo, 'idx.txt'), 'ab').write(b'more\n')
-    GITDIFF = ('git diff --stat', 'git diff --name-only HEAD', 'git diff --stat HEAD', 'git diff --stat | head -5', 'git diff | head -5', 'git diff --stat | tail -3', 'git diff --name-only HEAD | grep idx', 'git diff --stat 2>&1 | tail -3', 'ls idx.txt; git diff --stat | tail -3', 'git diff --stat; echo sep; git diff --name-only HEAD; git diff --name-only HEAD | grep zzz || echo none')
+    GITDIFF = ('git diff --stat', 'git diff --name-only HEAD', 'git diff --name-status HEAD', 'git diff --stat HEAD', 'git diff HEAD', 'git diff --stat | head -5', 'git diff | head -5', 'git diff --stat | tail -3', 'git diff --name-only HEAD | grep idx', 'git diff --stat 2>&1 | tail -3', 'ls idx.txt; git diff --stat | tail -3', 'git diff --stat; echo sep; git diff --name-only HEAD; git diff --name-only HEAD | grep zzz || echo none')
     gitdiff_as = [run(BASH, ['-c', c], cwd=repo) for c in GITDIFF]
     with Watch(os.getpid(), host()) as seen:
         for c, want in zip(GITDIFF, gitdiff_as):
@@ -1063,7 +1062,7 @@ def git_in():
     branch = G('branch', '--show-current').stdout.decode().strip()
     G('add', '.'); G('commit', '-qm', 'first commit\n\nbody line')
     put('repo/top.txt', b'one\ntwo\n'); G('add', 'top.txt'); G('commit', '-qm', 'second subject')
-    CLEAN = [['status', '--short'], ['status', '--porcelain'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['rev-parse', '--short=2', 'HEAD'], ['rev-parse', '--short=12', 'HEAD'], ['rev-parse', '--abbrev-ref', 'HEAD'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--git-dir'], ['rev-parse', '--show-prefix'], ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--is-bare-repository'], ['rev-parse', 'HEAD', 'HEAD'], ['branch'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['log', '-1', '--pretty=oneline'], ['log', '-1', '--format=%h %s'], ['log', '-1', '--format=%H'], ['log', '-1', '--pretty=%s'], ['log', '--format=%an <%ae> %at', '-1'], ['log', '--format=%P|%p|%cn|%ce', '-1'], ['log', '--format=%x41%x42', '-1'], ['log', '--oneline'], ['log', 'HEAD~1..HEAD', '--oneline', '-5'], ['log', '^HEAD~1', '--oneline'], ['ls-files'], ['ls-files', '--cached'], ['diff', '--name-only'], ['diff', '--cached', '--name-only'], ['diff'], ['diff', '--cached'], ['diff', 'HEAD~1', 'HEAD', '--name-only'], ['diff', 'HEAD~1', 'HEAD'], ['status']]
+    CLEAN = [['status', '--short'], ['status', '--porcelain'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['rev-parse', '--short=2', 'HEAD'], ['rev-parse', '--short=12', 'HEAD'], ['rev-parse', '--abbrev-ref', 'HEAD'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--git-dir'], ['rev-parse', '--show-prefix'], ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--is-bare-repository'], ['rev-parse', 'HEAD', 'HEAD'], ['branch'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['log', '-1', '--pretty=oneline'], ['log', '-1', '--format=%h %s'], ['log', '-1', '--format=%H'], ['log', '-1', '--pretty=%s'], ['log', '--format=%an <%ae> %at', '-1'], ['log', '--format=%P|%p|%cn|%ce', '-1'], ['log', '--format=%x41%x42', '-1'], ['log', '--oneline'], ['log', 'HEAD~1..HEAD', '--oneline', '-5'], ['log', '^HEAD~1', '--oneline'], ['ls-files'], ['ls-files', '--cached'], ['diff', '--name-only'], ['diff', '--cached', '--name-only'], ['diff'], ['diff', '--cached'], ['diff', '--stat'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff', 'HEAD~1', 'HEAD', '--name-only'], ['diff', 'HEAD~1', 'HEAD', '--stat'], ['diff', 'HEAD~1', 'HEAD'], ['status']]
     for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
         for a in CLEAN: both(a, cwd)
     # Detached HEAD.
@@ -1079,16 +1078,18 @@ def git_in():
     put('repo/ignored.log', b'i\n'); put('repo/.gitignore', b'*.log\n')
     os.remove(os.path.join(repo, 'sub', 'deep', 'd.txt'))
     put('repo/crlf.txt', b'a\r\nb\r\nc\r\n')
-    DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff'], ['diff', '--cached']]
+    DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff'], ['diff', '--cached']]
     for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
         for a in DIRTY: both(a, cwd)
     # 2>&1: the CRLF warnings and the diff itself both survive the merge.
     G('config', 'core.autocrlf', 'true')
     same(['-c', 'git diff 2>&1'], cwd=repo); same(['-c', 'git diff --name-only 2>&1'], cwd=repo)
+    same(['-c', 'git diff --stat 2>&1'], cwd=repo); same(['-c', 'git diff --stat HEAD 2>&1'], cwd=repo)
+    same(['-c', 'git diff --stat | head -5'], cwd=repo)
     at = '/' + repo[0].lower() + repo[2:].replace('\\', '/')
     same(['-c', f'git -C {at} status --short'], cwd=d)
     # In strict mode the known forms need no Bash at all (answers computed with Git Bash beforehand).
-    STRICT = [['status', '--short'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['ls-files'], ['diff', '--name-only'], ['diff'], ['diff', '--cached', '--name-only']]
+    STRICT = [['status', '--short'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['ls-files'], ['diff', '--name-only'], ['diff'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff', '--stat', 'HEAD~1', 'HEAD']]
     want = {}
     for a in STRICT:
         cmd = 'git ' + ' '.join(q(x) for x in a); want[cmd] = run(BASH, ['-c', cmd], cwd=repo)
@@ -1099,6 +1100,20 @@ def git_in():
             r = run(SH, ['--strict-nobash', '-c', cmd], cwd=repo); check(f'git_in strict: {cmd}', r == want[cmd], (r, want[cmd]))
         time.sleep(1.5)
     check('git_in strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # Binary change under --stat falls back to real git.exe cleanly with exact parity.
+    repo_bin = os.path.join(d, 'repo_bin'); os.makedirs(repo_bin)
+    G('init', '-q', cwd=repo_bin); G('config', 'user.email', 'a@x', cwd=repo_bin); G('config', 'user.name', 'A', cwd=repo_bin)
+    put('repo_bin/data.bin', b'\x00\x01\x02'); G('add', 'data.bin', cwd=repo_bin); G('commit', '-qm', 'bin', cwd=repo_bin)
+    put('repo_bin/data.bin', b'\x00\x01\x03\x04')
+    both(['diff', '--stat'], cwd=repo_bin)
+    # Single-file insertions-only, deletions-only, mixed, and 0-line empty file --stat parity.
+    repo_st = os.path.join(d, 'repo_st'); os.makedirs(repo_st)
+    G('init', '-q', cwd=repo_st); G('config', 'user.email', 'a@x', cwd=repo_st); G('config', 'user.name', 'A', cwd=repo_st); G('config', 'core.autocrlf', 'false', cwd=repo_st)
+    put('repo_st/f.txt', b'a\nb\nc\n'); G('add', 'f.txt', cwd=repo_st); G('commit', '-qm', 'init', cwd=repo_st)
+    put('repo_st/f.txt', b'a\nb\nc\nd\n'); both(['diff', '--stat'], cwd=repo_st)
+    put('repo_st/f.txt', b'a\nb\n'); both(['diff', '--stat'], cwd=repo_st)
+    put('repo_st/f.txt', b'a\nx\nc\nd\n'); both(['diff', '--stat'], cwd=repo_st)
+    put('repo_st/empty.txt', b''); G('add', 'empty.txt', cwd=repo_st); both(['diff', '--cached', '--stat'], cwd=repo_st); both(['diff', '--stat', 'HEAD'], cwd=repo_st)
     # A staged rename is git.exe's to describe (similarity scores), in either mode.
     G('checkout', '--', 'top.txt'); G('mv', 'top.txt', 'renamed.txt')
     for a in (['status', '--short'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached']): both(a)
