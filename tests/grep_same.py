@@ -41,6 +41,14 @@ cases += [f"grep -rn {i} {p} t" for i in filt for p in ("foo", "'^foo'", "TODO")
 cases += [f"grep {f} foo {w}" for f in ("-rn", "-rl", "-r") for w, _ in places]
 cases += ["grep -rn foo t | grep -v sub", "grep -rn foo t/sub | wc -l", "grep -rn TODO t | wc -l", "grep -rl foo t | wc -l", "grep -rn wide t/ | wc -l", "grep -rn 'more foo' t | wc -l", "grep -rn 'more foo' t && echo yes", "cat t/a.py | grep foo", "cat t/a.py | grep -r foo", "grep foo t/a.py", "grep -c foo t/a.py", "grep -rn", "grep -r foo -n t", "grep -rn \"foo\" t 2>/dev/null",
           "x=foo; grep -rn \"$x\" t", "grep -rn '' t", "grep -rn -e -foo t", "cd t && grep -rn foo sub", "grep -rn 'foo' t && echo yes || echo no", "grep -rnE foo -A 2 t", "find t -name '*.py' | xargs grep -n foo"]
+# `-r`/`-R` with files in hand: searched as without `-r`, names and counts as the rules say (one file
+# unnamed unless `-H`, several files named in the order given), a missing file or a filter keeping the
+# recursive walk, and binary words kept as grep's.
+cases += ["grep -rnH foo t/a.py", "grep -rnh foo t/a.py", "grep -Rn foo t/a.py t/b.txt", "grep -rn foo t/b.txt t/a.py",
+          "grep -rc foo t/a.py", "grep -rc foo t/a.py t/b.txt", "grep -rno foo t/a.py", "grep -rnv foo t/a.py",
+          "grep -rn foo t/sub/c.py", "grep -rn foo t/empty.py", "grep -rn foo t/bin.dat", "grep -rn foo t/a.py t/bin.dat",
+          "grep -rIn foo t/bin.dat", "grep -rn -A1 foo t/a.py", "grep -rn --include=*.py foo t/b.txt",
+          "cat t/b.txt | grep -rn foo t/a.py -", "grep -rn foo t/a.py nope", "grep -rn foo nope t/a.py"]
 
 def norm(s):
     """Sorted lines, without what the two may word or place differently: text shown before a NUL byte

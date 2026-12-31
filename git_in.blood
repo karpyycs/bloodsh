@@ -727,9 +727,10 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
     }
     let renames_on = !renames_off && cfg.renames != "false" && cfg.renames != "no" && cfg.renames != "0"
     if renames_on && git_maybe_renamed(fds.clone()) { return .None }
-    // With conversion to CRLF on, git warns for each changed working file that still has bare LF lines.
+    // With conversion to CRLF on, git warns for each changed working file that still has bare LF lines,
+    // unless `core.safecrlf` is off, when it says nothing.
     let errt = ""
-    if worktree_new && (cfg.autocrlf == "true" || cfg.eol == "crlf" || cfg.eol == "native") {
+    if worktree_new && (cfg.autocrlf == "true" || cfg.eol == "crlf" || cfg.eol == "native") && cfg.safecrlf != "false" && cfg.safecrlf != "no" && cfg.safecrlf != "0" && cfg.safecrlf != "off" {
         if cfg.safecrlf == "true" || cfg.safecrlf == "warn" { return .None }
         for j in 0..fds.len() {
             if fds[j].kind is git.diff.DeltaKind.Deleted { continue }

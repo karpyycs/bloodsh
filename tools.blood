@@ -937,9 +937,15 @@ priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: 
         args.push(a)
         i += 1
     }
-    if (ctx.sh.strict || ctx.sh.nobash) && git_no_repo(ctx, all) {
-        // Not a repository: `git` itself says so, word for word, where no Bash stands behind.
-        return spawn_keep(ctx, ctx.sh.git, args, input, feed, tag)?
+    if ctx.sh.strict || ctx.sh.nobash {
+        // No Bash stands behind a refusal here, and real git's own words are the answer: a read-only
+        // form ours did not match in-process (`git diff --stat`, `git diff HEAD`) still runs, CRLF
+        // warnings on stderr and all, where `program` would send a speaking program to Bash. Not a
+        // repository says so the same way, word for word.
+        let kept = spawn_keep(ctx, ctx.sh.git, args, input, feed, tag)?
+        // As our `git` mixes them: the warnings come before what was listed.
+        if kept.err != "" && kept.data.len() > 0 { kept.mix = "${kept.err}${lossy_bytes(kept.data.clone())}" }
+        return kept
     }
     program(ctx, ctx.sh.git, args, input, feed, quiet, tag)?
 }
