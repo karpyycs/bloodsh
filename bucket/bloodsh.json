@@ -1,5 +1,5 @@
 {
-    "version": "0.17.7",
+    "version": "0.17.8",
     "description": "A small, fast shell for AI coding agents on Windows (MCP server and bash.exe stand-in)",
     "homepage": "https://github.com/karpyycs/bloodsh",
     "license": "MIT",
@@ -9,8 +9,8 @@
     ],
     "architecture": {
         "64bit": {
-            "url": "https://github.com/karpyycs/bloodsh/releases/download/v0.17.7/bloodsh-0.17.7-windows-x64.zip",
-            "hash": "16d8fd3025a935ac8d53f7ea9329803bc3c8af180910e463afe4b993ca97a9af"
+            "url": "https://github.com/karpyycs/bloodsh/releases/download/v0.17.8/bloodsh-0.17.8-windows-x64.zip",
+            "hash": "e3eaac108c38e77952895cf5ee9b0384954d67f4532ddfc5906d28a8727aaed4"
         }
     },
     "bin": [
