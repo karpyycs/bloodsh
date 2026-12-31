@@ -323,8 +323,9 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
     let most = reply_most(note.client)
     if name == "run" {
         let job = Job { cmd: a.field("cmd")?.as_str()?, cwd, timeout_ms: limit, keep: a.bool_or("keep", false)?, id: "$seq" }
-        let d = fit(sh, [job.clone()], [run_job(sh, job, job_budget(job.cmd, most))], most)[0].clone()
-        if !sh.plain { d.text = compact(job.cmd, d.text) }
+        let ran = run_job(sh, job, job_budget(job.cmd, most))
+        if !sh.plain { ran.text = compact(job.cmd, ran.text) }
+        let d = fit(sh, [job.clone()], [ran], most)[0].clone()
         let shown = show_one(d, limit)
         if d.timed_out && !job.keep { shown.push(" [if it waits for the user or serves: keep: true, short timeout_ms]") }
         note.add(d)
@@ -338,13 +339,16 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
         jobs.push(Job { cmd: c.as_str()?, cwd: cwd.clone(), timeout_ms: limit, keep: false, id: "$seq-${jobs.len()}" })
     }
     if jobs.len() == 0 { return text(id, "no commands", true) }
-    let results = std.tasks.par_map_dynamic(jobs, 1) { j => run_job(sh, j, job_budget(j.cmd, most)) }
+    let results = std.tasks.par_map_dynamic(jobs, 1) { j =>
+        let d = run_job(sh, j, job_budget(j.cmd, most))
+        if !sh.plain { d.text = compact(j.cmd, d.text) }
+        d
+    }
     let results = fit(sh, jobs, results, most)
     let s = ""
     for i in 0..jobs.len() {
         s.push("== ${i + 1}: ${first_line(jobs[i].cmd)}\n")
         let d = results[i].clone()
-        if !sh.plain { d.text = compact(jobs[i].cmd, d.text) }
         s.push(show_one(d, limit))
         note.add(d)
         if !s.ends_with("\n") { s.push("\n") }

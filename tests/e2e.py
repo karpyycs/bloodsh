@@ -74,6 +74,20 @@ def basics():
     check('a long file can be read on from each cut', got == whole + '[no output]', len(got))
     r = real.call('run', cmd='mkdir -p a/long/one; touch a/long/one/x a/long/one/y a/long/one/z; find a -type f | sort; find a -type f | sort | tail -1', cwd=temp_dir('bloodsh-e2e-'))
     check('a list names its folder once', r == 'a/long/one/:\n x\n y\n z\n z\n', r)
+    # Compact runs BEFORE fit(): a ~10 KB ls -la or grep -rn that compacts under 8.9 KB returns uncut.
+    cd = temp_dir('bloodsh-compact-uncut-')
+    for i in range(160):
+        open(os.path.join(cd, f'item_{i:03d}.txt'), 'w').write('x\n')
+    r_ls = real.call('run', cmd='ls -la', cwd=cd)
+    check('10 KB ls -la compacts under 8.9 KB uncut', '[... ' not in r_ls and 'item_000.txt' in r_ls and 'item_159.txt' in r_ls and len(r_ls) < 8900, (len(r_ls), r_ls[:160]))
+    gd = os.path.join(cd, 'src', 'components', 'deep', 'module')
+    os.makedirs(gd, exist_ok=True)
+    open(os.path.join(gd, 'very_long_component_filename.py'), 'w').write(''.join(f'hit_token = {i}\n' for i in range(180)))
+    r_gr = real.call('run', cmd='grep -rn hit_token src', cwd=cd)
+    check('10 KB grep -rn compacts under 8.9 KB uncut', '[... ' not in r_gr and '1:hit_token = 0' in r_gr and '180:hit_token = 179' in r_gr and len(r_gr) < 8900, (len(r_gr), r_gr[:160]))
+    # BLOODSH_PLAIN=1 leaves compacting completely off.
+    r_plain = m.call('run', cmd='ls -la', cwd=cd)
+    check('BLOODSH_PLAIN=1 does not compact 10 KB ls -la', ' cut, full output:' in r_plain, r_plain[:200])
     r = m.call('run', cmd='if then')
     check('syntax error', 'syntax error' in r and '[exit 2]' in r, r)
 

@@ -1,14 +1,31 @@
 /// Says the same in fewer tokens, only in what the agent reads: a pipe or a file never sees this.
-/// Lines in a row that share a folder or a file name it once, and `ls -l` keeps what differs.
+/// Lines in a row that share a folder or a file name it once, `ls -l` keeps what differs, long
+/// `git status` drops static tutorial hints and groups dirs, and noisy passing test/build runs
+/// collapse consecutive progress lines while keeping every failure, warning, error, and summary.
 namespace bloodsh
 
 /// `BLOODSH_PLAIN=1` turns it off: the tests compare every byte with Bash.
 pub fn compact(cmd: str, text: str) -> str {
     let seen = Printed {}
     if !lists(parse(cmd) catch { _ => return text.clone() }, mut seen) { return text.clone() }
-    let ls = seen.rows
-    let search = seen.numbered
-    if !ls && !search && !seen.paths { return text.clone() }
+    let s = text.clone()
+    if seen.git_status {
+        s = compact_git_status(s)
+    }
+    if seen.tests {
+        s = compact_test_output(s)
+    }
+    if seen.build {
+        s = compact_build_output(s)
+    }
+    if seen.rows || seen.numbered || seen.paths {
+        s = compact_lists(s, seen.rows, seen.numbered)
+    }
+    s
+}
+
+/// Compact `ls -l` rows, `file:line:text` search hits, and repeated folder prefixes.
+priv fn compact_lists(text: str, ls: bool, search: bool) -> str {
     let lines = text.split("\n")
     let out = std.bytes.Bytes.with_capacity(text.len())
     let i: u64 = 0
@@ -27,7 +44,8 @@ pub fn compact(cmd: str, text: str) -> str {
         for kind in 0..2 {
             if kind == 0 && !search { continue }
             let cut = if kind == 0 { file_end(lines[i]) } else { folder_end(lines[i]) }
-            if cut < 8 { continue }
+            let min_cut: u64 = if kind == 0 { 8 } else { 4 }
+            if cut < min_cut { continue }
             let top = lines[i][..cut].clone()
             n = 1
             while i + n < lines.len() && lines[i + n].starts_with(top) && (if kind == 0 { file_end(lines[i + n]) } else { folder_end(lines[i + n]) }) == cut { n += 1 }
@@ -48,14 +66,251 @@ pub fn compact(cmd: str, text: str) -> str {
     s
 }
 
-/// What a line prints: rows of `ls`, `file:12:text`, names of files.
-struct Printed { rows: bool = false, numbered: bool = false, paths: bool = false }
+/// Strips trailing `\r` and ASCII spaces/tabs.
+priv fn trim_right_ws(s: str) -> str {
+    let end = s.len()
+    while end > 0 {
+        let c = s.byte(end - 1)
+        if c == '\r' || c == ' ' || c == '\t' { end -= 1 } else { break }
+    }
+    s[..end].clone()
+}
+
+/// Strips leading ASCII spaces/tabs.
+priv fn trim_left_ws(s: str) -> str {
+    let at: u64 = 0
+    while at < s.len() {
+        let c = s.byte(at)
+        if c == ' ' || c == '\t' { at += 1 } else { break }
+    }
+    s[at..].clone()
+}
+
+/// Whether `line` is one of Git's static tutorial hint lines in long `git status`.
+priv fn is_git_status_hint(line: str) -> bool {
+    let t = trim_right_ws(line)
+    if !t.ends_with(")") { return false }
+    t.starts_with("  (use \"git ") || t.starts_with("  (fix conflicts and run ") || t.starts_with("  (all conflicts fixed: run ")
+}
+
+/// Strips trailing `(use "git ...)` suffix from `git status` footer lines.
+priv fn strip_git_status_footer_hint(line: str) -> str {
+    let cr = if line.ends_with("\r") { "\r" } else { "" }
+    let t = if cr != "" { line[..line.len() - 1].clone() } else { line.clone() }
+    if t.starts_with("no changes added to commit ") || t.starts_with("nothing added to commit") {
+        let at = t.find(" (use \"git ") catch { _ => return line.clone() }
+        return "${t[..at]}$cr"
+    }
+    line.clone()
+}
+
+/// For an indented `git status` entry like `\tmodified:   src/a.py` or `\ttests/b.py`,
+/// returns `(prefix_with_dir, rest_name)` where `dir` has length >= 4 (e.g. `src/`),
+/// or `.None` if the line is not a groupable folder entry.
+priv fn git_status_entry_split(line: str) -> Option<(str, str)> {
+    let t = trim_right_ws(line)
+    if !t.starts_with("\t") || t.ends_with(":") { return .None }
+    let body = t[1..].clone()
+    if body.starts_with("  ") { return .None }
+    // Optional status label such as `modified:   `, `new file:   `, `deleted:    `, `both modified:   `.
+    let label = ""
+    let path = body.clone()
+    let colon_opt: Option<u64> = try { .Some(body.find(": ")?) } catch { _ => .None }
+    if colon_opt is .Some(colon) {
+        if colon < 20 {
+            let p_start = colon + 1
+            while p_start < body.len() && body.byte(p_start) == ' ' { p_start += 1 }
+            // Keep renames (`old -> new`) untouched so neither side is split.
+            let cand = body[p_start..].clone()
+            if cand.contains(" -> ") { return .None }
+            label = "${body[..colon + 1]} ".clone()
+            path = cand
+        }
+    }
+    let cut = folder_end(path.clone())
+    if cut < 4 { return .None }
+    .Some(("\t$label${path[..cut]}".clone(), path[cut..].clone()))
+}
+
+/// Compacts long `git status`: drops static `(use "git ...")` tutorial hints,
+/// trims parenthetical hints on footer lines, and groups >= 3 consecutive
+/// entries sharing a folder prefix inside a section.
+priv fn compact_git_status(text: str) -> str {
+    let raw_lines = text.split("\n")
+    let kept: Vec<str> = []
+    for l in raw_lines {
+        if is_git_status_hint(l) { continue }
+        kept.push(strip_git_status_footer_hint(l))
+    }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < kept.len() {
+        if git_status_entry_split(kept[i]) is .Some((prefix, _)) {
+            let n: u64 = 1
+            let names: Vec<str> = []
+            while i + n < kept.len() {
+                match git_status_entry_split(kept[i + n]) {
+                    .Some((p2, _)) => if p2 == prefix { n += 1 } else { break },
+                    .None => break,
+                }
+            }
+            if n >= 3 {
+                out.push_str(prefix)
+                out.push_str(":\n")
+                for k in 0..n {
+                    if git_status_entry_split(kept[i + k]) is .Some((_, rest)) {
+                        names.push(rest.clone())
+                        out.push_str("\t  ")
+                        out.push_str(rest)
+                        out.push_byte('\n')
+                    }
+                }
+                i += n
+                continue
+            }
+        }
+        out.push_str(kept[i])
+        if i + 1 < kept.len() { out.push_byte('\n') }
+        i += 1
+    }
+    let s = std.bytes.Bytes.into_str(move out) catch { _ => return text.clone() }
+    if !text.ends_with("\n") && s.ends_with("\n") { s = s[..s.len() - 1].clone() }
+    s
+}
+
+/// Hard safety shield: never drop any line that mentions a failure, error,
+/// warning, panic, traceback, exception, assertion, or test/build summary.
+priv fn has_diag_keyword(t: str) -> bool {
+    t.contains("FAIL") || t.contains("Fail") || t.contains("ERROR") || t.contains("Error") || t.contains("error:") || t.contains("WARN") || t.contains("Warning") || t.contains("warning") || t.contains("PANIC") || t.contains("panic") || t.contains("Traceback") || t.contains("Exception") || t.contains("Assertion") || t.contains("test result:") || t.contains("failed")
+}
+
+/// True ONLY for an unambiguous single passing test line (`test ... ok`,
+/// `... ok`, `PASSED ...`, `path::fn PASSED ...`, `✓ ...`, `--- PASS: ...`).
+priv fn is_passing_test_line(line: str) -> bool {
+    let t = trim_left_ws(trim_right_ws(line))
+    if t.len() == 0 || has_diag_keyword(t) { return false }
+    if t.ends_with(" ... ok") { return true }
+    if t.starts_with("test ") && t.ends_with(" ok") { return true }
+    if t.starts_with("--- PASS: ") { return true }
+    if t.starts_with("PASSED ") { return true }
+    if t.contains("::") && (t.ends_with(" PASSED") || t.contains(" PASSED [") || t.contains(" PASSED ")) { return true }
+    if t.starts_with("\u{2713} ") || t.starts_with("\u{221A} ") { return true }
+    false
+}
+
+/// True for a pure dot-progress line (`....................` from unittest, >= 20 dots,
+/// containing ZERO `F`/`E`/`s`/`x` characters).
+priv fn is_pure_dot_line(line: str) -> bool {
+    let t = trim_left_ws(trim_right_ws(line))
+    if t.len() < 20 { return false }
+    let b = std.bytes.of_str(t)
+    for i in 0..b.len() {
+        if b[i] != '.' { return false }
+    }
+    true
+}
+
+/// Compacts noisy passing test output: collapses runs of >= 4 consecutive
+/// pure passing test lines into `[N passing tests omitted]` and pure dot
+/// lines (>= 20 dots) into `[N passing tests]`, while keeping 100% of
+/// failures, tracebacks, diffs, assertions, warnings, and summary lines.
+/// Tiny outputs (< 12 lines, unless a >= 20 pure-dot line is present) stay untouched.
+priv fn compact_test_output(text: str) -> str {
+    let lines = text.split("\n")
+    let has_dots = false
+    for l in lines { if is_pure_dot_line(l) { has_dots = true; break } }
+    if lines.len() < 12 && !has_dots { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < lines.len() {
+        if lines.len() >= 12 && is_passing_test_line(lines[i]) {
+            let n: u64 = 1
+            while i + n < lines.len() && is_passing_test_line(lines[i + n]) { n += 1 }
+            if n >= 4 {
+                out.push_str("[$n passing tests omitted]")
+                if i + n < lines.len() { out.push_byte('\n') }
+                i += n
+                continue
+            }
+            for k in 0..n {
+                out.push_str(lines[i + k])
+                if i + k + 1 < lines.len() { out.push_byte('\n') }
+            }
+            i += n
+            continue
+        }
+        if is_pure_dot_line(lines[i]) {
+            let dots = trim_left_ws(trim_right_ws(lines[i])).len()
+            out.push_str("[$dots passing tests]")
+            if i + 1 < lines.len() { out.push_byte('\n') }
+            i += 1
+            continue
+        }
+        out.push_str(lines[i])
+        if i + 1 < lines.len() { out.push_byte('\n') }
+        i += 1
+    }
+    std.bytes.Bytes.into_str(move out) catch { _ => text.clone() }
+}
+
+/// True ONLY for a pure build/install progress line (`Compiling ...`,
+/// `Downloading ...`, `Downloaded ...`, `Checking ...`, `Fresh ...`,
+/// `Requirement already satisfied: ...`, `Using cached ...`, `Collecting ...`).
+priv fn is_build_progress_line(line: str) -> bool {
+    let t = trim_left_ws(trim_right_ws(line))
+    if t.len() == 0 || has_diag_keyword(t) { return false }
+    if t.contains("note:") || t.contains("-->") || t.starts_with("Finished ") || t.starts_with("Successfully installed") { return false }
+    t.starts_with("Compiling ") || t.starts_with("Downloading ") || t.starts_with("Downloaded ") || t.starts_with("Checking ") || t.starts_with("Fresh ") || t.starts_with("Updating ") || t.starts_with("Requirement already satisfied: ") || t.starts_with("Using cached ") || t.starts_with("Collecting ")
+}
+
+/// Collapses runs of >= 4 consecutive build/install progress lines into
+/// `[N build/install steps omitted]`, keeping every warning, error, note,
+/// `Finished`, `Successfully installed`, and non-matching line verbatim.
+priv fn compact_build_output(text: str) -> str {
+    let lines = text.split("\n")
+    if lines.len() < 12 { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < lines.len() {
+        if is_build_progress_line(lines[i]) {
+            let n: u64 = 1
+            while i + n < lines.len() && is_build_progress_line(lines[i + n]) { n += 1 }
+            if n >= 4 {
+                out.push_str("[$n build/install steps omitted]")
+                if i + n < lines.len() { out.push_byte('\n') }
+                i += n
+                continue
+            }
+            for k in 0..n {
+                out.push_str(lines[i + k])
+                if i + k + 1 < lines.len() { out.push_byte('\n') }
+            }
+            i += n
+            continue
+        }
+        out.push_str(lines[i])
+        if i + 1 < lines.len() { out.push_byte('\n') }
+        i += 1
+    }
+    std.bytes.Bytes.into_str(move out) catch { _ => text.clone() }
+}
+
+/// What a line prints: rows of `ls`, `file:12:text`, names of files, long `git status`,
+/// test runner output, or build/install progress.
+struct Printed {
+    rows: bool = false
+    numbered: bool = false
+    paths: bool = false
+    git_status: bool = false
+    tests: bool = false
+    build: bool = false
+}
 
 /// These print neither a list nor what a file holds.
 const QUIET: [str; 24] = ["cd", "echo", "printf", "pwd", "true", "false", ":", "test", "[", "export", "set", "mkdir", "rm", "rmdir", "touch", "cp", "mv", "wc", "du", "date", "which", "sleep", "basename", "dirname"]
 
-/// Whether every command here prints a list or nothing that matters. What anything else prints may be
-/// a file, and that is shown as it is.
+/// Whether every command here prints a list or recognized status/test/build output.
+/// What anything else prints may be source code or structured data, and is left untouched.
 priv fn lists(list: Vec<Chain>, mut seen: Printed) -> bool {
     for c in list { for p in c.pipes {
         // Behind a `|` these only pass lines on.
@@ -82,14 +337,76 @@ priv fn step_lists(s: Step, mut seen: Printed) -> bool {
     if has(QUIET, name) { return true }
     if name == "ls" { seen.rows = true; seen.paths = true; return true }
     if name == "find" {
-        for i in 1..s.words.len() { let w = word_at(s, i); if w.starts_with("-exec") || w.starts_with("-ok") || w.starts_with("-printf") { return false } }
+        for i in (from + 1)..s.words.len() { let w = word_at(s, i); if w.starts_with("-exec") || w.starts_with("-ok") || w.starts_with("-printf") { return false } }
+        seen.paths = true
+        return true
+    }
+    if name == "fd" {
+        for i in (from + 1)..s.words.len() { let w = word_at(s, i); if w == "-x" || w == "-X" || w.starts_with("--exec") { return false } }
         seen.paths = true
         return true
     }
     if name == "git" {
-        let i: u64 = if word_at(s, 1) == "-C" { 3 } else { 1 }
-        if word_at(s, i) == "ls-files" { seen.paths = true; return true }
-        return has(["status", "branch", "add", "rev-parse"], word_at(s, i))
+        let i: u64 = from + 1
+        while i < s.words.len() {
+            let w = word_at(s, i)
+            if w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" { i += 2; continue }
+            if w.starts_with("-") { i += 1; continue }
+            break
+        }
+        let sub = word_at(s, i)
+        if sub == "ls-files" { seen.paths = true; return true }
+        if sub == "diff" {
+            let names_only = false
+            for j in (i + 1)..s.words.len() {
+                let w = word_at(s, j)
+                if w == "--name-only" || w == "--name-status" { names_only = true }
+            }
+            if names_only { seen.paths = true; return true }
+            return false
+        }
+        if sub == "status" {
+            let short_flag = false
+            for j in (i + 1)..s.words.len() {
+                let w = word_at(s, j)
+                if w == "-s" || w == "--short" || w == "--porcelain" || w.starts_with("--porcelain=") { short_flag = true }
+            }
+            if !short_flag { seen.git_status = true }
+            return true
+        }
+        return has(["branch", "add", "rev-parse"], sub)
+    }
+    // Recognized test runners (never raw python scripts or piped to cat/sed/awk/jq).
+    if has(["pytest", "vitest", "jest"], name) { seen.tests = true; return true }
+    if name == "cargo" {
+        let sub = word_at(s, from + 1)
+        if sub == "test" { seen.tests = true; return true }
+        if has(["build", "check", "clippy"], sub) { seen.build = true; return true }
+        return false
+    }
+    if name == "go" && word_at(s, from + 1) == "test" { seen.tests = true; return true }
+    if name == "blood" && word_at(s, from + 1) == "test" { seen.tests = true; return true }
+    if has(["npm", "pnpm", "yarn", "bun"], name) {
+        let sub = word_at(s, from + 1)
+        if sub == "test" || (sub == "run" && word_at(s, from + 2) == "test") { seen.tests = true; return true }
+        if has(["install", "ci"], sub) { seen.build = true; return true }
+        return false
+    }
+    if name == "npx" && has(["vitest", "jest", "pytest"], word_at(s, from + 1)) { seen.tests = true; return true }
+    if has(["pip", "pip3"], name) && word_at(s, from + 1) == "install" { seen.build = true; return true }
+    if has(["python", "python3", "py"], name) {
+        let j: u64 = from + 1
+        while j < s.words.len() {
+            let w = word_at(s, j)
+            if w == "-u" || w == "-B" || w == "-s" || w == "-S" || w.starts_with("-W") { j += 1; continue }
+            break
+        }
+        if word_at(s, j) == "-m" {
+            let m = word_at(s, j + 1)
+            if m == "unittest" || m == "pytest" { seen.tests = true; return true }
+            if m == "pip" && word_at(s, j + 2) == "install" { seen.build = true; return true }
+        }
+        return false
     }
     if name != "grep" && name != "rg" { return false }
     // Without line numbers or `-l` a line is the file's own.
