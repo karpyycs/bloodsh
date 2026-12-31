@@ -875,6 +875,7 @@ priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Optio
         if a.starts_with("-") { return .None }
         if saw_path {
             let n = git_norm_pathspec(repo.prefix.clone(), a.clone()) ?? return .None
+            if !git_path_in_wt(repo, n.clone()) || git_rev_tree(repo, mut store, a.clone()) is .Some(_) { return .None }
             norm_paths.push(n)
             continue
         }
