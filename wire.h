@@ -48,7 +48,7 @@ int pipe_name(wchar_t *name, size_t room);
 int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high);
 
 // The same as VERSION in main.blood, for what bloodsh-sh.exe writes into refused.log. tests/shell_shim.py compares them.
-#define BLOODSH_VERSION "0.17.2"
+#define BLOODSH_VERSION "0.17.3"
 // Adds one entry to `refused.log` and drops the oldest over LOG_MOST. With no entry it empties the file. Returns whether it could.
 #define LOG_MOST 200
 #define LOG_HEAD "--- BLOODSH ERROR "
