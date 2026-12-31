@@ -814,13 +814,18 @@ def bloody():
     r = wc_version(['--bloody'], {}); check('bloody: the flag', r[0] == 0 and r[1].startswith(b'bwc '), r)
     r = wc_version([], {'BLOODSH_BLOODY': '1'}); check('bloody: the variable', r[0] == 0 and r[1].startswith(b'bwc '), r)
     r = wc_version(['--bloody'], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the flag', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
-    flag = os.path.join(ROOT, 'bloody')
-    open(flag, 'w').close()
+    # Test the flag file in an isolated copy so parallel test shards (e.g. `order` in package.sh) never observe ROOT/bloody.
+    own = os.path.join(top, 'bloody-flag')
+    os.makedirs(os.path.join(own, 'tools', 'bloody'))
+    shutil.copy(EXE, own); shutil.copy(SH, own)
+    shutil.copy(os.path.join(ROOT, 'tools', 'bloody', 'wc.exe'), os.path.join(own, 'tools', 'bloody', 'wc.exe'))
+    own_sh, own_env = os.path.join(own, 'bloodsh-sh.exe'), {'BLOODSH_PIPE': NAME + '-bloody'}
+    open(os.path.join(own, 'bloody'), 'w').close()
     try:
-        r = wc_version([], {}); check('bloody: the file', r[0] == 0 and r[1].startswith(b'bwc '), r)
-        r = wc_version([], {'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the file', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
+        r = run(own_sh, ['--strict-nobash', '-c', 'wc --version'], env=own_env); check('bloody: the file', r[0] == 0 and r[1].startswith(b'bwc '), r)
+        r = run(own_sh, ['--strict-nobash', '-c', 'wc --version'], env={**own_env, 'BLOODSH_BLOODY': '0'}); check('bloody: 0 beats the file', r[0] == 0 and r[1].startswith(b'wc (GNU'), r)
     finally:
-        os.remove(flag)
+        stop_host(own_env['BLOODSH_PIPE'])
     # `jq` needs no flag: it is at the end of PATH for everyone.
     # PATH is this folder alone, so a jq from elsewhere on the machine's PATH (Chocolatey's, which prints CRLF) cannot win over the bundled tools/jq.exe this is testing.
     r = run(SH, ['--strict-nobash', '-c', "echo '{\"a\":7}' | jq -c .a"], env={'PATH': r'C:\Windows\System32'}); check('bloody: jq without it', r == (0, b'7\n', b''), r)
