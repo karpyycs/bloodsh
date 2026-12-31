@@ -117,7 +117,9 @@ priv fn find_git(vars: Vec<str>) -> Option<str> needs { std.sys.Fs } {
 /// launcher, so this sets what the launcher would have set.
 pub fn open_shell() -> Option<Shell> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.FsSys } {
     let .Some(sh) = shell_of(own_vars(), false) else { return .None }
-    clean(sh.tmp)
+    // No `clean(sh.tmp)` here: it stats every file in the temp folder, which by now may be
+    // tens of thousands, and that took longer than everything else at startup together.
+    // The servers fork it after their first answer is on its way (see `serve`/`serve_shells`).
     sh.home = std.sys.cwd() catch { _ => "" }
     .Some(sh)
 }

@@ -263,7 +263,7 @@ def strict():
           "python -c 'import sys; sys.exit(7)'", 'set -e; false; echo no', 'exit 3', 'ls nope', 'nosuch', 'nosuch | cat; echo $?', 'set -o pipefail; nosuch | cat; echo $?', 'nosuch 2>/dev/null | grep x; echo $?', 'env -u ZEDX ZEDY=1 BAZQ= python env.py ZEDX ZEDY BAZQ', 'env --unset=ZEDX python env.py ZEDX', 'env --unset ZEDX python env.py ZEDX', 'env -uZEDX python env.py ZEDX',
           'env ZEDY=bar bash -c "python env.py ZEDY"', 'for i in 1 2; do env ZEDY=$i python env.py ZEDY; done', 'env ZEDY=1 nosuch; echo rc=$?',
           'timeout 5 env ZEDY=1 cat a.txt; echo rc=$?', 'env ZEDY=1 timeout 5 cat a.txt; echo rc=$?', 'x=$(env ZEDY=bar python env.py ZEDY); echo "[$x]"',
-          'env -i', 'env -i ZZZ=1 AAA=2', 'export ZEDX=orig; env -u ZEDX | grep -c "^ZEDX="', 'export ZEDX=orig; env ZEDX=new | grep "^ZEDX="', 'env BAZQ= | grep "^BAZQ="', 'set -x; echo a', 'set -x; x=5; echo $x', 'getopts ab: o -a; echo "rc=$? $o $OPTIND"', 'getopts :ab: o -x; echo "rc=$? $o [$OPTARG]"',
+          'env -i', 'env -i ZZZ=1 AAA=2', 'export ZEDX=orig; env -u ZEDX | grep -c "^ZEDX="', 'export ZEDX=orig; env ZEDX=new | grep "^ZEDX="', 'env BAZQ= | grep "^BAZQ="', 'set -x; echo a', 'set -x; x=5; echo $x', 'getopts ab: o -a; echo "rc=$? $o $OPTIND"', 'getopts :ab: o -x; echo "rc=$? $o [$OPTARG]"', 'python say.py | while read -r l; do echo "<$l>"; done',
           'type ls echo if; echo rc=$?', 'type nosuch; echo rc=$?', 'type -t ls echo if nosuch; echo rc=$?', 'type -p echo; echo rc=$?', 'type -P echo; echo rc=$?', 'printf --; echo rc=$?',
           'a=(1 2 3); echo ${a[@]/2/X}', 'set -u; a=(1); echo ${a[5]}', '((echo a); echo b)', 'a=hi; x=$a[0]; echo $x', 'echo a.txt | xargs sh -c "echo hi"',
           "find src -name '*.py' -exec sh -c 'echo hi' \\;", 'echo "[$BASH_SOURCE]"', 'printf "a\\nb\\n" | { mapfile -t arr; echo "${arr[1]}"; }', 'f() { echo hi; }; type f', 'source ./crlf-lib.sh', 'cd nope', 'rm nope', 'grep -c a nope', 'echo $SHELL', 'sleep 0.1; echo a', 'git --version', "find src -name '*.py' -exec cat {} \\;", 'echo "caf\u00e9"')]
@@ -301,7 +301,8 @@ def strict():
     NO = {'echo "${"': '${"', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
-          'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}
+          'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash',
+          'python -c "print(1)" | while read -r b; do echo "[$b]"; break; done': 'python before something that may stop early'}
     # Made before anything is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
@@ -424,6 +425,14 @@ def strict():
         for c in ("sed 'F' <(echo hi)", "sed -e '1F' <(echo hi)"):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict refuses: {c}', r[0] == 199 and r[1] == b'', r)
     check('strict: no Bash was started', not seen.seen and seen.n > 20, (seen.seen, seen.n))
+    # A finite git listing piped into a `while read` loop: the loop reads to the end, so nothing stops
+    # the listing early. The reference answers are Bash's, taken first, outside the watcher.
+    GITWHILE = ('git branch | while read -r b; do echo "[$b]"; done', 'git for-each-ref | while read -r b; do echo "[$b]"; done')
+    gitwhile_as = [run(BASH, ['-c', c], cwd=os.path.join(top, 'git-sh')) for c in GITWHILE]
+    with Watch(os.getpid(), host()) as seen:
+        for c, want in zip(GITWHILE, gitwhile_as):
+            r = run(SH, [FLAG, '-c', c], cwd=os.path.join(top, 'git-sh')); check(f'strict: {c}', r == want, (want, r))
+    check('strict: a git listing in a read loop starts no Bash', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     r = run(SH, ['--strict-nobash', '-c', "sed '1e echo x'"], data=big); check('strict: 5 MB for sed 1e, which Git sed runs itself', r == big_e, (r[0], r[1][:200], r[2][:300]))
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" INT'])
