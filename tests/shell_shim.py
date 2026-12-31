@@ -515,6 +515,7 @@ def allowed():
          'python env.py; sed -n 1,2p nofile 2>/dev/null | cut -c1-5', 'python env.py; sed -n 1,2p nofile', 'python env.py; sed -n 1p a.txt', 'python env.py; sed -n 1p; echo end', "python env.py; sed -e 's/n/N/'", "python env.py && sed 's/n/N/' | sort -r | head -1", 'python env.py; sed -n 1p | cat; cat', "python env.py; awk '{print $1 \"!\"}'",
          "python -c 'import sys; print(sys.stdin.readline())'; sed 's/^/>/'", '{ python env.py; sed -n 1p; }; echo end', 'for i in 1; do python env.py; sed -n 1p; done', 'echo a; sed -n 1p; sed -n 2p',
          "python -c 'print(1); print(2)' | while read -r x; do echo \"[$x]\"; done | cat",
+         'BLOODSH_EXE=custom_path python -c "import os; print(os.environ.get(\'BLOODSH_EXE\'))"',
          'grep --line-number --ignore-case --count a a.txt', 'grep --fixed-strings --line-number a a.txt']
     J = [(c, i) for c in C for i in (None, b'in 1\nin 2\n')]
     # Our own tools are the last folder in PATH, and `which` says where it looked.

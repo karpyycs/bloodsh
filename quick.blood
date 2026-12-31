@@ -1841,7 +1841,7 @@ priv fn run_known(ctx: Ctx, s: Step, mut st: State, mut input: Input, sorted: bo
     // A set that fails partway through must leave nothing of the earlier ones behind.
     let looped = try {
         for w in s.sets {
-            if w.how != 0u8 || w.bare || w.name.starts_with("BLOODSH_") || is_assoc(st, w.name.clone()) { fail Skip {} }
+            if w.how != 0u8 || w.bare || (w.name.starts_with("BLOODSH_") && w.name != "BLOODSH_EXE") || is_assoc(st, w.name.clone()) { fail Skip {} }
             let v = one(ctx, w.word.bits, mut st, tag)?
             let converted = if w.name == "PATH" { new_path(ctx, st, v.clone())? } else { "" }
             if st.xtrace { grumble(trace_line(st, ["${w.name}=$v"]), s, mut st, mut out)? }
@@ -2455,7 +2455,7 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     if name == "BASH_REMATCH" { return .None }
     if name == "BASH_SOURCE" { return .None }
     if name == "OPTIND" { return .Some(value(st, name) ?? "1") }
-    if name.starts_with("BLOODSH_") {
+    if name.starts_with("BLOODSH_") && name != "BLOODSH_EXE" {
         // Only the caller sets them, and they are shown as they are. `direct` has none of our own.
         // Outside strict mode a `BASH_ENV` in the environment, or the same name in another case, is Bash's to
         // say: it may set this one, or Windows may have kept either spelling. Without Bash, neither says it.
