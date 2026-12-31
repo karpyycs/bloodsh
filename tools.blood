@@ -85,7 +85,6 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         let kept = spawn_keep(ctx, exe0.clone(), args, input, feed, tag)?
         fixed_prog_name(move kept, exe0.clone(), args[0].clone())
     }
-    if args[0] == "ls" { learn_owner(ctx, o) }
     if same && o.code == 0 { let none = std.buf.filled<u8>(1, 0); let _ = Info.known(std.bytes.of_str(key), o.data.view_of(), mut std.buf.slice_mut<u8>(mut none, 0, 0)) }
     o
 }
@@ -183,6 +182,7 @@ priv fn ls_maybe(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, t
     let exe = bloody_exe(ctx, exe0.clone())
     let got = spawn_keep(ctx, exe.clone(), args, input, feed, tag)?
     let got = fixed_ls_name(move got, exe.clone())
+    if exe == exe0 { learn_owner(ctx, got) }
     // As our `ls` mixes them: what it could not read is said before what it listed.
     if got.err != "" && got.data.len() > 0 { got.mix = "${got.err}${lossy_bytes(got.data.clone())}" }
     got

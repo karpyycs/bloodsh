@@ -367,6 +367,24 @@ def strict():
         norm_la = lambda r: (r[0], re.sub(rb'\w{3} +\d+ +\d\d:\d\d', b'DATE', r[1]), r[2])
         for c, want_la in zip(LSLA, lsla_as):
             r = run(SH, ['--strict-nobash', '-c', c]); check(f'strict: {c}', norm_la(r) == norm_la(want_la), (want_la, r))
+        # In a fresh temp dir and daemon, the first `ls -la` learns owner.txt from Git's ls.exe
+        # inside `ls_maybe`, and subsequent calls stay in-process even after owner.txt is removed.
+        ls_tmp = os.path.join(top, 'ls-owner-tmp'); os.makedirs(ls_tmp)
+        ls_pipe = NAME + '-ls-owner'
+        ls_owner = os.path.join(ls_tmp, 'bloodsh', 'owner.txt')
+        ls_env = {'TEMP': ls_tmp, 'TMP': ls_tmp, 'LOCALAPPDATA': ls_tmp, 'BLOODSH_PIPE': ls_pipe, 'BLOODSH_IDLE_MS': '5000'}
+        try:
+            run(SH, ['--strict-nobash', '-c', 'echo'], env=ls_env)
+            seen.below.add(host(ls_pipe))
+            r1 = run(SH, ['--strict-nobash', '-c', 'ls -la lsla'], env=ls_env)
+            check('strict: ls -la learns owner.txt', os.path.exists(ls_owner) and norm_la(r1) == norm_la(lsla_as[0]), (lsla_as[0], r1))
+            r2 = run(SH, ['--strict-nobash', '-c', 'ls -la lsla'], env=ls_env)
+            check('strict: ls -la in-process parity', norm_la(r2) == norm_la(lsla_as[0]), (lsla_as[0], r2))
+            os.remove(ls_owner)
+            r3 = run(SH, ['--strict-nobash', '-c', 'ls -la lsla'], env=ls_env)
+            check('strict: ls -la stays in-process after owner.txt removal', norm_la(r3) == norm_la(lsla_as[0]) and not os.path.exists(ls_owner), (lsla_as[0], r3))
+        finally:
+            stop_host(ls_pipe)
         shutil.rmtree(lsla)
         norm_time = lambda r: (r[0], r[1], re.sub(rb'(?m)^(real|user|sys)(\t\d+m[\d.]+s|\s+[\d.]+)$', rb'\1 TIME', r[2]))
         for c, want in zip(TIME, time_as):
