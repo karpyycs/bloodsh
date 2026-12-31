@@ -288,6 +288,9 @@ def strict():
           'whoami', 'whoami /groups; echo $?', 'whoami /groups | grep -i x; echo $?',
           'date --badflag; echo $?', 'sort --badflag a.txt; echo $?', 'tail --badflag a.txt; echo $?',
           'sha256sum nope; echo $?', 'sort nope; echo $?', 'cut -d: -f1 nope; echo $?', 'uniq nope; echo $?', 'cat -n nope; echo $?')]
+    # `-r`/`-R` with files in hand searches those files as without `-r` does — the usual rules for
+    # names and counts included — here in-process, in strict mode alike.
+    OK += [(['-c', c], None) for c in ('grep -rn foo a.txt', 'grep -Rn foo a.txt', 'grep -rnH foo a.txt', 'grep -rnh foo a.txt', 'grep -rc foo a.txt', 'grep -rl foo a.txt', 'grep -rn foo a.txt b.txt', 'grep -rn foo b.txt a.txt', 'grep -rn foo bin.dat', 'grep -rn foo a.txt nope; echo $?', 'grep -rn foo nope a.txt; echo $?')]
     # `which -a`, a PATH changed for one command or exported, a Windows path in a variable, and a program piped into a search that may stop early.
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2', 'python say.py | grep -n args | head -1', 'python say.py | grep -n args', 'python say.py | grep -v err | head -1', 'python -c "import sys; print(\'one\', flush=True); print(\'two hit\', flush=True)" | grep -n hit | head -1', 'python -c "import sys; print(\'skip\', flush=True); print(\'keep\', flush=True)" | grep -nv skip | head -1')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
@@ -433,6 +436,18 @@ def strict():
         for c, want in zip(GITWHILE, gitwhile_as):
             r = run(SH, [FLAG, '-c', c], cwd=os.path.join(top, 'git-sh')); check(f'strict: {c}', r == want, (want, r))
     check('strict: a git listing in a read loop starts no Bash', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # `git diff --stat` and one-revision diffs are not matched in-process, and real git's CRLF warnings
+    # on stderr used to be grounds to refuse them (199) where no Bash stands behind. The file changed
+    # below is bare LF with autocrlf on, so the warnings are there to be kept, word for word.
+    repo = os.path.join(top, 'git-sh')
+    for a in (['config', 'core.autocrlf', 'true'], ['config', '--unset', 'core.safecrlf']): subprocess.run(['git', *a], cwd=repo, capture_output=True)
+    open(os.path.join(repo, 'idx.txt'), 'ab').write(b'more\n')
+    GITDIFF = ('git diff --stat', 'git diff --name-only HEAD', 'git diff --stat HEAD', 'git diff --stat | head -5', 'git diff | head -5', 'git diff --stat | tail -3', 'git diff --name-only HEAD | grep idx', 'git diff --stat 2>&1 | tail -3', 'ls idx.txt; git diff --stat | tail -3', 'git diff --stat; echo sep; git diff --name-only HEAD; git diff --name-only HEAD | grep zzz || echo none')
+    gitdiff_as = [run(BASH, ['-c', c], cwd=repo) for c in GITDIFF]
+    with Watch(os.getpid(), host()) as seen:
+        for c, want in zip(GITDIFF, gitdiff_as):
+            r = run(SH, [FLAG, '-c', c], cwd=repo); check(f'strict: {c}', r == want, (want, r))
+    check('strict: git diff starts no Bash', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     r = run(SH, ['--strict-nobash', '-c', "sed '1e echo x'"], data=big); check('strict: 5 MB for sed 1e, which Git sed runs itself', r == big_e, (r[0], r[1][:200], r[2][:300]))
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" INT'])

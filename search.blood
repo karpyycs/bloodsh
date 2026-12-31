@@ -9,6 +9,8 @@ pub struct Grep {
     fixed: bool = false
     extended: bool = false
     recursive: bool = false
+    /// `-R`: links between folders are followed, as `-r` does not.
+    follow: bool = false
     number: bool = false
     fold: bool = false
     list: bool = false
@@ -72,6 +74,7 @@ pub fn grep_args(args: Vec<str>) -> Option<Grep> {
                 'F' => { g.fixed = true; g.extended = false },
                 'E' => { g.extended = true; g.fixed = false },
                 'r' => g.recursive = true,
+                'R' => { g.recursive = true; g.follow = true },
                 'H' => g.names = 1,
                 'h' => g.names = 2,
                 'e' | 'm' | 'A' | 'B' | 'C' => {
@@ -178,6 +181,18 @@ pub fn grep(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet:
     let real = "${ctx.sh.unix}\\grep.exe"
     let .Some(g) = grep_args(args) else { return program(ctx, real, args, input, feed, quiet, tag)? }
     let kind = kind_of(g)
+    if g.recursive && g.files.len() > 0 {
+        // `-r`/`-R` with only files in hand searches those files, as without `-r` does, names and
+        // counts included. What is not all files stays recursive below, and `-R` over folders stays
+        // the real grep's, as it follows links between them. File filters (`-g`) only bite on a
+        // walk, so with any the search stays recursive too.
+        let only_files = true
+        let filters = false
+        for f in g.files { if !plain_file(ctx, f) { only_files = false } }
+        for r in g.rest { if r == "-g" { filters = true } }
+        if g.follow && !only_files { return program(ctx, real, args, input, feed, quiet, tag)? }
+        if only_files && !filters { g.recursive = false }
+    }
     if g.recursive && g.files.len() > 0 {
         let said = ""
         for f in g.files { if (try { no_read(ctx, f)? } catch { Skip { .. } => "" }) == "No such file or directory" { said.push("grep: $f: No such file or directory\n") } else { said = ""; break } }
@@ -554,6 +569,14 @@ priv fn plain_folder(ctx: Ctx, f: str) -> bool needs { std.sys.Fs } {
     let path = winpath(ctx, f) catch { _ => return false }
     let k = std.sys.Fs.stat(path)?.kind catch { _ => return false }
     k is .Dir
+}
+
+/// A file in hand, as given: `-` is the input, and a link to a file is the file.
+priv fn plain_file(ctx: Ctx, f: str) -> bool needs { std.sys.Fs } {
+    if f == "-" { return true }
+    let path = winpath(ctx, f) catch { _ => return false }
+    let k = std.sys.Fs.stat(path)?.kind catch { _ => return false }
+    k is .File
 }
 
 priv fn holds_text(b: std.bytes.Bytes, s: str) -> bool { std.bytes.find(b.view_of(), 0, b.len(), std.bytes.of_str(s)) < b.len() }
