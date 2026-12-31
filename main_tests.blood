@@ -444,6 +444,10 @@ test "compact noisy test runs collapses passing streaks and keeps failures, trac
     assert gp.contains("=== 2 failed, 18 passed in 0.2s ===")
     assert compact("pytest -v", gp) == gp
 
+    assert compact("pytest -v | tail -50", p) == gp
+    assert compact("pytest -v | grep test_ok", p) == p
+    assert compact("pytest -v | rg test_ok", p) == p
+
     // cargo test & go test & unittest -v.
     let c = "running 15 tests\n"
     for i in 0..15 { c.push("test mod::t_$i ... ok\n") }
@@ -477,6 +481,8 @@ test "compact build and install output collapses progress while keeping warnings
     let gb = compact("cargo build", b)
     assert gb.contains("[8 build/install steps omitted]\nwarning: unused variable `x`\n  --> src/lib.rs:10:9\n[8 build/install steps omitted]\n    Finished `dev` profile in 2.1s\n")
     assert compact("cargo build", gb) == gb
+    assert compact("cargo build | grep Compiling", b) == b
+    assert compact("cargo build | rg Compiling", b) == b
 
     let pip = ""
     for i in 0..12 { pip.push("Requirement already satisfied: pkg$i in /venv\n") }

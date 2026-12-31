@@ -147,7 +147,6 @@ priv fn compact_git_status(text: str) -> str {
     while i < kept.len() {
         if git_status_entry_split(kept[i]) is .Some((prefix, _)) {
             let n: u64 = 1
-            let names: Vec<str> = []
             while i + n < kept.len() {
                 match git_status_entry_split(kept[i + n]) {
                     .Some((p2, _)) => if p2 == prefix { n += 1 } else { break },
@@ -159,7 +158,6 @@ priv fn compact_git_status(text: str) -> str {
                 out.push_str(":\n")
                 for k in 0..n {
                     if git_status_entry_split(kept[i + k]) is .Some((_, rest)) {
-                        names.push(rest.clone())
                         out.push_str("\t  ")
                         out.push_str(rest)
                         out.push_byte('\n')
@@ -315,8 +313,23 @@ priv fn lists(list: Vec<Chain>, mut seen: Printed) -> bool {
     for c in list { for p in c.pipes {
         // Behind a `|` these only pass lines on.
         let k = p.steps.len() - 1
-        while k > 0 && has(["head", "tail", "sort", "uniq", "grep", "rg"], word_at(p.steps[k], 0)) { k -= 1 }
-        if !step_lists(p.steps[k], mut seen) { return false }
+        let grep_filtered = false
+        while k > 0 {
+            let stage = word_at(p.steps[k], 0)
+            if !has(["head", "tail", "sort", "uniq", "grep", "rg"], stage) { break }
+            if stage == "grep" || stage == "rg" { grep_filtered = true }
+            k -= 1
+        }
+        let sub = Printed {}
+        if !step_lists(p.steps[k], mut sub) { return false }
+        if sub.rows { seen.rows = true }
+        if sub.numbered { seen.numbered = true }
+        if sub.paths { seen.paths = true }
+        if sub.git_status { seen.git_status = true }
+        if !grep_filtered {
+            if sub.tests { seen.tests = true }
+            if sub.build { seen.build = true }
+        }
     } }
     true
 }
