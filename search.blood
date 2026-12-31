@@ -43,12 +43,55 @@ pub fn grep_args(args: Vec<str>) -> Option<Grep> {
             g.files.push(a.clone())
             continue
         }
+        if a == "--" {
+            while i < args.len() { g.files.push(args[i].clone()); i += 1 }
+            break
+        }
         if a.starts_with("--") {
             if a == "--color=never" || a == "--color=auto" { continue }
+            match a {
+                "--line-number" => { g.number = true; continue },
+                "--ignore-case" => { g.fold = true; continue },
+                "--files-with-matches" => { g.list = true; continue },
+                "--count" => { g.count = true; continue },
+                "--invert-match" => { g.invert = true; continue },
+                "--only-matching" => { g.only = true; continue },
+                "--word-regexp" => { g.word = true; continue },
+                "--quiet" | "--silent" => { g.hush = true; continue },
+                "--text" | "--binary-files=text" => { g.text = true; continue },
+                "--binary-files=without-match" => { g.no_binary = true; continue },
+                "--fixed-strings" => { g.fixed = true; g.extended = false; continue },
+                "--extended-regexp" => { g.extended = true; g.fixed = false; continue },
+                "--recursive" => { g.recursive = true; continue },
+                "--dereference-recursive" => { g.recursive = true; g.follow = true; continue },
+                "--with-filename" => { g.names = 1; continue },
+                "--no-filename" => { g.names = 2; continue },
+                "--regexp" => {
+                    if i >= args.len() { return .None }
+                    pats.push(args[i].clone()); i += 1; continue
+                },
+                "--max-count" | "--after-context" | "--before-context" | "--context" => {
+                    if i >= args.len() { return .None }
+                    let .Some(n) = number(args[i].clone()) else { return .None }
+                    i += 1
+                    if a == "--max-count" { if n == 0 { return .None }; g.most = n }
+                    else { let flag = if a == "--after-context" { "-A" } else if a == "--before-context" { "-B" } else { "-C" }; g.rest.push("$flag$n") }
+                    continue
+                },
+                _ => {},
+            }
             let cut = a.find("=") catch { _ => return .None }
+            let k = a[..cut].clone()
             let v = a[cut + 1..].clone()
+            if k == "--regexp" { pats.push(v); continue }
+            if k == "--max-count" || k == "--after-context" || k == "--before-context" || k == "--context" {
+                let .Some(n) = number(v) else { return .None }
+                if k == "--max-count" { if n == 0 { return .None }; g.most = n }
+                else { let flag = if k == "--after-context" { "-A" } else if k == "--before-context" { "-B" } else { "-C" }; g.rest.push("$flag$n") }
+                continue
+            }
             if v.len() == 0 || v.starts_with("!") || holds(v, "/{}") { return .None }
-            match a[..cut] {
+            match k {
                 "--include" => { include = true; g.rest.push("-g"); g.rest.push(v) },
                 "--exclude" => { exclude = true; g.rest.push("-g"); g.rest.push("!$v") },
                 "--exclude-dir" => { apart = true; g.rest.push("-g"); g.rest.push("!$v/") },

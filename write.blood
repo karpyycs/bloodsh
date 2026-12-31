@@ -180,7 +180,7 @@ priv fn may_stop(p: Pipe, k: u64) -> bool {
         // stdin all the way to the end, so nothing before it is stopped early by it.
         if reads_to_end(s) { continue }
         let name = if s.act is .Plain && s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
-        if !(s.act is .Plain) || s.call || starts(s) || name == "head" || name == "rg" || ((name == "sed" || name == "grep" || name == "awk") && stops(s)) { return true }
+        if !(s.act is .Plain) || s.call || starts(s) || name == "head" || ((name == "sed" || name == "grep" || name == "awk" || name == "rg") && stops(s)) { return true }
     }
     false
 }
@@ -234,16 +234,19 @@ priv fn leaves_early(list: Vec<Chain>) -> bool {
 
 priv fn never(s: Stop) -> bool { s.lines == 0 && s.bytes == 0 && s.hits == 0 }
 
-/// A loop, `if` or the like that `run_act` can't run as a whole: something in it writes or starts a program.
-priv fn is_deep(ctx: Ctx, s: Step) -> bool {
+/// A loop, `if` or the like that `run_act` can't run as a whole: something in it writes or starts a program,
+/// or (when `last` in shell mode) it loops and should stream directly to the client.
+priv fn is_deep_at(ctx: Ctx, s: Step, last: bool) -> bool {
     if is_inner(s) { return true }
     if s.act is .Plain || s.act is .Test { .. } || s.act is .Math { .. } || s.act is .Def { .. } { return false }
     let bare = s.clone()
     bare.write = []
     bare.errs = []
     let one: Vec<Chain> = [Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }]
-    !all_known(one) || any_inner(one) || (ctx.sh.client != 0 && loops(one))
+    !all_known(one) || any_inner(one) || (last && ctx.sh.client != 0 && loops(one))
 }
+
+priv fn is_deep(ctx: Ctx, s: Step) -> bool { is_deep_at(ctx, s, true) }
 
 /// Why a line is not one for here. Empty when it is.
 priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
@@ -273,7 +276,7 @@ priv fn not_here(ctx: Ctx, list: Vec<Chain>, inside: bool) -> str {
             if inner == "" { inner = nested_in(ctx, s.write) }
             for x in s.sets { if inner == "" { inner = nested_in(ctx, words_in(x)) } }
             if inner != "" { return inner }
-            if is_deep(ctx, s) && (last || !is_inner(s)) {
+            if is_deep_at(ctx, s, last) && (last || !is_inner(s)) {
                 if s.words.len() > 0 && s.sets.len() > 0 { return "variables in front of ${fixed(s.words[0]) ?? ""}" }
                 if !last { return "a loop that writes or starts programs in front of a |" }
                 if s.to_err && s.write.len() > 0 { return "several redirects of one output" }

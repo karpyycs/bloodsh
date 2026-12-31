@@ -14,6 +14,9 @@ struct GitCfg {
     eol: str = ""
     safecrlf: str = ""
     has_include: bool = false
+    long_unsafe: bool = false
+    branch_remotes: std.Map<str, str> = std.Map.new()
+    branch_merges: std.Map<str, str> = std.Map.new()
 }
 
 /// In-process read-only git for `all` (starting with "git"), or `.None` when the real one should run.
@@ -158,6 +161,7 @@ priv fn git_cfg(ctx: Ctx, repo: git.Repo) -> Option<GitCfg> needs { std.sys.Fs }
         let data: Vec<u8> = b.view_of().to_vec()
         let at: u64 = 0
         let section = ""
+        let cur_branch = ""
         while true {
             let item: Option<git.config.Item> = try { git.config.next_item(data.view_of(), mut at)? } catch { _ => return .None }
             let .Some(it) = item else { break }
@@ -165,19 +169,53 @@ priv fn git_cfg(ctx: Ctx, repo: git.Repo) -> Option<GitCfg> needs { std.sys.Fs }
                 .Section(s) => {
                     let nm = std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[s.from..s.to]))
                     if nm == "include" || nm == "includeif" { cfg.has_include = true }
-                    section = if s.has_subsection { "@" } else { nm.clone() }
+                    cur_branch = ""
+                    if s.has_subsection {
+                        section = "@"
+                        if nm == "branch" {
+                            // Extract quoted subsection name from `[branch "name"]`.
+                            let p = s.to
+                            while p < data.len() && (data[p] == ' ' || data[p] == '\t') { p += 1 }
+                            if p < data.len() && data[p] == '"' {
+                                p += 1
+                                let q = p
+                                let escaped = false
+                                while q < data.len() && data[q] != '"' && data[q] != '\n' {
+                                    if data[q] == '\\' { escaped = true; break }
+                                    q += 1
+                                }
+                                if escaped || q >= data.len() || data[q] != '"' {
+                                    cfg.long_unsafe = true
+                                } else {
+                                    cur_branch = std.text.from_utf8_lossy(data.view_of()[p..q])
+                                }
+                            } else {
+                                cfg.long_unsafe = true
+                            }
+                        }
+                    } else {
+                        section = nm.clone()
+                    }
                 },
                 .BareKey { from, to } => {
-                    let k = "${section.clone()}.${std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))}"
-                    if k == "status.showuntrackedfiles" { cfg.show_untracked = "true".clone() } else if k == "core.abbrev" { cfg.abbrev = "true".clone() } else if k == "status.renames" { cfg.renames = "true".clone() } else if k == "core.autocrlf" { cfg.autocrlf = "true".clone() } else if k == "core.safecrlf" { cfg.safecrlf = "true".clone() } else if k == "extensions.worktreeconfig" { cfg.has_include = true }
+                    let key_low = std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))
+                    let k = "${section.clone()}.$key_low"
+                    if cur_branch != "" && (key_low == "remote" || key_low == "merge") { cfg.long_unsafe = true }
+                    if k == "status.showuntrackedfiles" { cfg.show_untracked = "true".clone() } else if k == "core.abbrev" { cfg.abbrev = "true".clone() } else if k == "status.renames" { cfg.renames = "true".clone() } else if k == "core.autocrlf" { cfg.autocrlf = "true".clone() } else if k == "core.safecrlf" { cfg.safecrlf = "true".clone() } else if k == "extensions.worktreeconfig" { cfg.has_include = true } else if k == "status.short" || k == "status.branch" || k == "status.showstash" || k == "status.aheadbehind" || k == "status.relativepaths" || k == "status.submodulesummary" || k == "advice.statushints" || k == "advice.statusuoption" { cfg.long_unsafe = true }
                 },
                 .Key { from, to } => {
                     let vals: Vec<u8> = []
                     let ok = try { git.config.scan_value_into(data.view_of(), mut at, mut vals)?; true } catch { _ => false }
                     if !ok { return .None }
-                    let v = std.text.ascii_lower_str(std.text.from_utf8_lossy(vals.view_of()))
-                    let k = "${section.clone()}.${std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))}"
-                    if k == "status.showuntrackedfiles" { cfg.show_untracked = v.clone() } else if k == "core.abbrev" { cfg.abbrev = v.clone() } else if k == "status.renames" { cfg.renames = v.clone() } else if k == "core.autocrlf" { cfg.autocrlf = v.clone() } else if k == "core.eol" { cfg.eol = v.clone() } else if k == "core.safecrlf" { cfg.safecrlf = v.clone() } else if k == "extensions.worktreeconfig" && (v == "true" || v == "yes" || v == "on" || v == "1") { cfg.has_include = true }
+                    let raw_v = std.text.from_utf8_lossy(vals.view_of())
+                    let v = std.text.ascii_lower_str(raw_v.clone())
+                    let key_low = std.text.ascii_lower_str(std.text.from_utf8_lossy(data.view_of()[from..to]))
+                    if cur_branch != "" {
+                        if key_low == "remote" { cfg.branch_remotes.insert(cur_branch.clone(), raw_v.clone()) }
+                        else if key_low == "merge" { cfg.branch_merges.insert(cur_branch.clone(), raw_v.clone()) }
+                    }
+                    let k = "${section.clone()}.$key_low"
+                    if k == "status.showuntrackedfiles" { cfg.show_untracked = v.clone() } else if k == "core.abbrev" { cfg.abbrev = v.clone() } else if k == "status.renames" { cfg.renames = v.clone() } else if k == "core.autocrlf" { cfg.autocrlf = v.clone() } else if k == "core.eol" { cfg.eol = v.clone() } else if k == "core.safecrlf" { cfg.safecrlf = v.clone() } else if k == "extensions.worktreeconfig" && (v == "true" || v == "yes" || v == "on" || v == "1") { cfg.has_include = true } else if k == "status.short" || k == "status.branch" || k == "status.showstash" || k == "status.aheadbehind" || k == "status.relativepaths" || k == "status.submodulesummary" || k == "advice.statushints" || k == "advice.statusuoption" || ((k == "color.status" || k == "color.ui") && v == "always") { cfg.long_unsafe = true }
                 },
             }
         }
@@ -206,19 +244,52 @@ priv fn git_norm_crlf(data: [u8]) -> Vec<u8> {
     out
 }
 
+/// Cached `.gitattributes` lookup across a repo's root and subdirectories.
+struct AttrCache {
+    root_checked: bool = false
+    root_has: bool = false
+    dirs: std.Map<str, bool> = std.Map.new()
+}
+
 /// Whether a `.gitattributes` in the root or a folder of `rel` could change how its bytes compare.
-priv fn git_has_attrs(repo: git.Repo, rel: str) -> bool needs { std.sys.Fs } {
+priv fn git_has_attrs_cached(repo: git.Repo, rel: str, mut cache: AttrCache) -> bool needs { std.sys.Fs } {
     let flavor = std.path.host_flavor()
-    let dir = repo.root.clone()
-    if std.sys.Fs.exists(std.path.join_in(flavor, dir.clone(), ".gitattributes")) catch { _ => false } { return true }
+    if !cache.root_checked {
+        cache.root_checked = true
+        cache.root_has = std.sys.Fs.exists(std.path.join_in(flavor, repo.root.clone(), ".gitattributes")) catch { _ => false }
+    }
+    if cache.root_has { return true }
     let parts = rel.split("/")
+    if parts.len() <= 1 { return false }
+    let dir = repo.root.clone()
+    let key = ""
     let at: u64 = 0
     while at + 1 < parts.len() {
-        dir = std.path.join_in(flavor, dir.clone(), parts[at].clone())
-        if std.sys.Fs.exists(std.path.join_in(flavor, dir.clone(), ".gitattributes")) catch { _ => false } { return true }
+        let seg = parts[at].clone()
+        dir = std.path.join_in(flavor, dir.clone(), seg.clone())
+        key = if key == "" { seg } else { "$key/$seg" }
+        if cache.dirs.get_cloned(key.clone()) is .Some(v) {
+            if v { return true }
+        } else {
+            let has = std.sys.Fs.exists(std.path.join_in(flavor, dir.clone(), ".gitattributes")) catch { _ => false }
+            cache.dirs.insert(key.clone(), has)
+            if has { return true }
+        }
         at += 1
     }
     false
+}
+
+/// Reads a worktree file once per command, caching its bytes for reuse across CRLF checks and diffing.
+priv fn git_read_wt_cached(repo: git.Repo, rel: str, mut wt_cache: std.Map<str, Vec<u8>>) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    if wt_cache.get_cloned(rel.clone()) is .Some(v) { return .Some(v) }
+    let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), rel.clone())
+    let wb = std.bytes.Bytes.new()
+    let ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
+    if !ok { return .None }
+    let v = wb.view_of().to_vec()
+    wt_cache.insert(rel.clone(), v.clone())
+    .Some(v)
 }
 
 /// Whether git would put quotes around this path: then the real git runs, which knows its quoting.
@@ -271,8 +342,9 @@ priv fn git_would_warn_crlf(data: [u8]) -> bool {
     false
 }
 
-/// `git status --short` / `--porcelain` (v1): the whole repository, paths relative to the folder.
-/// Untracked modes other than the default (and renames, which pkg/git does not detect) go to git.exe.
+/// `git status` (long, `--short` / `-s`, and `--porcelain=v1`): the whole repository, paths relative
+/// to the folder. Untracked modes other than the default, renames, conflicts, in-progress merge/rebase,
+/// non-matching upstream tracking, and custom status config go to git.exe.
 priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     if repo.bare { return .None }
     let short = false
@@ -294,9 +366,37 @@ priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Opt
         if a == "--color=never" || a == "--no-color" { continue }
         return .None
     }
-    if !short { return .None }
-    // Sparse checkout and submodules change what status may say in ways pkg/git does not model here.
     let flavor = std.path.host_flavor()
+    // Long-format guards before doing worktree scan: locale, custom config, in-progress ops, detached/unborn HEAD, upstream.
+    let long_branch = ""
+    let long_upstream = ""
+    if !short {
+        if cfg.long_unsafe || odd_locale(ctx) || untracked != "" || cfg.show_untracked == "no" { return .None }
+        for state_file in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"] {
+            if std.sys.Fs.exists(std.path.join_in(flavor, repo.git_dir.clone(), state_file.clone())) catch { _ => true } { return .None }
+        }
+        let br_o: Option<str> = try { git.refs.head_branch(repo)? } catch { _ => return .None }
+        let .Some(br) = br_o else { return .None }
+        if git_bad_path(br.clone()) { return .None }
+        let head_o: Option<git.Oid> = try { git.refs.resolve_head(repo)? } catch { _ => return .None }
+        let .Some(head_oid) = head_o else { return .None }
+        long_branch = br.clone()
+        let rem_o = cfg.branch_remotes.get_cloned(br.clone())
+        let mrg_o = cfg.branch_merges.get_cloned(br.clone())
+        if rem_o is .Some(_) || mrg_o is .Some(_) {
+            let .Some(rem2) = rem_o else { return .None }
+            let .Some(mrg) = mrg_o else { return .None }
+            if rem2 == "" || rem2 == "." || !mrg.starts_with("refs/heads/") { return .None }
+            let up_short = "$rem2/${mrg[11..]}"
+            if git_bad_path(up_short.clone()) { return .None }
+            let store = git_store(repo) ?? return .None
+            let up_oid_o: Option<git.Oid> = try { .Some(git.rev.rev_parse(repo, mut store, "refs/remotes/$up_short")?) } catch { _ => .None }
+            let .Some(up_oid) = up_oid_o else { return .None }
+            if up_oid.to_hex() != head_oid.to_hex() { return .None }
+            long_upstream = up_short
+        }
+    }
+    // Sparse checkout and submodules change what status may say in ways pkg/git does not model here.
     let sparse = std.path.join_in(flavor, std.path.join_in(flavor, repo.git_dir.clone(), "info"), "sparse-checkout")
     if std.sys.Fs.exists(sparse) catch { _ => false } { return .None }
     let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.all_with_oids())?) } catch { _ => .None }
@@ -315,6 +415,7 @@ priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Opt
     // modified to a plain byte comparison: compare as git stores it, and drop it when it then matches.
     if gitcfg_convert(cfg) {
         let store = git_store(repo) ?? return .None
+        let attr_cache = AttrCache {}
         let oids: std.Map<str, str> = std.Map.new()
         for j in 0..ix.len() {
             let .Some(e) = ix.entry(j) else { continue }
@@ -324,7 +425,7 @@ priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Opt
         let kept: Vec<git.status.Entry> = []
         for j in 0..entries.len() {
             let e = entries[j].clone()
-            if e.worktree is git.status.WorktreeState.Modified && !git_has_attrs(repo, e.path.clone()) {
+            if e.worktree is git.status.WorktreeState.Modified && !git_has_attrs_cached(repo, e.path.clone(), mut attr_cache) {
                 let want = oids.get_cloned(e.path.clone())
                 if want is .Some(w) {
                     let wt = std.path.join_in(flavor, repo.root.clone(), e.path.clone())
@@ -353,10 +454,70 @@ priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Opt
         if has_add && has_del { return .None }
     }
     let out = std.bytes.Bytes.new()
+    if short {
+        for j in 0..entries.len() {
+            let p = if porcelain { entries[j].path.clone() } else { git_rel(repo.prefix.clone(), entries[j].path.clone()) }
+            if git_bad_path(p.clone()) { return .None }
+            out.push_str("${git_xy(entries[j])} $p\n")
+        }
+        return .Some(Out { data: move out, code: 0 })
+    }
+    // Long format (`git status`).
+    let staged: Vec<(str, str)> = []
+    let unstaged: Vec<(str, str)> = []
+    let untracked_list: Vec<str> = []
+    let unstaged_has_del = false
     for j in 0..entries.len() {
-        let p = if porcelain { entries[j].path.clone() } else { git_rel(repo.prefix.clone(), entries[j].path.clone()) }
-        if git_bad_path(p.clone()) { return .None }
-        out.push_str("${git_xy(entries[j])} $p\n")
+        let e = entries[j]
+        if !(e.conflict is git.status.ConflictState.None) { return .None }
+        let rel = git_rel(repo.prefix.clone(), e.path.clone())
+        if git_bad_path(rel.clone()) { return .None }
+        if e.worktree is git.status.WorktreeState.Untracked {
+            untracked_list.push(rel)
+            continue
+        }
+        if e.index is git.status.IndexState.Added { staged.push(("new file:   ".clone(), rel.clone())) }
+        else if e.index is git.status.IndexState.Modified { staged.push(("modified:   ".clone(), rel.clone())) }
+        else if e.index is git.status.IndexState.Deleted { staged.push(("deleted:    ".clone(), rel.clone())) }
+        else if e.index is git.status.IndexState.TypeChanged { staged.push(("typechange: ".clone(), rel.clone())) }
+        if e.worktree is git.status.WorktreeState.Modified { unstaged.push(("modified:   ".clone(), rel.clone())) }
+        else if e.worktree is git.status.WorktreeState.Deleted { unstaged.push(("deleted:    ".clone(), rel.clone())); unstaged_has_del = true }
+        else if e.worktree is git.status.WorktreeState.TypeChanged { unstaged.push(("typechange: ".clone(), rel.clone())) }
+        else if e.worktree is git.status.WorktreeState.Added { return .None }
+    }
+    out.push_str("On branch $long_branch\n")
+    if long_upstream != "" {
+        out.push_str("Your branch is up to date with '$long_upstream'.\n\n")
+    }
+    if staged.len() > 0 {
+        out.push_str("Changes to be committed:\n  (use \"git restore --staged <file>...\" to unstage)\n")
+        for (lbl, p) in staged { out.push_str("\t$lbl$p\n") }
+        out.push_byte('\n')
+    }
+    if unstaged.len() > 0 {
+        out.push_str("Changes not staged for commit:\n")
+        if unstaged_has_del {
+            out.push_str("  (use \"git add/rm <file>...\" to update what will be committed)\n")
+        } else {
+            out.push_str("  (use \"git add <file>...\" to update what will be committed)\n")
+        }
+        out.push_str("  (use \"git restore <file>...\" to discard changes in working directory)\n")
+        for (lbl, p) in unstaged { out.push_str("\t$lbl$p\n") }
+        out.push_byte('\n')
+    }
+    if untracked_list.len() > 0 {
+        out.push_str("Untracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n")
+        for p in untracked_list { out.push_str("\t$p\n") }
+        out.push_byte('\n')
+    }
+    if staged.len() == 0 {
+        if unstaged.len() == 0 && untracked_list.len() == 0 {
+            out.push_str("nothing to commit, working tree clean\n")
+        } else if unstaged.len() > 0 {
+            out.push_str("no changes added to commit (use \"git add\" and/or \"git commit -a\")\n")
+        } else {
+            out.push_str("nothing added to commit but untracked files present (use \"git add\" to track)\n")
+        }
     }
     .Some(Out { data: move out, code: 0 })
 }
@@ -946,15 +1107,14 @@ priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Optio
         fds = filtered
     }
     let convert = gitcfg_convert(cfg)
+    let attr_cache = AttrCache {}
+    let wt_cache: std.Map<str, Vec<u8>> = std.Map.new()
     if worktree_new && (convert || single_rev_wt) {
         let kept: Vec<git.diff.FileDiff> = []
         for fd in fds {
-            if fd.kind is git.diff.DeltaKind.Modified && fd.old_oid is .Some(o) && !git_has_attrs(repo, fd.path.clone()) {
-                let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())
-                let wb = std.bytes.Bytes.new()
-                let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
-                if read_ok {
-                    let norm = if convert { git_norm_crlf(wb.view_of()) } else { wb.view_of().to_vec() }
+            if fd.kind is git.diff.DeltaKind.Modified && fd.old_oid is .Some(o) && !git_has_attrs_cached(repo, fd.path.clone(), mut attr_cache) {
+                if git_read_wt_cached(repo, fd.path.clone(), mut wt_cache) is .Some(wb) {
+                    let norm = if convert { git_norm_crlf(wb.view_of()) } else { wb }
                     if git.Oid.hash_object(store.format, git.ObjectKind.Blob, norm.view_of()).to_hex() == o.to_hex() {
                         if fd.old_mode == fd.new_mode { continue }
                         return .None
@@ -975,11 +1135,8 @@ priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Optio
         for j in 0..fds.len() {
             if fds[j].kind is git.diff.DeltaKind.Deleted { continue }
             if single_rev_wt && !git_has_path(wt_warn_paths.clone(), fds[j].path.clone()) { continue }
-            if git_has_attrs(repo, fds[j].path.clone()) { return .None }
-            let wt = std.path.join_in(std.path.host_flavor(), repo.root.clone(), fds[j].path.clone())
-            let wb = std.bytes.Bytes.new()
-            let read_ok = try { std.sys.Fs.read_into(wt, mut wb)?; true } catch { _ => false }
-            if !read_ok { return .None }
+            if git_has_attrs_cached(repo, fds[j].path.clone(), mut attr_cache) { return .None }
+            let wb = git_read_wt_cached(repo, fds[j].path.clone(), mut wt_cache) ?? return .None
             if git_would_warn_crlf(wb.view_of()) { errt.push("warning: in the working copy of '${fds[j].path.clone()}', LF will be replaced by CRLF the next time Git touches it\n") }
         }
     }
@@ -1014,14 +1171,15 @@ priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Optio
             if mode == "stat" && fd.path.len() > 50 { return .None }
             if fd.kind is git.diff.DeltaKind.TypeChanged { return .None }
             if fd.old_oid is .Some(o1) && fd.new_oid is .Some(o2) && o1.to_hex() == o2.to_hex() { return .None }
-            let wt_path: Option<str> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) { .Some(std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())) } else { .None }
-            if wt_path is .None && !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
             let old_data = git_blob(mut store, fd.old_oid, .None) ?? return .None
-            let new_data = git_blob(mut store, fd.new_oid, wt_path) ?? return .None
+            let new_data: Vec<u8> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) {
+                git_read_wt_cached(repo, fd.path.clone(), mut wt_cache) ?? return .None
+            } else {
+                if !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
+                git_blob(mut store, fd.new_oid, .None) ?? return .None
+            }
             if worktree_new && convert {
                 new_data = git_norm_crlf(new_data.view_of())
-            } else if worktree_new {
-                for c in new_data.view_of() { if c == '\r' { return .None } }
             }
             if git_is_binary(old_data.view_of()) || git_is_binary(new_data.view_of()) { return .None }
             let patch = git.diff.format_file_patch(fd.path.clone(), fd.old_mode, fd.new_mode, fd.old_oid, fd.new_oid, old_data.view_of(), new_data.view_of(), 0)
@@ -1104,10 +1262,13 @@ priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Optio
         if fd.kind is git.diff.DeltaKind.TypeChanged { return .None }
         if fd.old_oid is .Some(o1) && fd.new_oid is .Some(o2) && o1.to_hex() == o2.to_hex() { return .None }
         if fd.old_oid is .Some(o1) && git_abbrev_len(store, o1, 7) != 7 { return .None }
-        let wt_path: Option<str> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) { .Some(std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())) } else { .None }
-        if wt_path is .None && !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
         let old_data = git_blob(mut store, fd.old_oid, .None) ?? return .None
-        let new_data = git_blob(mut store, fd.new_oid, wt_path) ?? return .None
+        let new_data: Vec<u8> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) {
+            git_read_wt_cached(repo, fd.path.clone(), mut wt_cache) ?? return .None
+        } else {
+            if !worktree_new && fd.new_oid is .None && !(fd.kind is git.diff.DeltaKind.Deleted) { return .None }
+            git_blob(mut store, fd.new_oid, .None) ?? return .None
+        }
         if worktree_new && convert {
             new_data = git_norm_crlf(new_data.view_of())
         } else if worktree_new {

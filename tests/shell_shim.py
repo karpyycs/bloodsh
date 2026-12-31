@@ -481,7 +481,8 @@ def own_rg():
     rest = [p for p in os.environ['PATH'].split(';') if p and not os.path.exists(os.path.join(p, 'rg.exe')) and not os.path.exists(os.path.join(p, 'rg'))]
     base = lambda *n: {**{k: v for k, v in BASE.items() if k.upper() != 'PATH'}, 'PATH': ';'.join([dirs[x] for x in n] + rest)}
     C = ('rg --version | head -1', 'rg --sort path foo src', 'rg -n --sort path foo src | head -1', 'x=$(rg -c foo src/ --sort path); echo "[$x]"', 'rg nothinghere src; echo $?', 'rg nothinghere src', 'rg -q foo src && echo yes',
-         'cat a.txt | rg a', "printf 'one\\ntwo\\n' | rg -v one", 'for w in foo nothinghere; do rg -l --sort path $w src; done', 'rg -c foo src/m.py > rg-out.tmp; cat rg-out.tmp; rm rg-out.tmp', 'if rg -q foo src; then echo a; else echo b; fi')
+         'cat a.txt | rg a', "printf 'one\\ntwo\\n' | rg -v one", 'for w in foo nothinghere; do rg -l --sort path $w src; done', 'rg -c foo src/m.py > rg-out.tmp; cat rg-out.tmp; rm rg-out.tmp', 'if rg -q foo src; then echo a; else echo b; fi',
+         'rg "http://" src; echo $?', 'python -c "print(1); print(2)" | rg 2')
     for names in (('real',), ('fake', 'real'), ('real', 'fake')):
         # `rg-out.tmp` is one file: one after another.
         for c in C if names == ('real',) else C[:1]:
@@ -512,7 +513,9 @@ def allowed():
          'X=1 timeout 5 python env.py', 'X=1 timeout 5 python env.py q; echo $?', 'P=python; timeout 5 $P env.py q; echo $?', 'P=python; X=1 timeout 5 $P env.py', 'P=python; T=5; X=2 timeout $T "$P" env.py | cat', 'C="python env.py z"; timeout 5 $C; echo $?', 'P=nosuch; timeout 5 $P; echo $?', "P=python; timeout 0.3 $P -c 'import time; time.sleep(3)'; echo $?",
          'timeout 5 bash -c "echo a"', 'P=bash; timeout 5 $P -c "echo a"', "P=sh; X=1 timeout 5 $P -c 'echo $X'", 'P=ls; timeout 5 $P a.txt', 'P=python; for i in 1 2; do X=$i timeout 5 $P env.py $i; done', 'P=python; x=$(timeout 5 $P env.py); echo "[$x]"',
          'python env.py; sed -n 1,2p nofile 2>/dev/null | cut -c1-5', 'python env.py; sed -n 1,2p nofile', 'python env.py; sed -n 1p a.txt', 'python env.py; sed -n 1p; echo end', "python env.py; sed -e 's/n/N/'", "python env.py && sed 's/n/N/' | sort -r | head -1", 'python env.py; sed -n 1p | cat; cat', "python env.py; awk '{print $1 \"!\"}'",
-         "python -c 'import sys; print(sys.stdin.readline())'; sed 's/^/>/'", '{ python env.py; sed -n 1p; }; echo end', 'for i in 1; do python env.py; sed -n 1p; done', 'echo a; sed -n 1p; sed -n 2p']
+         "python -c 'import sys; print(sys.stdin.readline())'; sed 's/^/>/'", '{ python env.py; sed -n 1p; }; echo end', 'for i in 1; do python env.py; sed -n 1p; done', 'echo a; sed -n 1p; sed -n 2p',
+         "python -c 'print(1); print(2)' | while read -r x; do echo \"[$x]\"; done | cat",
+         'grep --line-number --ignore-case --count a a.txt', 'grep --fixed-strings --line-number a a.txt']
     J = [(c, i) for c in C for i in (None, b'in 1\nin 2\n')]
     # Our own tools are the last folder in PATH, and `which` says where it looked.
     ours = re.compile(rb':[^:)\n]*/tools\)'); shown = lambda r: (r[0], ours.sub(b')', r[1]), ours.sub(b')', r[2])) if b'which: no' in r[1] + r[2] else r
@@ -1101,7 +1104,7 @@ def git_in():
     put('repo/ignored.log', b'i\n'); put('repo/.gitignore', b'*.log\n')
     os.remove(os.path.join(repo, 'sub', 'deep', 'd.txt'))
     put('repo/crlf.txt', b'a\r\nb\r\nc\r\n')
-    DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff'], ['diff', '--cached']]
+    DIRTY = [['status'], ['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff'], ['diff', '--cached']]
     for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
         for a in DIRTY: both(a, cwd)
     # Pathspecs (bare and after `--`) and `--shortstat` from root and subdirectories.
