@@ -28,14 +28,22 @@ def run(exe, args, env={}, cwd=None, data=None, merged=False, t=60, base=None):
     if exe in (SH, EXE, BASH): env = {'BLOODSH_MSYS_ARGV': '1', **env}
     p = subprocess.run(line, env={**(base or BASE), **env}, cwd=cwd or d, timeout=t, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merged else subprocess.PIPE, **({'input': data} if data is not None else {'stdin': subprocess.DEVNULL}))
     return p.returncode, p.stdout, p.stderr
+def bash_run(args, **k):
+    # The reference leg only: Git Bash occasionally dies in MSYS2 teardown under load with a crash code
+    # above 255 (2816 = SIGSEGV), which is never a real exit status. Two more tries before it counts.
+    r = run(BASH, args, **k)
+    for _ in range(2):
+        if r[0] <= 255: break
+        r = run(BASH, args, **k)
+    return r
 def same(args, exe=SH, **k):
     # Byte-for-byte parity with Git Bash is the exact mode: quick is on by default now, so ask for '0' unless a case says otherwise.
     if 'BLOODSH_QUICK' not in k.get('env', {}): k['env'] = {'BLOODSH_QUICK': '0', **k.get('env', {})}
-    a, b = run(BASH, args, **k), run(exe, args, **k)
+    a, b = bash_run(args, **k), run(exe, args, **k)
     # Git Bash itself has two answers here: `python` may or may not be done before the pipe is closed. Ours must be one of them.
     for _ in range(40 if 'python say.py | nosuch' in str(args) else 0):
         if a == b: break
-        a = run(BASH, args, **k)
+        a = bash_run(args, **k)
     if 'time true' in str(args):
         a, b = ((r[0], r[1], re.sub(rb'(?m)^(real|user|sys)\t\d+m[\d.]+s$', rb'\1\tTIME', r[2]) if r[2] is not None else None) for r in (a, b))
     check(f'{args!r} {({x: y for x, y in k.items() if x != "data"})}'[:300], a == b, (a, b))
@@ -117,11 +125,18 @@ def twins(cases, native=(), env={}, workers=None):
     case in `native`, no Bash may take part in it."""
     def one(x):
         i, (args, files, data) = x; got = []; clean = lambda b: b.replace(TOOLS, b'')
-        for exe, more, only_leg in ((BASH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
-            if only_leg and i not in native: continue
+        def go(exe, more):
             t = os.path.join(top, 'twins', str(i)); shutil.rmtree(t, ignore_errors=True)
             for p, b in {**KIT, **files}.items(): p = os.path.join(t, 'w', p); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b if isinstance(b, bytes) else b.encode())
-            r = run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN)
+            return run(exe, args, env={**env, **more}, cwd=os.path.join(t, 'w'), data=data, base=PLAIN), t
+        for exe, more, only_leg in ((BASH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {} if 'BLOODSH_QUICK' in env else {'BLOODSH_QUICK': '0'}, False), (SH, {'BLOODSH_QUICK': 'only'}, True)):
+            if only_leg and i not in native: continue
+            r, t = go(exe, more)
+            # The BASH leg only, against its MSYS2 teardown crashes (see bash_run): two more fresh tries, never the SH legs.
+            if exe is BASH:
+                for _ in range(2):
+                    if r[0] <= 255: break
+                    r, t = go(exe, more)
             got.append(((r[0], clean(r[1]), clean(r[2])), sorted((os.path.relpath(os.path.join(a, f), t), open(os.path.join(a, f), 'rb').read()) for a, _, fs in os.walk(t) for f in fs)))
         check(f'{args!r}'[:300], got[0] == got[1], [g[0] for g in got] + [f for f in got[1][1] if f not in got[0][1]])
         if len(got) > 2: check(f'without Bash: {args!r}'[:300], got[0] == got[2], [g[0] for g in got])
@@ -277,11 +292,13 @@ def strict():
     OK += [(['-c', c], None) for c in ('which -a git', 'export PATH="$PWD:$PATH"; prog', 'PATH="$PWD:$PATH" prog', 'export PATH="/c/nonexistent-dir:$PATH"; echo ok; python --version', "BLOOD_CC='C:\\llvm\\bin\\clang.exe' python env.py BLOOD_CC", 'python say.py | grep out', 'python say.py | grep -q out; echo $?', 'python say.py 2>&1 | grep -i err', 'python loop.py | grep line | head -2', 'python say.py | grep -n args | head -1', 'python say.py | grep -n args', 'python say.py | grep -v err | head -1', 'python -c "import sys; print(\'one\', flush=True); print(\'two hit\', flush=True)" | grep -n hit | head -1', 'python -c "import sys; print(\'skip\', flush=True); print(\'keep\', flush=True)" | grep -nv skip | head -1')]
     # `#!` scripts found by PATH: a shell one under our own shell, another by its interpreter (`npm` still takes its `.cmd`, see NPM).
     OK += [(['-c', c], None) for c in ('export PATH="$PWD:$PATH"; scripty', 'PATH="$PWD:$PATH" scripty a "b c"', 'export PATH="$PWD:$PATH"; pytool hi', 'PATH="$PWD:$PATH" pytool "a b"', 'env PATH="$PWD:$PATH" scripty', 'export PATH="$PWD:$PATH"; scripty | tr a-z A-Z')]
+    # A `${` with nothing after it: escaped, quoted or standing braced it is plain text in Bash, as are braces that open no expansion.
+    OK += [(['-c', c], None) for c in ('echo x\\${y', 'echo x\\${y}z', 'echo \\${', 'echo "\\${"', "echo '${'", 'echo "\\$\\{"', "grep -n '\\${' a.txt; echo rc=$?", 'echo {a,b', 'echo a{b,c}d', 'echo a{}b{c,d}', 'echo a{b,c}\\{d,e}')]
     SDK = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/sp ace (x86)/winhttp.h'
     OK += [(['-c', c], None) for c in ('grep WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)/winhttp.h"', 'grep -rn WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)"', 'grep WINHTTP_PROTOCOL_FLAG_HTTP2 "' + SDK + '"')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
-    NO = {'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
+    NO = {'echo "${"': '${"', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
           'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash'}

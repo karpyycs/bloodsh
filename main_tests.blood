@@ -46,6 +46,22 @@ test "the folder of a Windows path" {
     assert folder("bloodsh.exe") == ""
 }
 
+priv fn shown_words(text: str) -> str {
+    let list = parse(text) catch { _ => return "refused" }
+    let out: Vec<str> = []
+    for w in list[0].pipes[0].steps[0].words { out.push(fixed(w) ?? "?") }
+    std.text.join(out, " ")
+}
+
+test "a brace that opens no expansion stands as written" {
+    let d = "$"
+    assert shown_words("echo x\\${d}{y}") == "echo x${d}{y}"
+    assert shown_words("echo x\\${d}{y}z") == "echo x${d}{y}z"
+    assert shown_words("echo \\${d}{") == "echo ${d}{"
+    assert shown_words("echo {a,b") == "echo {a,b"
+    assert shown_words("echo a{b,c}d") == "echo abd acd"
+}
+
 test "a child of a drive root is no junction" {
     assert same_child_real("C:/", "Windows", "C:/Windows") == true
     assert same_child_real("C:/work", "loop", "C:/work") == false
@@ -194,7 +210,11 @@ test "words with braces in them" {
     assert spread("{1..3} {3..1..2} {08..10} {a..c}") == "1 2 3 3 1 08 09 10 a b c"
     assert spread("{a,{b,c}d}e {,x}") == "ae bde cde x"
     assert spread("{} {a} \"{a,b}\" {1..x}") == "{} {a} {a,b} {1..x}"
-    for s in ["{a,b", "}{a,b}", "{a,b}{}", "'{'{a,b}", "{a..Z}", "{a{b,c}}", "{1234567890..1234567892}", "{0000000001..3}"] { assert spread(s) == "bash" }
+    assert spread("{a,b") == "{a,b"
+    assert spread("}{a,b}") == "}a }b"
+    assert spread("{a,b}{}") == "a{} b{}"
+    assert spread("'{'{a,b}") == "{a {b"
+    for s in ["{a..Z}", "{a{b,c}}", "{1234567890..1234567892}", "{0000000001..3}"] { assert spread(s) == "bash" }
 }
 
 test "a shell knows its own name, and what outlives a command" {

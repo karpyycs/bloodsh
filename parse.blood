@@ -1010,7 +1010,8 @@ priv fn words_of(b: [u8], mut p: Pos, mut out: Vec<Word>, depth: u64) fails { Sk
     if n > 0 && byte(raw, n) == '=' && std.bytes.find_byte(raw, 0, raw.len(), '~') < raw.len() { fail Skip {} }
     if !any { out.push(w); return }
     if std.bytes.find_byte(raw, 0, raw.len(), '`') < raw.len() || std.bytes.find(raw, 0, raw.len(), b"$(") < raw.len() || std.bytes.find_byte(raw, 0, raw.len(), '\n') < raw.len() { fail Skip {} }
-    if !neat(raw) { fail Skip {} }
+    // A `{` that opens no expansion stands as written in Bash (`x\${y`, `{a,b`, `a{}b{c,d}`): braces() already
+    // leaves those be and expands only a `{a,b}` or `{1..9}` that is really there.
     for t in braces(raw, 0)? {
         // `{,a}`: nothing is no word.
         if t.len() == 0 { continue }
@@ -1032,25 +1033,6 @@ priv fn past(b: [u8], i: u64) -> u64 {
     }
     if c == '$' && byte(b, i + 1) == '{' { return std.bytes.find_byte(b, i, b.len(), '}') + 1 }
     i + 1
-}
-
-/// Whether every `{` in there has its `}`, none is quoted and no `{}` stands beside them. Bash has odd ways
-/// with the others.
-priv fn neat(b: [u8]) -> bool {
-    let open: u64 = 0
-    let i: u64 = 0
-    while i < b.len() {
-        let e = std.num.min(past(b, i), b.len())
-        if b[i] == '{' {
-            open += 1
-            if byte(b, i + 1) == '}' { return false }
-        } else if b[i] == '}' {
-            if open == 0 { return false }
-            open -= 1
-        } else if b[i] != '$' && e > i + 1 { for c in b[i..e] { if c == '{' || c == '}' || c == ',' { return false } } }
-        i = e
-    }
-    open == 0
 }
 
 priv fn glued(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
