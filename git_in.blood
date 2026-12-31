@@ -473,6 +473,7 @@ priv fn git_status(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Opt
         let rel = git_rel(repo.prefix.clone(), e.path.clone())
         if git_bad_path(rel.clone()) { return .None }
         if e.worktree is git.status.WorktreeState.Untracked {
+            if !(e.index is git.status.IndexState.Unchanged) { return .None }
             untracked_list.push(rel)
             continue
         }

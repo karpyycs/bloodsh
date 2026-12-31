@@ -305,7 +305,8 @@ def strict():
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
           'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash',
-          'python -c "print(1)" | while read -r b; do echo "[$b]"; break; done': 'python before something that may stop early'}
+          'python -c "print(1)" | while read -r b; do echo "[$b]"; break; done': 'python before something that may stop early',
+          'while true; do echo a; done | head -1': 'a loop that writes or starts programs in front of a |'}
     # Made before anything is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
@@ -466,6 +467,7 @@ def strict():
             r = run(SH, [FLAG, '-c', c], cwd=repo); check(f'strict: {c}', r == want, (want, r))
     check('strict: git diff starts no Bash', not seen.seen and seen.n > 5, (seen.seen, seen.n))
     r = run(SH, ['--strict-nobash', '-c', "sed '1e echo x'"], data=big); check('strict: 5 MB for sed 1e, which Git sed runs itself', r == big_e, (r[0], r[1][:200], r[2][:300]))
+    r = run(SH, ['-c', 'while true; do echo a; done | head -1'], t=10); check('normal: unbounded while | head -1 falls back and returns quickly', r == (0, b'a\n', b''), r)
     for x, a, e in ((SH, [FLAG, *A], {}), (asbash, A, {'BLOODSH_PIPE': NAME + '-none'}), (EXE, [FLAG, *A], {})): r = run(x, a, env={**e, 'BLOODSH_NOBASH': '0'}); check('BLOODSH_NOBASH=0 beats them all', r == (0, b'2\n', b''), r)
     with Watch(os.getpid(), host()) as seen: run(SH, ['-c', 'a=(1 2); trap "echo ${a[1]}" INT'])
     check('strict: the watcher does see one', bool(seen.seen))
@@ -502,6 +504,21 @@ def own_rg():
     with Watch(os.getpid(), host()) as seen:
         for c in C: run(SH, ['--strict-nobash', '-c', c], base=base('real'))
     check('own rg: no Bash was started', not seen.seen, seen.seen)
+    # Early-stopping rg flags must stop infinite upstream producers (normal mode falls back to Bash;
+    # strict mode refuses with 199 instead of hanging).
+    for c in ('python loop.py | rg -m 1 line', 'python loop.py | rg -q line'):
+        want = run(BASH, ['-c', c], base=base('real'), t=10)
+        r = run(SH, ['-c', c], base=base('real'), t=10); check(f'own rg early stop: {c}', r == want, (want, r))
+        rs = run(SH, ['--strict-nobash', '-c', c], base=base('real'), t=10); check(f'own rg early stop strict: {c}', rs[0] == 199 and rs[1] == b'', rs)
+    # Quick/strict mode translates MSYS drive paths (/c/...) while keeping literal patterns like /api/.
+    put('api.txt', b'GET /api/v1/users\nGET /health\n')
+    at_a = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/a.txt'
+    for flags in ([], ['--strict-nobash']):
+        r_api = run(SH, [*flags, '-c', 'rg "/api/" api.txt'], base=base('real'))
+        check(f'own rg literal /api/ {flags}', r_api == (0, b'GET /api/v1/users\n', b''), r_api)
+        want_drv = run(BASH, ['-c', f'rg foo "{at_a}"'], base=base('real'))
+        r_drv = run(SH, [*flags, '-c', f'rg foo "{at_a}"'], base=base('real'))
+        check(f'own rg MSYS drive path {flags}', r_drv == want_drv, (want_drv, r_drv))
 
 def allowed():
     """What `--strict-nobash` refused once for no good reason: with and without it, with and without input, it is as in Bash."""
@@ -1160,6 +1177,25 @@ def git_in():
     put('repo_st/f.txt', b'a\nb\n'); both(['diff', '--stat'], cwd=repo_st)
     put('repo_st/f.txt', b'a\nx\nc\nd\n'); both(['diff', '--stat'], cwd=repo_st)
     put('repo_st/empty.txt', b''); G('add', 'empty.txt', cwd=repo_st); both(['diff', '--cached', '--stat'], cwd=repo_st); both(['diff', '--stat', 'HEAD'], cwd=repo_st)
+    # CRLF and lone-CR diff --stat/--shortstat parity with core.autocrlf=false.
+    put('repo_st/lf.txt', b'a\nb\n'); G('add', 'lf.txt', cwd=repo_st); G('commit', '-qm', 'lf', cwd=repo_st)
+    for label, raw in (('CRLF', b'a\r\nb\r\n'), ('loneCR+LF', b'a\rb\n'), ('loneCR', b'a\rb\r')):
+        put('repo_st/lf.txt', raw)
+        for sub in (['diff', '--stat'], ['diff', '--shortstat']):
+            both(sub, cwd=repo_st)
+            cmd = 'git ' + ' '.join(sub)
+            want_c = run(BASH, ['-c', cmd], cwd=repo_st)
+            got_c = run(SH, ['--strict-nobash', '-c', cmd], cwd=repo_st)
+            check(f'git_in strict {label}: {cmd}', got_c == want_c, (got_c, want_c))
+    # git rm --cached (staged deletion + untracked file at the same path).
+    G('checkout', '--', 'lf.txt', cwd=repo_st)
+    G('rm', '-q', '--cached', 'lf.txt', cwd=repo_st)
+    for sub in (['status'], ['status', '--short'], ['status', '--porcelain']):
+        both(sub, cwd=repo_st)
+        cmd = 'git ' + ' '.join(sub)
+        want_rm = run(BASH, ['-c', cmd], cwd=repo_st)
+        got_rm = run(SH, ['--strict-nobash', '-c', cmd], cwd=repo_st)
+        check(f'git_in strict rm --cached: {cmd}', got_rm == want_rm, (got_rm, want_rm))
     # A staged rename is git.exe's to describe (similarity scores), in either mode.
     G('checkout', '--', 'top.txt'); G('mv', 'top.txt', 'renamed.txt')
     for a in (['status', '--short'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--name-only'], ['diff', '--cached']): both(a)
@@ -1175,6 +1211,24 @@ def git_in():
     for a in (['rev-parse', '--is-bare-repository'], ['rev-parse', '--is-inside-work-tree'], ['rev-parse', '--git-dir'], ['branch'], ['status', '--short'], ['ls-files']): both(a, cwd=os.path.join(d, 'bare.git'))
     G('clone', '-q', '--bare', repo, os.path.join(d, 'bare2.git'), cwd=d)
     for a in (['branch'], ['rev-parse', 'HEAD'], ['log', '--oneline', '-1'], ['log', '--format=%s', '-1']): both(a, cwd=os.path.join(d, 'bare2.git'))
+    # Long `git status` with an up-to-date upstream tracking branch (in-process) and 1-commit-ahead (falls back cleanly to git.exe).
+    repo_up = os.path.join(d, 'repo_up')
+    G('clone', '-q', os.path.join(d, 'bare2.git'), repo_up, cwd=d)
+    G('config', 'user.email', 'a@x', cwd=repo_up); G('config', 'user.name', 'A', cwd=repo_up)
+    both(['status'], cwd=repo_up)
+    want_up = run(BASH, ['-c', 'git status'], cwd=repo_up)
+    check('git_in up-to-date status mentions upstream', b"Your branch is up to date with 'origin/" in want_up[1], want_up)
+    stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'], cwd=repo_up)
+    with Watch(os.getpid(), host()) as seen:
+        got_up = run(SH, ['--strict-nobash', '-c', 'git status'], cwd=repo_up)
+        check('git_in strict up-to-date status', got_up == want_up, (got_up, want_up))
+        time.sleep(0.5)
+    check('git_in strict up-to-date status: no Bash was started', not seen.seen, seen.seen)
+    put('repo_up/ahead.txt', b'ahead\n'); G('add', 'ahead.txt', cwd=repo_up); G('commit', '-qm', 'ahead', cwd=repo_up)
+    both(['status'], cwd=repo_up)
+    want_ah = run(BASH, ['-c', 'git status'], cwd=repo_up)
+    got_ah = run(SH, ['--strict-nobash', '-c', 'git status'], cwd=repo_up)
+    check('git_in strict 1-commit-ahead status', got_ah == want_ah and b'is ahead of' in got_ah[1], (got_ah, want_ah))
     for a in (['status', '--short'], ['rev-parse', '--show-toplevel'], ['rev-parse', '--is-inside-work-tree']): both(a, cwd=d)
 
 

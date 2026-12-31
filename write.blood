@@ -234,8 +234,35 @@ priv fn leaves_early(list: Vec<Chain>) -> bool {
 
 priv fn never(s: Stop) -> bool { s.lines == 0 && s.bytes == 0 && s.hits == 0 }
 
+/// A `while read ...` loop (not `until`) whose body has no nested `while`, `until` or `sleep`:
+/// bounded by its stdin, so safe to run ahead of a `|`.
+priv fn is_read_while(s: Step) -> bool {
+    if s.call { return false }
+    match s.act {
+        .While { cond, body, flip } => {
+            if flip || cond.len() != 1 { return false }
+            for c in cond {
+                if c.pipes.len() != 1 { return false }
+                for p in c.pipes {
+                    if p.flip || p.steps.len() != 1 { return false }
+                    let r = p.steps[0]
+                    if !(r.act is .Plain) || r.call || r.input.len() > 0 || r.words.len() == 0 { return false }
+                    if (fixed(r.words[0]) ?? "") != "read" { return false }
+                    for w in r.words[1..] {
+                        let .Some(t) = fixed(w) else { return false }
+                        if t.starts_with("-") && (t.contains("t") || t.contains("u")) { return false }
+                    }
+                }
+            }
+            !loops(body)
+        },
+        _ => false,
+    }
+}
+
 /// A loop, `if` or the like that `run_act` can't run as a whole: something in it writes or starts a program,
-/// or (when `last` in shell mode) it loops and should stream directly to the client.
+/// or (in shell mode) it loops and should stream directly to the client — except a bounded `while read`
+/// loop in front of a `|`.
 priv fn is_deep_at(ctx: Ctx, s: Step, last: bool) -> bool {
     if is_inner(s) { return true }
     if s.act is .Plain || s.act is .Test { .. } || s.act is .Math { .. } || s.act is .Def { .. } { return false }
@@ -243,7 +270,7 @@ priv fn is_deep_at(ctx: Ctx, s: Step, last: bool) -> bool {
     bare.write = []
     bare.errs = []
     let one: Vec<Chain> = [Chain { pipes: [Pipe { link: .First, steps: [bare], flip: false }] }]
-    !all_known(one) || any_inner(one) || (last && ctx.sh.client != 0 && loops(one))
+    !all_known(one) || any_inner(one) || (ctx.sh.client != 0 && loops(one) && (last || !is_read_while(s)))
 }
 
 priv fn is_deep(ctx: Ctx, s: Step) -> bool { is_deep_at(ctx, s, true) }

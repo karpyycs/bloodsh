@@ -1281,6 +1281,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
             p.i += 1
             if d == '\'' { break }
             if d == '\\' {
+                if p.i >= b.len() { fail Skip { why: "syntax error: no closing '" } }
                 let e = byte(b, p.i)
                 p.i += 1
                 match e {
