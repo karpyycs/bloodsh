@@ -387,3 +387,8 @@ test "env parsing and timeout over env" {
     let f = parse("env -u PATH python x")?
     assert !env_runs(f[0].pipes[0].steps[0].clone())
 }
+
+test "unclosed ANSI-C quote ending in backslash is a syntax error" {
+    let why = try { let _ = parse("echo $$'abc\\")?; "" } catch { Skip { why: w, .. } => w }
+    assert why == "syntax error: no closing '"
+}

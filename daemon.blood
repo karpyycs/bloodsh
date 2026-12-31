@@ -112,7 +112,7 @@ pub fn vars_that_count(vars: Vec<str>) -> str {
     let kept: Vec<str> = []
     for v in vars {
         let up = std.text.ascii_upper_str(v.split("=")[0].clone())
-        if up == "" || up == "PWD" || up == "OLDPWD" || up == "_" || up == "BLOOD_THREADS" || (up.starts_with("BLOODSH_") && up != "BLOODSH_GIT") { continue }
+        if up == "" || up == "PWD" || up == "OLDPWD" || up == "_" || up == "BLOOD_THREADS" || (up.starts_with("BLOODSH_") && up != "BLOODSH_GIT" && up != "BLOODSH_EXE") { continue }
         kept.push(v.clone())
     }
     kept.sort()

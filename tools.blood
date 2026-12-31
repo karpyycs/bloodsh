@@ -950,14 +950,42 @@ priv fn git(ctx: Ctx, all: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: 
     program(ctx, ctx.sh.git, args, input, feed, quiet, tag)?
 }
 
+/// Whether `a` contains a POSIX path-list `:/` that MSYS2 would rewrite (excludes URLs `://`
+/// and Windows drive paths `X:/`).
+priv fn msys_colon_slash(a: str) -> bool {
+    let b = std.bytes.of_str(a)
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        if b[i] == ':' && b[i + 1] == '/' {
+            let is_url = i + 2 < b.len() && b[i + 2] == '/'
+            let is_drive = i == 1 && ((b[0] >= 'a' && b[0] <= 'z') || (b[0] >= 'A' && b[0] <= 'Z'))
+            if !is_url && !is_drive { return true }
+        }
+        i += 1
+    }
+    false
+}
+
 priv fn rg(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let exe = ctx.sh.rg.clone()
     // One you installed yourself wins. A script of that name is only for Bash.
     if ctx.sh.own_rg { exe = find_exe(ctx.sh, "rg", ctx.cwd) ?? fail Skip { why: "a ${args[0]} of its own in PATH" } }
     if exe.len() == 0 { fail Skip {} }
-    // Bash rewrites arguments that look like its own paths.
-    for a in args { if a.starts_with("/") || a.contains(":/") || a.contains("=/") || a.starts_with("--pre") { fail Skip {} } }
-    program(ctx, exe, args, input, feed, quiet, tag)?
+    let strict_or_quick = !exact(ctx) || ctx.sh.strict || ctx.sh.nobash
+    let out_args: Vec<str> = [args[0].clone()]
+    for a in args[1..] {
+        if a.starts_with("--pre") { fail Skip {} }
+        let t = tmp_arg(ctx.sh.tmp, a)
+        if t != a { out_args.push(t); continue }
+        if strict_or_quick {
+            out_args.push(quick_arg(a))
+            continue
+        }
+        // In exact mode (with Bash available), guard args that MSYS2 path conversion would rewrite.
+        if a.starts_with("/") || a.contains("=/") || msys_colon_slash(a) { fail Skip {} }
+        out_args.push(a.clone())
+    }
+    program(ctx, exe, out_args, input, feed, quiet, tag)?
 }
 
 // Text tools. Each answers `.None` for options it does not know.

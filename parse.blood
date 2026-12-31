@@ -937,7 +937,7 @@ pub fn a_list(name: str) -> bool { name == "BASH_VERSINFO" || name == "PIPESTATU
 pub fn may_set(name: str) -> bool {
     if name.len() == 0 { return false }
     for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "PIPESTATUS", "FUNCNAME", "SHELLOPTS", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "ENV", "TERM", "USER", "USERNAME", "TEMP", "TMP", "TMPDIR", "MSYS", "MSYSTEM", "CDPATH", "POSIXLY_CORRECT", "COLUMNS", "LINES", "OS", "PS1", "PS2", "PAGER", "EDITOR", "_"] { if name == w { return false } }
-    if name == "OPTIND" || name == "OPTARG" { return true }
+    if name == "OPTIND" || name == "OPTARG" || name == "BLOODSH_EXE" { return true }
     for w in ["BASH", "LC_", "OPT", "HIST", "COMP", "EPOCH", "GREP", "GIT", "AWK", "RIPGREP", "MSYS2", "BLOODSH", "LS_"] { if name.starts_with(w) { return false } }
     true
 }
@@ -1281,6 +1281,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
             p.i += 1
             if d == '\'' { break }
             if d == '\\' {
+                if p.i >= b.len() { fail Skip { why: "syntax error: no closing '" } }
                 let e = byte(b, p.i)
                 p.i += 1
                 match e {
