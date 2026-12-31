@@ -82,3 +82,29 @@ Part B of `tests/bench.py` drives the real OpenCode, Claude Code, DSH, and Pi bi
 - Why wall time compresses the speedup: Each row includes full cold harness startup (~1–1.2 s for OpenCode's standalone server, ~1.3 s for DSH's runtime). In an open interactive session you don't repay that startup cost on every prompt.
 - Why MCP wins even bigger with real LLMs: In the mock bench, each LLM turn takes <1 ms, so Pi Shell-only (459 ms) edges out Pi Shell+MCP (577 ms) on cold process startup alone. With a real LLM where every round-trip takes seconds, collapsing 7 turns → 2 turns via `run_batch` and trimming tool output by 19% to 54% saves far more time and tokens.
 - "Git Bash started?" column: Because `bloodsh` fills its Git Bash warm pool lazily, every MCP row and OpenCode's shell rows start zero Git Bash processes on native workloads. Claude Code's Shell-only row still shows `yes` because Claude Code runs a login-shell snapshot probe (`-c -l`) at startup.
+
+## Real-Session Shell Replay (227 Commands)
+
+Replayed from a recorded 73-prompt Qwen4 coding session on a 35-file Python repo with interleaved edits/writes applied between shell commands (median of 2 runs, 0 errors):
+
+### All 227 bash commands (incl. 110 `python -m unittest` runs)
+
+| Runner | Commands | Total (ms) | ms/cmd | Speedup vs Git Bash | Errors |
+|---|---:|---:|---:|---:|---:|
+| Git Bash | 227 | 18,177.9 | 80.08 | 1.00x | 0 |
+| `bloodsh` shell | 227 | 8,746.5 | 38.53 | 2.08x | 0 |
+| `bloodsh` MCP unbatched | 227 | 8,766.2 | 38.62 | 2.07x | 0 |
+| `bloodsh` MCP batched | 227 | 5,262.7 | 23.18 | 3.45x | 0 |
+
+### Non-test shell commands (`git`, `grep`, `find`, `ls`, `jq`, `wc`, etc.)
+
+| Runner | Commands | Total (ms) | ms/cmd | Speedup vs Git Bash (`ms/cmd`) | Errors |
+|---|---:|---:|---:|---:|---:|
+| Git Bash | 117 | 6,962.6 | 59.51 | 1.00x | 0 |
+| `bloodsh` shell | 117 | 2,266.4 | 19.37 | 3.07x | 0 |
+| `bloodsh` MCP unbatched | 117 | 2,024.6 | 17.30 | 3.44x | 0 |
+| `bloodsh` MCP batched | 65* | 682.4 | 10.50 | 5.67x | 0 |
+
+*Pure non-test batches only (52 non-test commands shared a batch with a `unittest` run).
+
+Note: `git diff --stat` and `git diff HEAD` now run in-process (~2.2 ms over MCP).

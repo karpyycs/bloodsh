@@ -62,6 +62,8 @@ bloodsh --benchmark
 
 Full per-command and per-harness tables are in [docs/benchmarks.md](docs/benchmarks.md).
 
+On a 227-command real-session replay in [docs/benchmarks.md](docs/benchmarks.md), `bloodsh` is 3.07x faster as a shell and 5.67x faster over batched MCP on non-test commands (2.08x / 3.45x including 110 Python test runs).
+
 ## Modes
 
 Quick mode is on by default. The setup app's Settings tab has just two rows (the background daemon and compact output); the rest are flags, env vars, or the setup app's `--shell-*` CLI switches:
