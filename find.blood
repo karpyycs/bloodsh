@@ -200,6 +200,29 @@ priv fn meet(f: Find, mut s: Seen, deep: bool, mut found: Vec<str>) -> bool need
     !s.prune
 }
 
+/// Message for a missing single find root (handles paths with spaces that
+/// `what_is` declines). Returns None for `.exe`/`.lnk` shadows or paths
+/// nested under a non-directory, or if quoting cannot match GNU find.
+priv fn missing_root_msg(ctx: Ctx, r: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if r.contains("//") || r.starts_with("-") || r.ends_with("/") { return .None }
+    for end in [".exe", ".lnk"] {
+        if std.sys.Fs.exists("$path$end") catch { _ => return .None } { return .None }
+    }
+    let up = folder(path.clone())
+    while up.len() > 3 {
+        if std.sys.Fs.exists(up.clone()) catch { _ => return .None } {
+            let k = std.sys.Fs.stat(up.clone())?.kind catch { _ => return .None }
+            if !(k is .Dir) { return .None }
+            break
+        }
+        let next = folder(up.clone())
+        if next == up { break }
+        up = next
+    }
+    let shown = quoted_name(ctx, r)?
+    .Some("find: $shown: $NO_FILE")
+}
+
 pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
     let .Some(f) = find_args(ctx, args) else {
         if !harmless(args) { fail Skip {} }
@@ -209,14 +232,17 @@ pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: 
     let errs: Vec<FindErr> = []
     for r in f.roots {
         if r.contains("//") { fail Skip {} }
-        if f.roots.len() == 1 && what_is(ctx, r)? == NO_FILE {
-            if quoted_name(ctx, r) is .Some(shown) { return trouble("find: $shown: $NO_FILE", 1) }
-            if !harmless(args) { fail Skip {} }
-            return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
-        }
         let path = winpath(ctx, r)?
         if std.sys.Clock.now() > ctx.until { fail Skip { late: true } }
         let code = kind_code(path.clone())
+        if f.roots.len() == 1 && code == 0u8 {
+            if missing_root_msg(ctx, r, path.clone()) is .Some(msg) { return trouble(msg, 1) }
+            if what_is(ctx, r)? == NO_FILE {
+                if quoted_name(ctx, r) is .Some(shown) { return trouble("find: $shown: $NO_FILE", 1) }
+            }
+            if !harmless(args) { fail Skip {} }
+            return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
+        }
         if code == 0u8 {
             // A root that is not there is this root's error, not the whole search's.
             errs.push(FindErr { at: found.len(), msg: "find: '$r': $NO_FILE\n" })

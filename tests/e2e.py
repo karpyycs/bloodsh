@@ -332,7 +332,7 @@ def benchmark():
 
 
 def update():
-    """`--update` against a local server: up to date, available, and a wrong checksum refused."""
+    """`--update` against a local server: up to date, available, SHA256SUMS.txt fallback, and unverified/wrong checksums refused."""
     ver = subprocess.run([EXE, '--version'], capture_output=True, text=True).stdout.strip().split()[-1]
     import hashlib, http.server, threading
     fake = b'MZ fake bloodsh-setup.exe for tests\n'; good = hashlib.sha256(fake).hexdigest()
@@ -340,8 +340,27 @@ def update():
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(s):
             hits.append(s.path)
-            rel = lambda tag, digest: json.dumps({'tag_name': tag, 'html_url': f'http://127.0.0.1:{s.server.server_port}/rel', 'assets': [{'name': 'bloodsh-setup.exe', 'browser_download_url': f'http://127.0.0.1:{s.server.server_port}/dl/bloodsh-setup.exe', 'digest': 'sha256:' + digest}]}).encode()
-            body = {'/latest': rel('v' + ver, good), '/latest-new': rel('v0.99.0', good), '/latest-bad': rel('v0.99.0', '0' * 64), '/dl/bloodsh-setup.exe': fake}.get(s.path)
+            base = f'http://127.0.0.1:{s.server.server_port}'
+            def rel(tag, digest=None, with_sums=False):
+                setup = {'name': 'bloodsh-setup.exe', 'browser_download_url': f'{base}/dl/bloodsh-setup.exe'}
+                if digest is not None: setup['digest'] = 'sha256:' + digest
+                assets = [setup]
+                if with_sums: assets.append({'name': 'SHA256SUMS.txt', 'browser_download_url': f'{base}/dl/SHA256SUMS.txt'})
+                return json.dumps({'tag_name': tag, 'html_url': f'{base}/rel', 'assets': assets}).encode()
+            body = {
+                '/latest': rel('v' + ver, good),
+                '/latest-new': rel('v0.99.0', good),
+                '/latest-bad': rel('v0.99.0', '0' * 64),
+                '/latest-nodigest': rel('v0.99.0', None, False),
+                '/latest-sums': rel('v0.99.0', None, True),
+                '/latest-sums-bad': json.dumps({'tag_name': 'v0.99.0', 'html_url': f'{base}/rel', 'assets': [
+                    {'name': 'bloodsh-setup.exe', 'browser_download_url': f'{base}/dl/bloodsh-setup.exe'},
+                    {'name': 'SHA256SUMS.txt', 'browser_download_url': f'{base}/dl/SHA256SUMS-bad.txt'},
+                ]}).encode(),
+                '/dl/bloodsh-setup.exe': fake,
+                '/dl/SHA256SUMS.txt': f'{good}  bloodsh-setup.exe\n'.encode(),
+                '/dl/SHA256SUMS-bad.txt': f'{"0" * 64}  bloodsh-setup.exe\n'.encode(),
+            }.get(s.path)
             if body is None: s.send_response(404); s.end_headers(); return
             s.send_response(200); s.send_header('Content-Type', 'application/json'); s.send_header('Content-Length', str(len(body))); s.end_headers(); s.wfile.write(body)
         def log_message(s, *a): pass
@@ -354,7 +373,11 @@ def update():
     try:
         t = run('/latest', '--check'); check('update: up to date', t.returncode == 0 and f'bloodsh {ver} is up to date.' in t.stdout, t)
         t = run('/latest-new', '--check'); check('update: available (--check downloads nothing)', t.returncode == 0 and f'Update available: {ver} -> 0.99.0' in t.stdout and '/rel' in t.stdout and 'Run `bloodsh --update` to install.' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
+        hits.clear()
+        t = run('/latest-nodigest'); check('update: missing checksum is refused without downloading', t.returncode == 1 and 'no valid SHA-256' in t.stdout and 'refusing to run' in t.stdout and '/dl/bloodsh-setup.exe' not in hits, (t, hits))
         t = run('/latest-bad'); check('update: a wrong checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to run' in t.stdout, t)
+        t = run('/latest-sums-bad'); check('update: a wrong SHA256SUMS.txt checksum is refused', t.returncode == 1 and 'checksum mismatch' in t.stdout and 'refusing to run' in t.stdout, t)
+        t = run('/latest-sums'); check('update: SHA256SUMS.txt fallback verifies before running', 'checksum mismatch' not in t.stdout and 'refusing to run' not in t.stdout and 'the installer failed' in t.stdout, t)
         check('update: temp files deleted', leftovers() == before, (before, leftovers()))
         t = run('/latest', '--nope'); check('update: usage', t.returncode == 2 and '--update [--check]' in t.stdout, t)
     finally:

@@ -298,7 +298,7 @@ def strict():
     # A `${` with nothing after it: escaped, quoted or standing braced it is plain text in Bash, as are braces that open no expansion.
     OK += [(['-c', c], None) for c in ('echo x\\${y', 'echo x\\${y}z', 'echo \\${', 'echo "\\${"', "echo '${'", 'echo "\\$\\{"', "grep -n '\\${' a.txt; echo rc=$?", 'echo {a,b', 'echo a{b,c}d', 'echo a{}b{c,d}', 'echo a{b,c}\\{d,e}')]
     SDK = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/sp ace (x86)/winhttp.h'
-    OK += [(['-c', c], None) for c in ('grep WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)/winhttp.h"', 'grep -rn WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)"', 'grep WINHTTP_PROTOCOL_FLAG_HTTP2 "' + SDK + '"')]
+    OK += [(['-c', c], None) for c in ('grep WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)/winhttp.h"', 'grep -rn WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)"', 'grep WINHTTP_PROTOCOL_FLAG_HTTP2 "' + SDK + '"', 'find "no such dir" -name x; echo rc=$?', 'find "no such dir/sub" -name x 2>/dev/null; echo rc=$?')]
     # Our own shell stands for Bash there.
     OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'echo "${"': '${"', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',

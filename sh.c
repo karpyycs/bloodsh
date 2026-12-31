@@ -44,7 +44,7 @@ static void log_refusal(int code) {
     DWORD n = GetEnvironmentVariableW(L"BLOODSH_REFUSED_LOG", p, 1000);
     if (n >= 1000 || (n && !wcscmp(p, L"off"))) return;
     if (!n) {
-        if (!root_folder(p, 600)) return;
+        if (!root_folder(p, 600) || wcslen(p) + wcslen(L"refused.log") >= sizeof p / sizeof *p) return;
         wcscat(p, L"refused.log");
     }
     int len = WideCharToMultiByte(CP_UTF8, 0, p, -1, (char *)path, sizeof path, NULL, NULL);
@@ -230,7 +230,10 @@ static int script_of(const wchar_t *p, Task *t) {
             if (k > 600) ok = 0;
             else if (w[0] != '/') wcscpy(path, w);
             else if (((w[1] >= 'a' && w[1] <= 'z') || (w[1] >= 'A' && w[1] <= 'Z')) && w[2] == '/') swprintf(path, 1000, L"%lc:%ls", w[1], w + 2);
-            else if (!wcsncmp(w, L"/tmp/", 5) && (tmp = GetEnvironmentVariableW(L"TEMP", path, 300)) && tmp < 300) wcscat(path, w + 4);
+            else if (!wcsncmp(w, L"/tmp/", 5) && (tmp = GetEnvironmentVariableW(L"TEMP", path, 300)) && tmp < 300) {
+                if (tmp + wcslen(w + 4) < sizeof path / sizeof *path) wcscat(path, w + 4);
+                else ok = 0;
+            }
             else ok = 0;
         }
         if (ok) words[n++] = 0, n += utf8(w, words + n, room * 3 + 2 - n);
@@ -433,10 +436,11 @@ static int root_folder(wchar_t *dir, DWORD room) {
     static int ready;
     if (ready) { if (room <= wcslen(cache)) return 0; wcscpy(dir, cache); return 1; }
     if (room > 600 || !our_folder(dir, room)) return 0;
+    if (wcslen(dir) + 12 >= sizeof up / sizeof *up) return 0;
     if (there(wcscat(wcscpy(up, dir), L"bloodsh.exe"))) { if (wcslen(dir) < 640) wcscpy(cache, dir), ready = 1; return 1; }
     size_t n = wcslen(dir) - 1;
     while (n && dir[n - 1] != '\\') n--;
-    if (n && there(wcscat(wcsncat(wcscpy(up, L""), dir, n), L"bloodsh.exe"))) dir[n] = 0;
+    if (n && n + 12 < sizeof up / sizeof *up && there(wcscat(wcsncat(wcscpy(up, L""), dir, n), L"bloodsh.exe"))) dir[n] = 0;
     if (wcslen(dir) < 640) wcscpy(cache, dir), ready = 1;
     return 1;
 }
@@ -647,22 +651,22 @@ static int has_file(const wchar_t *name) {
     for (int i = 0; i < 5; i++) {
         if (wcscmp(name, settings[i])) continue;
         if (!seen[i]) {
-            wchar_t file[620];
-            seen[i] = root_folder(file, 600) && there(wcscat(file, name)) ? 1 : -1;
+            wchar_t file[640];
+            seen[i] = root_folder(file, 600) && wcslen(file) + wcslen(name) < sizeof file / sizeof *file && there(wcscat(file, name)) ? 1 : -1;
         }
         return seen[i] > 0;
     }
-    wchar_t file[620];
-    return root_folder(file, 600) && there(wcscat(file, name));
+    wchar_t file[640];
+    return root_folder(file, 600) && wcslen(file) + wcslen(name) < sizeof file / sizeof *file && there(wcscat(file, name));
 }
 
 static int is_set(const wchar_t *name, const wchar_t *to) { wchar_t v[20]; DWORD n = GetEnvironmentVariableW(name, v, 20); return n && n < 20 && !wcscmp(v, to); }
 
 // Whether any bloody tool is beside this program: --bloody without the pack finds only Git's tools.
 static int bloody_packed(void) {
-    wchar_t file[620];
+    wchar_t file[640];
     WIN32_FIND_DATAW found;
-    if (!root_folder(file, 600)) return 0;
+    if (!root_folder(file, 600) || wcslen(file) + wcslen(L"tools\\bloody\\*.exe") >= sizeof file / sizeof *file) return 0;
     HANDLE h = FindFirstFileW(wcscat(file, L"tools\\bloody\\*.exe"), &found);
     if (h == INVALID_HANDLE_VALUE) return 0;
     FindClose(h);
@@ -851,7 +855,7 @@ static int more_of(const wchar_t *p, Task *t) {
         for (const wchar_t *f = w + 1; *f; f++) {
             if (*f == 'c') is_cmd = 1;
             else if (*f == 'e' || *f == 'u') { if (strlen(sets) < 150) sprintf(sets + strlen(sets), "set -%c; ", (char)*f); }
-            else if (*f == 'o' && !f[1] && !wcsncmp(p, L"pipefail", 8) && (!p[8] || blank(p[8]))) strcat(sets, "set -o pipefail; "), p = skip(p + 8);
+            else if (*f == 'o' && !f[1] && !wcsncmp(p, L"pipefail", 8) && (!p[8] || blank(p[8]))) { if (strlen(sets) < 150) strcat(sets, "set -o pipefail; "); p = skip(p + 8); }
             else if (*f != 'l') {
                 // Only a flag that Bash has is logged by its name.
                 static const wchar_t *longs[] = {L"--version", L"--help", L"--posix", L"--restricted", L"--verbose", L"--debugger", L"--rcfile", L"--init-file", L"--noediting", L"--dump-strings", L"--dump-po-strings", L"--pretty-print"};

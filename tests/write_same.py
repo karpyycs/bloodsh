@@ -83,8 +83,8 @@ def one(x):
     def run(side, m):
         d = os.path.join(top, side, str(i), 'w'); make(d)
         out = m.call('run', cmd=c, cwd=d, timeout_ms=60000, t=90)
-        # `curl ... &d`: which of the two speaks first is chance, in Bash as well, and one may do so in the middle of the other's line.
-        if c.endswith('a?b=c&d'): out = ' '.join(sorted(re.sub(r'/usr/bin/bash: line \d+: |(?m:^bash: line \d+: )', '', re.sub(r'after \d+ ms:', 'after N ms:', out)).split()))
+        # `curl ... &d`: which of the two speaks first is chance, in Bash as well, and one may interleave mid-token.
+        if c.endswith('a?b=c&d'): out = ''.join(sorted(re.sub(r'\s+', '', re.sub(r'/usr/bin/bash: line \d+: |(?m:^bash: line \d+: )', '', re.sub(r'after \d+ ms:', 'after N ms:', out)))))
         # When a program notices that `head` has gone is chance too: what it says then goes last. The rest stays in order.
         if 'loop.py' in c and '|' in c and '2>&1' not in c and 'closed' in out: out = re.sub(r'closed\r?\n?', '', out, count=1).rstrip('\n') + '\nclosed'
         return [tidy(out, os.path.dirname(d)), look(d) if '.git' not in c and 'git init' not in c else 0]
