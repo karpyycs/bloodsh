@@ -259,6 +259,16 @@ test "nothing of a command gets into the log of refusals" {
     assert safe_reason(strict_why("secret abc123", "")) == "unclassified command"
 }
 
+test "strict_why ignores supported stderr redirects and quotes" {
+    for c in ["cp a b && node x.js 2>&1 | head -n 5", "echo hi 2>/dev/null | head", "echo hi 2>&1|head", "echo hi 2>&1&&echo ok", "echo \"2>foo\" 2>&1", "echo '2>foo'", "echo ok # 2>foo", "echo hi2>foo"] {
+        assert strict_why(c, "") != "a redirect of stderr in this place"
+    }
+    for c in ["echo hi 2>err.txt", "echo hi 2>>err.txt", "echo hi 2>&3", "echo hi 2>&1foo", "echo 'secret' 2>secret >>out"] {
+        assert strict_why(c, "") == "a redirect of stderr in this place"
+    }
+    assert strict_why("cmd 2>&1", "a redirect of stderr in this place") == "a redirect of stderr in this place"
+}
+
 test "a refused command keeps its shape" {
     for t in [("curl -H \"Authorization: Bearer sk-secret-12345\" <(echo hi)", "curl <arg> <( echo <arg> )"), ("TOKEN=abc123 declare -A m=([k]=secret)", "<var>=<arg> declare -A <var>=( <arg> )"), ("ls -la | grep x 2>/dev/null &", "ls <arg> | grep <arg> 2> <arg> &"),
         ("trap 'x' EXIT; ./run.sh a b", "trap <arg> ; <cmd> <arg>"), ("cat <<E | wc\nmine\nE", "cat << <arg> | wc <text>"), ("if [[ $$a =~ b ]]; then sleep 1 & fi", "if [[ <arg> =~ <arg> ]] ; then sleep <arg> & fi"), ("x=$$(date) y", "<var>=<arg> $$( date ) <arg>"), ("((i++)); echo $$((2*3))", "(( <arg> )) ; echo $$(( <arg> ))"), ("", "")] {

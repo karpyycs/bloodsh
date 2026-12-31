@@ -839,12 +839,12 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
     if s.to_err { fail Skip { why: "a redirect after >&2" } }
     if byte(b, p.i) == '(' { fail Skip { why: "process substitution >(...)" } }
     if which == '1' && byte(b, p.i) == '&' && byte(b, p.i + 1) == '2' {
-        if s.write.len() > 0 || s.errs.len() > 0 || s.silent || s.quiet || s.merge { fail Skip {} }
+        if s.write.len() > 0 || s.errs.len() > 0 || s.silent || s.quiet || s.merge { fail Skip { why: "several redirects of one output" } }
         p.i += 2
         s.to_err = true
     } else if which == '2' && byte(b, p.i) == '&' && byte(b, p.i + 1) == '1' {
         p.i += 2
-        if s.errs.len() > 0 { fail Skip {} }
+        if s.errs.len() > 0 { fail Skip { why: "several redirects of one output" } }
         // After `>/dev/null` this sends errors there too. Otherwise any error goes to Bash.
         if s.write.len() > 0 { s.both = true } else if s.silent { s.quiet = true } else { s.merge = true }
     } else {
@@ -864,12 +864,12 @@ priv fn redirect(b: [u8], mut p: Pos, mut s: Step, depth: u64) -> bool fails { S
             if which == '2' { s.errs.push(w); s.errs_more = more } else { s.write.push(w); s.append = more; s.both = which == '&' }
             return true
         }
-        if which != '1' && (s.errs.len() > 0 || s.both) { fail Skip {} }
+        if which != '1' && (s.errs.len() > 0 || s.both) { fail Skip { why: "several redirects of one output" } }
         p.i += to.len()
         if which != '1' { s.quiet = true; if s.input.len() > 0 { s.late_quiet = true } }
         if which != '2' { s.silent = true }
     }
-    if !ends_word(b, p.i) { fail Skip {} }
+    if !ends_word(b, p.i) { fail Skip { why: "syntax near `${here_is(b, p.i)}`" } }
     true
 }
 
@@ -951,7 +951,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
     let n = b.len()
     if byte(b, p.i) == '~' {
         // `~` and `~/x`
-        if !ends_word(b, p.i + 1) && b[p.i + 1] != '/' { fail Skip {} }
+        if !ends_word(b, p.i + 1) && b[p.i + 1] != '/' { fail Skip { why: "tilde expansion of this kind" } }
         w.bits.push(.Var { name: "HOME", live: false })
         p.i += 1
     }
@@ -1007,9 +1007,9 @@ priv fn words_of(b: [u8], mut p: Pos, mut out: Vec<Word>, depth: u64) fails { Sk
     let raw = b[from..p.i]
     // `echo x=~` fills that in too.
     let n = name_at(raw, 0).len()
-    if n > 0 && byte(raw, n) == '=' && std.bytes.find_byte(raw, 0, raw.len(), '~') < raw.len() { fail Skip {} }
+    if n > 0 && byte(raw, n) == '=' && std.bytes.find_byte(raw, 0, raw.len(), '~') < raw.len() { fail Skip { why: "tilde expansion in an assignment" } }
     if !any { out.push(w); return }
-    if std.bytes.find_byte(raw, 0, raw.len(), '`') < raw.len() || std.bytes.find(raw, 0, raw.len(), b"$(") < raw.len() || std.bytes.find_byte(raw, 0, raw.len(), '\n') < raw.len() { fail Skip {} }
+    if std.bytes.find_byte(raw, 0, raw.len(), '`') < raw.len() || std.bytes.find(raw, 0, raw.len(), b"$(") < raw.len() || std.bytes.find_byte(raw, 0, raw.len(), '\n') < raw.len() { fail Skip { why: "brace expansion of this kind" } }
     // A `{` that opens no expansion stands as written in Bash (`x\${y`, `{a,b`, `a{}b{c,d}`): braces() already
     // leaves those be and expands only a `{a,b}` or `{1..9}` that is really there.
     for t in braces(raw, 0)? {
@@ -1044,7 +1044,7 @@ priv fn glued(a: [u8], b: [u8], c: [u8]) -> Vec<u8> {
 
 /// The texts that `raw` stands for, in Bash's order.
 priv fn braces(raw: [u8], depth: u64) -> Vec<Vec<u8>> fails { Skip } {
-    if depth > 8 { fail Skip {} }
+    if depth > 8 { fail Skip { why: "brace expansion of this kind" } }
     let i: u64 = 0
     while i < raw.len() {
         if raw[i] != '{' { i = past(raw, i); continue }
@@ -1063,13 +1063,13 @@ priv fn braces(raw: [u8], depth: u64) -> Vec<Vec<u8>> fails { Skip } {
             for n in 0..cuts.len() - 1 { for t in braces(raw[cuts[n] + 1..cuts[n + 1]], depth + 1)? { parts.push(t.clone()) } }
         } else if row(raw[i + 1..end])? is .Some(r) { parts = r } else {
             // `{a{b,c}}`
-            if std.bytes.find_byte(raw, i + 1, end, '{') < end { fail Skip {} }
+            if std.bytes.find_byte(raw, i + 1, end, '{') < end { fail Skip { why: "brace expansion of this kind" } }
             i += 1
             continue
         }
         let out: Vec<Vec<u8>> = []
         let rest = braces(raw[end + 1..], depth + 1)?
-        if parts.len() * rest.len() > 10_000 { fail Skip {} }
+        if parts.len() * rest.len() > 10_000 { fail Skip { why: "brace expansion of this kind" } }
         for a in parts { for z in rest { out.push(glued(raw[..i], a, z)) } }
         return out
     }
@@ -1273,11 +1273,11 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.i += 2
         loop {
             let d = byte(b, p.i)
-            if p.i >= b.len() { fail Skip {} }
+            if p.i >= b.len() { fail Skip { why: "syntax error: no closing '" } }
             p.i += 1
             if d == '\'' { break }
             if d == '\\' {
-                match byte(b, p.i) { 'n' => t.push_byte('\n'), 't' => t.push_byte('\t'), 'r' => t.push_byte('\r'), '\\' => t.push_byte('\\'), '\'' => t.push_byte('\''), _ => fail Skip {} }
+                match byte(b, p.i) { 'n' => t.push_byte('\n'), 't' => t.push_byte('\t'), 'r' => t.push_byte('\r'), '\\' => t.push_byte('\\'), '\'' => t.push_byte('\''), _ => fail Skip { why: "an escape in $$'...'" } }
                 p.i += 1
             } else { t.push_byte(d) }
         }
@@ -1285,7 +1285,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
     } else if live && ends_word(b, p.i + 1) {
         put(mut w, b[p.i..p.i + 1], false)?
         p.i += 1
-    } else { fail Skip {} }
+    } else { fail Skip { why: "syntax near `${here_is(b, p.i)}`" } }
 }
 
 /// The rest of `${name...}` from its operator on. Plain text only, with `*` and `?` in a pattern.

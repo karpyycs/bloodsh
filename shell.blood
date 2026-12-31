@@ -488,10 +488,49 @@ pub fn no_bash(why: str) -> str { "bloodsh (--strict-nobash): $why (set BLOODSH_
 /// As Bash ends: 2 for what is no command at all.
 pub fn code_for(why: str) -> u64 { if why.starts_with("syntax error") { 2 } else { 199 } }
 
+/// Whether `cmd` has an unquoted `2>` redirect other than the supported `2>&1` and `2>/dev/null`.
+priv fn has_stderr_redirect(cmd: str) -> bool {
+    let b = std.bytes.of_str(cmd)
+    let n = b.len()
+    let i: u64 = 0
+    let quote: u8 = 0u8
+    while i < n {
+        let c = b[i]
+        if quote != 0u8 {
+            if c == '\\' && quote == '"' && i + 1 < n { i += 2; continue }
+            if c == quote { quote = 0u8 }
+            i += 1
+            continue
+        }
+        if c == '\\' && i + 1 < n { i += 2; continue }
+        if c == '\'' || c == '"' { quote = c; i += 1; continue }
+        if c == '#' && (i == 0 || b[i - 1] == ' ' || b[i - 1] == '\t' || b[i - 1] == '\n' || b[i - 1] == ';') {
+            while i < n && b[i] != '\n' { i += 1 }
+            continue
+        }
+        if c == '2' && i + 1 < n && b[i + 1] == '>' && (i == 0 || b[i - 1] == ' ' || b[i - 1] == '\t' || b[i - 1] == '\n' || b[i - 1] == ';' || b[i - 1] == '|' || b[i - 1] == '&' || b[i - 1] == '(') {
+            let rest = i + 2
+            if rest + 2 <= n && b[rest] == '&' && b[rest + 1] == '1' && is_redirect_end(b, rest + 2) { i = rest + 2; continue }
+            let devnull = std.bytes.of_str("/dev/null")
+            if rest + devnull.len() <= n && std.bytes.eq(b[rest..rest + devnull.len()], devnull) && is_redirect_end(b, rest + devnull.len()) { i = rest + devnull.len(); continue }
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+priv fn is_redirect_end(b: [u8], i: u64) -> bool {
+    if i >= b.len() { return true }
+    match b[i] { ' ' | '\t' | '\n' | '\r' | ';' | '&' | '|' | ')' | '<' | '>' => true, _ => false }
+}
+
 /// `why`, or a guess at it from the look of the command.
 pub fn strict_why(cmd: str, why: str) -> str {
     if why != "" { return why.clone() }
-    for k in [("<(", "process substitution <(...)"), (">(", "process substitution >(...)"), ("=(", "an array in this place"), ("[@]", "an array in this place"), ("((", "a (( )) command"), ("<<<", "a <<< here-string in this place"), ("coproc ", "coproc"), ("select ", "select"), ("2>", "a redirect of stderr in this place"), ("<<", "a here-document in this place"), ("[[", "a [[ ]] test of this kind")] { if cmd.contains(k.0) { return k.1.clone() } }
+    for k in [("<(", "process substitution <(...)"), (">(", "process substitution >(...)"), ("=(", "an array in this place"), ("[@]", "an array in this place"), ("((", "a (( )) command"), ("<<<", "a <<< here-string in this place"), ("coproc ", "coproc"), ("select ", "select")] { if cmd.contains(k.0) { return k.1.clone() } }
+    if has_stderr_redirect(cmd) { return "a redirect of stderr in this place" }
+    for k in [("<<", "a here-document in this place"), ("[[", "a [[ ]] test of this kind")] { if cmd.contains(k.0) { return k.1.clone() } }
     let one = cmd.trim().split("\n")[0].clone()
     let short = ""
     for c in one.chars() { if short.len() < 80 { short.push_char(c) } }
