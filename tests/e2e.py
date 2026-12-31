@@ -293,6 +293,9 @@ def no_bash():
         a = Mcp([EXE, '--strict-nobash'], env={'PATH': messy}); seen.below.add(a.p.pid); call = lambda c, **k: a.call('run', cmd=c, cwd=d, **k)
         r = (call('echo "$PATH"'), call('export PATH="/c/nonexistent:$PATH"; echo ok'), call('PATH="$PWD:$PATH" echo inline'))
         check('strict: a messy PATH', '/c/PROGRA~1/NonExistent' in r[0] and '/c/Windows/System32' in r[0] and '"' not in r[0] and r[1] == 'ok\n' and r[2] == 'inline\n', r)
+        os.makedirs(os.path.join(d, 'sub'), exist_ok=True); open(os.path.join(d, 'sub', 'tool.cmd'), 'w', newline='').write('@echo off\r\necho TOOLOK\r\n')
+        r = (call('cd sub && python -c "print(5)"', keep=True), call('cd sub && tool.cmd', keep=True), call("FOO=zet python -c \"import os; print(os.environ.get('FOO'))\"", keep=True))
+        check('strict keep: cd, a batch file, env in front of one program', r[0].startswith('5') and 'TOOLOK' in r[1] and r[2].startswith('zet'), r)
         time.sleep(.5); check('strict messy: no Bash waits', children(a.p.pid) == [], children(a.p.pid)); a.close()
     check('strict messy: no Bash was started', not seen.seen and seen.n > 2, (seen.seen, seen.n))
     for h in ('--help', '-h'):

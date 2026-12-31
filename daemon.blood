@@ -252,7 +252,7 @@ priv fn as_from_bash(sh: Shell, vars: str, cwd: str, d: Direct) -> Vec<str> need
     out.push("SHLVL=$level")
     let exe = as_shown(d.exe)
     out.push("_=${if exe.ends_with(".exe") { exe[..exe.len() - 4].clone() } else { exe }}")
-    out
+    over_env(out, d.env.clone())
 }
 
 priv fn asked(c: Call, bit: u64) -> bool { c.how / bit % 2 == 1 }

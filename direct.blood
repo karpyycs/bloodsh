@@ -6,7 +6,21 @@ namespace bloodsh
 /// Bash has these itself, or they are Bash.
 const BUILTIN: [str; 63] = ["alias", "bg", "bind", "builtin", "caller", "case", "command", "compgen", "complete", "compopt", "coproc", "declare", "dirs", "disown", "do", "done", "elif", "else", "enable", "esac", "eval", "exec", "exit", "export", "fc", "fg", "fi", "for", "function", "getopts", "hash", "help", "history", "if", "in", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "pushd", "readarray", "readonly", "return", "select", "set", "shift", "shopt", "source", "suspend", "then", "time", "times", "trap", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait"]
 
-pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false }
+pub struct Direct { exe: str, args: Vec<str>, cwd: str, quiet: bool, merge: bool = false, env: Vec<str> = [] }
+
+/// `base` with `extra` (`NAME=value`) laid over it: a name already there takes the new value, as Bash lays
+/// `FOO=1 cmd` over what the command inherits.
+pub fn over_env(base: Vec<str>, extra: Vec<str>) -> Vec<str> {
+    let out = base.clone()
+    for e in extra {
+        let name = std.text.ascii_upper_str(e.split("=")[0].clone())
+        let kept: Vec<str> = []
+        for v in out.clone() { if std.text.ascii_upper_str(v.split("=")[0].clone()) != name { kept.push(v.clone()) } }
+        out = kept
+        out.push(e.clone())
+    }
+    out
+}
 
 pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys.Process, Info } {
     if (sh.mode != "" && sh.mode != "quick") || (job.keep && !sh.nobash) || job.cwd.len() == 0 || job.cmd.len() > 25_000 { return .None }
@@ -24,7 +38,8 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys
     let kind = std.sys.Fs.stat(cwd)?.kind catch { _ => return .None }
     if !(kind is .Dir) { return .None }
     let p = pipes[pipes.len() - 1]
-    let .Some(args) = plain_words(p) else { return .None }
+    // `FOO=1 cmd` under `keep`: the variables stand in front of the one program, laid over its environment.
+    let .Some((args, front)) = plain_words_env(p, job.keep) else { return .None }
     if sh.split && p.steps[0].to_err { return .None }
     if !can_start(args[0]) || is_shell(args[0]) { return .None }
     let given: Vec<str> = []
@@ -45,7 +60,7 @@ pub fn direct(sh: Shell, job: Job) -> Option<Direct> needs { std.sys.Fs, std.sys
         for x in given.clone() { all.push(x.clone()) }
         given = all
     } else { return .None }
-    .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge })
+    .Some(Direct { exe, args: given, cwd, quiet: p.steps[0].quiet, merge: p.steps[0].merge, env: front })
 }
 
 /// Best-effort Windows argument conversion for `--quick` mode when `as_given` isn't 100% certain.
@@ -102,6 +117,23 @@ priv fn plain_words(p: Pipe) -> Option<Vec<str>> {
     let out: Vec<str> = []
     for w in s.words { out.push(fixed(w)?) }
     .Some(out)
+}
+
+/// The words of a command and the plain `NAME=value` in front of it, when `keep` lets them through: a
+/// `PATH` of its own would change which program is found, and a `$` in a value is not plain.
+priv fn plain_words_env(p: Pipe, keep: bool) -> Option<(Vec<str>, Vec<str>)> {
+    if p.flip || p.steps.len() != 1 { return .None }
+    let s = p.steps[0]
+    if !(s.act is .Plain) || s.words.len() == 0 || s.input.len() > 0 || s.silent || s.write.len() > 0 || s.errs.len() > 0 { return .None }
+    if s.sets.len() > 0 && !keep { return .None }
+    let front: Vec<str> = []
+    for a in s.sets {
+        if a.how != 0 || a.bare || a.name == "" || std.text.ascii_upper_str(a.name.clone()) == "PATH" { return .None }
+        front.push("${a.name}=${fixed(a.word)?}")
+    }
+    let out: Vec<str> = []
+    for w in s.words { out.push(fixed(w)?) }
+    .Some((out, front))
 }
 
 /// The word a Windows program gets from Bash, which rewrites what looks like a path of its own
@@ -230,6 +262,12 @@ pub fn batch(sh: Shell, name: str, cwd: str, given: Vec<str>) -> Option<Vec<str>
     if !sh.nobash || name == "" { return .None }
     let found = ""
     if name.contains("/") || name.contains("\\") { found = (at(cwd, name.replace("\\", "/")) catch { _ => return .None }).replace("/", "\\") } else {
+        // `tool.cmd` as written, in the folder the command runs from (after a `cd` there): Windows finds it there.
+        let low0 = std.text.ascii_lower_str(name)
+        if low0.ends_with(".cmd") || low0.ends_with(".bat") {
+            let here = at(cwd, name) catch { _ => "".clone() }
+            if here != "" && (std.sys.Fs.exists(here.clone()) catch { _ => false }) { found = here.replace("/", "\\") }
+        }
         for e in sh.direct { if e.starts_with("PATH=") { for dir in e[5..].clone().split(";") {
             if found == "" && dir.len() > 0 && !(dir == sh.unix) {
                 // `npm` beside its `npm.cmd`, `tool.cmd` as written, and a `.bat` where there is no `.cmd`.

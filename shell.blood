@@ -383,7 +383,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
         c.args = d.args.clone()
         if is_batch(sh, d.exe, d.args) { c.args = []; c.raw_win_args = .Some(std.text.join(d.args.clone(), " ")) }
         c.cwd = d.cwd.clone()
-        c.env = .Some(sh.direct.clone())
+        c.env = .Some(over_env(sh.direct.clone(), d.env.clone()))
         long = false
     } else {
         // Only now does Bash run: until here the command may still have run without it, and warming
