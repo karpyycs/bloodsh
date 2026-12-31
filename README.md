@@ -39,7 +39,16 @@ This checks GitHub Releases, verifies the SHA-256 of `bloodsh-setup.exe`, stops 
 
 ## Benchmarks
 
-Mock-LLM repo inspection (6 commands, zero API cost, medians of 3 runs on Windows 11):
+227-command real-session shell replay (`bloodsh 0.17.7`, Windows 11 Pro, median of 2 runs, 0 errors):
+
+| Slice | Git Bash | `bloodsh` shell | `bloodsh` MCP unbatched | `bloodsh` MCP batched |
+|---|---:|---:|---:|---:|
+| All 227 commands (incl. 110 `unittest` runs) | 18,266.1 ms (80.47 ms/cmd) | 7,713.1 ms (2.37x) | 7,778.7 ms (2.35x) | 5,045.0 ms (3.62x) |
+| 117 non-test commands (per cmd) | 59.57 ms/cmd | 11.11 ms/cmd (5.36x) | 9.01 ms/cmd (6.61x) | 9.15 ms/cmd (6.51x) |
+
+On the 96 pure shell and git commands (excluding the 110 `unittest` runs and 21 standalone Python script calls), `bloodsh` MCP unbatched averages 2.72 ms/cmd (260.7 ms total).
+
+Synthetic mock-LLM repo inspection (6 commands, zero API cost, medians of 3 runs):
 
 | Harness | Without bloodsh | Shell only | Fastest (`run_batch`) | Speedup | Git Bash started? |
 |---|---:|---:|---:|---:|:---:|
@@ -48,21 +57,13 @@ Mock-LLM repo inspection (6 commands, zero API cost, medians of 3 runs on Window
 | OpenCode `v2.7.0` | 3424 ms (7 turns) | 1920 ms (7 turns) | 1183 ms (2 turns) | 2.9x | no |
 | DSH `0.4.0-rc.1` | 4380 ms (pwsh) | 3211 ms (sandboxed) | 1583 ms (2 turns, -54% bytes) | 2.8x | no |
 
-Direct engine (10 commands, sum of medians):
-
-| Git Bash | PowerShell | bloodsh shell | bloodsh strict | bloodsh MCP `run` |
-|---:|---:|---:|---:|---:|
-| 1919.0 ms | 9319.3 ms | 45.3 ms (42x) | 44.4 ms (43x) | 13.4 ms (143x) |
-
-Run the built-in benchmark on your own machine (takes ~4 seconds, no Python needed):
+Run the built-in synthetic benchmark on your own machine (takes ~4 seconds, no Python needed):
 
 ```cmd
 bloodsh --benchmark
 ```
 
-Full per-command and per-harness tables are in [docs/benchmarks.md](docs/benchmarks.md).
-
-On a 227-command real-session replay in [docs/benchmarks.md](docs/benchmarks.md), `bloodsh` is 3.07x faster as a shell and 5.67x faster over batched MCP on non-test commands (2.08x / 3.45x including 110 Python test runs).
+Full real-session replay breakdown, direct 10-command matrix, and per-harness tables are in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Modes
 
