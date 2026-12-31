@@ -49,7 +49,7 @@ pub fn git_in(ctx: Ctx, all: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
     if sub == "branch" { return git_branch(ctx, repo, rest) }
     if sub == "log" { return git_log(repo, cfg, rest) }
     if sub == "ls-files" { return git_ls_files(repo, rest) }
-    if sub == "diff" { return git_diff(repo, cfg, rest) }
+    if sub == "diff" { return git_diff(ctx, repo, cfg, rest) }
     .None
 }
 
@@ -760,46 +760,147 @@ priv fn git_merge_rev_wt(t_to_ix: Vec<git.diff.FileDiff>, ix_to_wt: Vec<git.diff
     .Some(out)
 }
 
-/// `git diff` in its map, `--stat` and patch forms between the index, the worktree and at most two
-/// revisions. Renames, binary files, long elided paths, non-default `--stat=` widths and every other
-/// option go to git.exe; a patch whose index line would not use the same 7-digit abbreviations, or
-/// whose worktree side carries CR line endings without conversion, also goes there.
-priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+/// Normalizes a plain relative pathspec against `prefix` ("" or "a/b/") into a repo-root-relative
+/// POSIX path ("" for the repository root), or `.None` for globs, magic pathspecs, escapes, or oddities.
+priv fn git_norm_pathspec(prefix: str, raw: str) -> Option<str> {
+    if raw == "" || raw.starts_with("/") { return .None }
+    for c in std.bytes.of_str(raw) {
+        if c < 0x20 || c >= 0x7f || c == '*' || c == '?' || c == '[' || c == ']' || c == ':' || c == '\\' { return .None }
+    }
+    if prefix.contains("\\") { return .None }
+    let p = raw.clone()
+    while p.ends_with("/") { p = p[..p.len() - 1].clone() }
+    if p == "" { return .None }
+    let segs: Vec<str> = []
+    if prefix != "" {
+        let pf = if prefix.ends_with("/") { prefix[..prefix.len() - 1].clone() } else { prefix.clone() }
+        for s in pf.split("/") {
+            if s == "" { return .None }
+            segs.push(s.clone())
+        }
+    }
+    let allow_rel = true
+    for s in p.split("/") {
+        if s == "" { return .None }
+        if s == "." {
+            if !allow_rel { return .None }
+            continue
+        }
+        if s == ".." {
+            if !allow_rel || segs.len() == 0 { return .None }
+            segs.pop() catch { _ => return .None }
+            continue
+        }
+        allow_rel = false
+        segs.push(s.clone())
+    }
+    if segs.len() == 0 { return .Some("".clone()) }
+    .Some(std.text.join(segs, "/"))
+}
+
+priv fn git_path_in_wt(repo: git.Repo, norm: str) -> bool needs { std.sys.Fs } {
+    if repo.bare { return false }
+    let wt = if norm == "" { repo.root.clone() } else { std.path.join_in(std.path.host_flavor(), repo.root.clone(), norm.clone()) }
+    std.sys.Fs.exists(wt) catch { _ => false }
+}
+
+priv fn git_pathspec_match(specs: Vec<str>, path: str) -> bool {
+    for p in specs {
+        if p == "" || path == p || path.starts_with("$p/") { return true }
+    }
+    false
+}
+
+priv fn git_pathspec_match_ci(specs: Vec<str>, path: str) -> bool {
+    let pl = std.text.ascii_lower_str(path.clone())
+    for p in specs {
+        let ql = std.text.ascii_lower_str(p.clone())
+        if ql == "" || pl == ql || pl.starts_with("$ql/") { return true }
+    }
+    false
+}
+
+/// `git diff` in its map, `--stat`, `--shortstat` and patch forms between the index, the worktree
+/// and at most two revisions, with optional plain pathspecs. Renames, binary files, long elided paths,
+/// non-default `--stat=` widths, glob/magic pathspecs, ambiguous rev/path args and every other option
+/// go to git.exe; a patch whose index line would not use the same 7-digit abbreviations, or whose
+/// worktree side carries CR line endings without conversion, also goes there.
+priv fn git_diff(ctx: Ctx, repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> needs { std.sys.Fs } {
+    let _ = ctx
     let store = git_store(repo) ?? return .None
+    let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.all_with_oids())?) } catch { _ => .None }
+    let .Some(ix) = ix_o else { return .None }
+    if ix.has_conflicts() || ix.has_gitlinks() { return .None }
     let cached = false
     let renames_off = false
     let mode = ""
+    let saw_sep = false
+    let saw_path = false
     let revs: Vec<str> = []
+    let norm_paths: Vec<str> = []
     for a0 in args {
         let a = a0.clone()
-        if a == "--cached" || a == "--staged" { cached = true; continue }
-        if a == "--name-only" {
-            if mode != "" && mode != "name-only" { return .None }
-            mode = "name-only"; continue
+        if saw_sep {
+            if a.starts_with("-") { return .None }
+            let n = git_norm_pathspec(repo.prefix.clone(), a.clone()) ?? return .None
+            norm_paths.push(n)
+            continue
         }
-        if a == "--name-status" {
-            if mode != "" && mode != "name-status" { return .None }
-            mode = "name-status"; continue
+        if a == "--" { saw_sep = true; continue }
+        if !saw_path {
+            if a == "--cached" || a == "--staged" { cached = true; continue }
+            if a == "--name-only" {
+                if mode != "" && mode != "name-only" { return .None }
+                mode = "name-only"; continue
+            }
+            if a == "--name-status" {
+                if mode != "" && mode != "name-status" { return .None }
+                mode = "name-status"; continue
+            }
+            if a == "--stat" {
+                if mode != "" && mode != "stat" { return .None }
+                mode = "stat"; continue
+            }
+            if a == "--shortstat" {
+                if mode != "" && mode != "shortstat" { return .None }
+                mode = "shortstat"; continue
+            }
+            if a == "-p" || a == "--patch" {
+                if mode != "" && mode != "patch" { return .None }
+                mode = "patch"; continue
+            }
+            if a == "--no-renames" { renames_off = true; continue }
+            if a == "--color=never" || a == "--no-color" { continue }
         }
-        if a == "--stat" {
-            if mode != "" && mode != "stat" { return .None }
-            mode = "stat"; continue
-        }
-        if a == "-p" || a == "--patch" {
-            if mode != "" && mode != "patch" { return .None }
-            mode = "patch"; continue
-        }
-        if a == "--no-renames" { renames_off = true; continue }
-        if a == "--color=never" || a == "--no-color" { continue }
         if a.starts_with("-") { return .None }
-        revs.push(a.clone())
+        if saw_path {
+            let n = git_norm_pathspec(repo.prefix.clone(), a.clone()) ?? return .None
+            if !git_path_in_wt(repo, n.clone()) || git_rev_tree(repo, mut store, a.clone()) is .Some(_) { return .None }
+            norm_paths.push(n)
+            continue
+        }
+        let is_rev = git_rev_tree(repo, mut store, a.clone()) is .Some(_)
+        let norm_o = git_norm_pathspec(repo.prefix.clone(), a.clone())
+        let is_path = false
+        if norm_o is .Some(n) {
+            is_path = git_path_in_wt(repo, n.clone())
+        }
+        if is_rev && is_path { return .None }
+        if is_rev {
+            revs.push(a.clone())
+            continue
+        }
+        if is_path {
+            let n = norm_o ?? return .None
+            saw_path = true
+            norm_paths.push(n)
+            continue
+        }
+        return .None
     }
     if revs.len() > 2 { return .None }
     if cached && revs.len() > 1 { return .None }
     if mode == "" { mode = "patch" }
-    let ix_o: Option<git.index.Index> = try { .Some(git.index.read_with(repo.git_dir.clone(), git.index.Options.all_with_oids())?) } catch { _ => .None }
-    let .Some(ix) = ix_o else { return .None }
-    if ix.has_conflicts() || ix.has_gitlinks() { return .None }
     // Which change list, and where each side's bytes come from in a patch: repository objects ("o")
     // or the working file ("w") for the new side of an unstaged/single-rev diff.
     let fds_o: Option<Vec<git.diff.FileDiff>> = .None
@@ -833,6 +934,17 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
         fds_o = try { .Some(git.diff.diff_trees(mut store, .Some(t1), .Some(t2), git.diff.TreeDiffOptions.default())?) } catch { _ => .None }
     } else { return .None }
     let .Some(fds) = fds_o else { return .None }
+    if norm_paths.len() > 0 {
+        let filtered: Vec<git.diff.FileDiff> = []
+        for fd in fds {
+            if git_pathspec_match(norm_paths.clone(), fd.path.clone()) {
+                filtered.push(fd.clone())
+            } else if git_pathspec_match_ci(norm_paths.clone(), fd.path.clone()) {
+                return .None
+            }
+        }
+        fds = filtered
+    }
     let convert = gitcfg_convert(cfg)
     if worktree_new && (convert || single_rev_wt) {
         let kept: Vec<git.diff.FileDiff> = []
@@ -884,7 +996,7 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
         let mix = if errt == "" { "" } else { "$errt${(try out.to_str()).ok() ?? ""}" }
         return .Some(Out { data: move out, code: 0, err: errt, mix })
     }
-    if mode == "stat" {
+    if mode == "stat" || mode == "shortstat" {
         if fds.len() == 0 {
             let mix = errt.clone()
             return .Some(Out { data: move out, code: 0, err: errt, mix })
@@ -899,7 +1011,7 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
         for j in 0..fds.len() {
             let fd = fds[j]
             if git_bad_path(fd.path.clone()) { return .None }
-            if fd.path.len() > 50 { return .None }
+            if mode == "stat" && fd.path.len() > 50 { return .None }
             if fd.kind is git.diff.DeltaKind.TypeChanged { return .None }
             if fd.old_oid is .Some(o1) && fd.new_oid is .Some(o2) && o1.to_hex() == o2.to_hex() { return .None }
             let wt_path: Option<str> = if worktree_new && !(fd.kind is git.diff.DeltaKind.Deleted) { .Some(std.path.join_in(std.path.host_flavor(), repo.root.clone(), fd.path.clone())) } else { .None }
@@ -923,46 +1035,48 @@ priv fn git_diff(repo: git.Repo, cfg: GitCfg, args: Vec<str>) -> Option<Out> nee
             adds.push(ins)
             dels.push(dl)
         }
-        let num_w = "$max_change".len()
-        let fixed_w = 1 + max_name + 3 + num_w + 1
-        if max_change > 0 && fixed_w + 2 > 79 { return .None }
-        let gw: u64 = if max_change == 0 {
-            0
-        } else {
-            let max_g = 79 - fixed_w
-            if max_change > max_g { max_g } else { max_change }
-        }
-        for j in 0..paths.len() {
-            out.push_byte(' ')
-            out.push_str(paths[j].clone())
-            git_push_rep(mut out, ' ', max_name - paths[j].len())
-            out.push_str(" | ")
-            let tot_j = adds[j] + dels[j]
-            let num_s = "$tot_j"
-            git_push_rep(mut out, ' ', num_w - num_s.len())
-            out.push_str(num_s)
-            if tot_j > 0 {
-                out.push_byte(' ')
-                let add_c: u64 = 0
-                let del_c: u64 = 0
-                if max_change <= gw {
-                    add_c = adds[j]
-                    del_c = dels[j]
-                } else {
-                    let bar_tot = git_stat_scale(tot_j, gw, max_change)
-                    if adds[j] > 0 && dels[j] > 0 && bar_tot < 2 { bar_tot = 2 }
-                    if adds[j] < dels[j] {
-                        add_c = git_stat_scale(adds[j], gw, max_change)
-                        del_c = bar_tot - add_c
-                    } else {
-                        del_c = git_stat_scale(dels[j], gw, max_change)
-                        add_c = bar_tot - del_c
-                    }
-                }
-                git_push_rep(mut out, '+', add_c)
-                git_push_rep(mut out, '-', del_c)
+        if mode == "stat" {
+            let num_w = "$max_change".len()
+            let fixed_w = 1 + max_name + 3 + num_w + 1
+            if max_change > 0 && fixed_w + 2 > 79 { return .None }
+            let gw: u64 = if max_change == 0 {
+                0
+            } else {
+                let max_g = 79 - fixed_w
+                if max_change > max_g { max_g } else { max_change }
             }
-            out.push_byte('\n')
+            for j in 0..paths.len() {
+                out.push_byte(' ')
+                out.push_str(paths[j].clone())
+                git_push_rep(mut out, ' ', max_name - paths[j].len())
+                out.push_str(" | ")
+                let tot_j = adds[j] + dels[j]
+                let num_s = "$tot_j"
+                git_push_rep(mut out, ' ', num_w - num_s.len())
+                out.push_str(num_s)
+                if tot_j > 0 {
+                    out.push_byte(' ')
+                    let add_c: u64 = 0
+                    let del_c: u64 = 0
+                    if max_change <= gw {
+                        add_c = adds[j]
+                        del_c = dels[j]
+                    } else {
+                        let bar_tot = git_stat_scale(tot_j, gw, max_change)
+                        if adds[j] > 0 && dels[j] > 0 && bar_tot < 2 { bar_tot = 2 }
+                        if adds[j] < dels[j] {
+                            add_c = git_stat_scale(adds[j], gw, max_change)
+                            del_c = bar_tot - add_c
+                        } else {
+                            del_c = git_stat_scale(dels[j], gw, max_change)
+                            add_c = bar_tot - del_c
+                        }
+                    }
+                    git_push_rep(mut out, '+', add_c)
+                    git_push_rep(mut out, '-', del_c)
+                }
+                out.push_byte('\n')
+            }
         }
         let nf = paths.len()
         let file_w = if nf == 1 { "file" } else { "files" }

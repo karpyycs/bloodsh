@@ -1,1 +1,2 @@
 Run every shell command with the bloodsh tools (run_batch, run), not the built-in terminal. Put all independent commands, searches and file reads in ONE run_batch call; they run at the same time, so join steps that need order with && in one command. Always pass cwd, the absolute project folder.
+Args: run({"cmd": "...", "cwd": "C:/dir", "timeout_ms"?: 120000, "keep"?: false}), run_batch({"cmds": ["..."], "cwd": "C:/dir", "timeout_ms"?: 120000}).
