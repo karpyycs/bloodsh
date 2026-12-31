@@ -147,8 +147,10 @@ pub fn main() -> u8 needs { std.sys.Host, std.sys.FsSys, std.os.Libc } {
     if sh.mode == "only" && sh.own == "" { sh.own = own_shell() }
     if bloody_on { sh.bloody = true; sh = bloody_first(sh) }
     if bench_flag { provide { std.tasks.PoolTasks, Info, Warm, Door } { return run_benchmark(sh) } }
-    trim_stats(stats)
-    provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(with_new_programs(sh) ?? sh.clone(), stats) }
+    // No `with_new_programs` here either: it reads the registry's PATH, and the first
+    // `tools/call` does that anyway (`call` refreshes before it runs anything), so the
+    // `initialize` answer is not made to wait for it. Shell callers build their own Shell.
+    provide { std.tasks.PoolTasks, Info, Warm, Door } { serve(sh, stats) }
     0
 }
 
@@ -204,6 +206,11 @@ priv fn serve(sh: Shell, stats: str) needs { std.sys.Stdio, std.sys.Process, std
     let shared = Mutex.new(Shared {})
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // Housekeeping after the first answer is already owed, not before it: `clean` stats
+        // every file in the temp folder (tens of thousands, by now) and `trim_stats` stats
+        // the numbers file. Forked here, they run while `read_requests` waits for the client.
+        workers.push_linear(fork { clean(sh.tmp) })
+        workers.push_linear(fork { trim_stats(stats) })
         for _ in 0..WORKERS { workers.push_linear(fork { work(sh, stats, queue, out) }) }
         if Door.host(0, 1) != 0 {
             workers.push_linear(fork { hear_calls(calls) })

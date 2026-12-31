@@ -83,6 +83,23 @@ priv fn finishes(s: Step) -> bool {
         if name == "gh" && (t == "watch" || t == "--watch") { return false }
         if name == "powershell" { for x in ["-wait", "while", "for(", "for (", "until", "watch", ".ps1", "npm", "node", "python", "&"] { if std.text.ascii_lower_str(t).contains(x) { return false } } }
     }
+    // A finite `git` inspection ends by itself, however little of its output is wanted: it
+    // lists what is there and stops, like `curl` above, unlike `yes` or `tail -f`. Only when
+    // it is not reading its stdin (`git branch -a | while read b; do ...; done`).
+    if name == "git" && s.input.len() == 0 {
+        let i: u64 = 1
+        let at_sub = false
+        while !at_sub && i < s.words.len() {
+            let t = fixed(s.words[i]) ?? ""
+            if t == "--no-pager" { i += 1 }
+            else if t == "-C" { i += 2 }
+            else { at_sub = true }
+        }
+        if at_sub && i < s.words.len() {
+            let sub = fixed(s.words[i]) ?? ""
+            for g in ["branch", "for-each-ref", "tag", "status", "ls-files", "rev-parse", "show-ref", "remote", "config", "ls-remote"] { if sub == g { return true } }
+        }
+    }
     for e in ENDING { if name == e { return true } }
     false
 }
@@ -159,9 +176,59 @@ priv fn stop_after(p: Pipe, k: u64) -> Option<Stop> {
 /// Whether anything after step `k` may stop before the end. Any other program may.
 priv fn may_stop(p: Pipe, k: u64) -> bool {
     for s in p.steps[k + 1..] {
+        // A plain `while read ...` loop with no `break`, `exit` or `return` in it reads its
+        // stdin all the way to the end, so nothing before it is stopped early by it.
+        if reads_to_end(s) { continue }
         let name = if s.act is .Plain && s.words.len() > 0 { fixed(s.words[0]) ?? "" } else { "" }
         if !(s.act is .Plain) || s.call || starts(s) || name == "head" || name == "rg" || ((name == "sed" || name == "grep" || name == "awk") && stops(s)) { return true }
     }
+    false
+}
+
+/// A `while read ...` loop (not `until`) that can only end at the end of its stdin: its
+/// condition is that one `read`, and nothing in its body leaves the loop early.
+priv fn reads_to_end(s: Step) -> bool {
+    if s.input.len() > 0 || s.call { return false }
+    match s.act {
+        .While { cond, body, flip } => {
+            if flip || cond.len() != 1 { return false }
+            for c in cond {
+                if c.pipes.len() != 1 { return false }
+                for p in c.pipes {
+                    if p.steps.len() != 1 { return false }
+                    let r = p.steps[0]
+                    if !(r.act is .Plain) || r.call || r.input.len() > 0 || r.words.len() == 0 { return false }
+                    if (fixed(r.words[0]) ?? "") != "read" { return false }
+                    for w in r.words[1..] {
+                        let t = fixed(w) ?? ""
+                        // `-t` may time out before the end, `-u` reads another fd than stdin.
+                        if t.starts_with("-") && (t.contains("t") || t.contains("u")) { return false }
+                    }
+                }
+            }
+            !leaves_early(body)
+        },
+        _ => false,
+    }
+}
+
+/// A `break`, `exit` or `return` anywhere in it, nested loops included.
+priv fn leaves_early(list: Vec<Chain>) -> bool {
+    for c in list { for p in c.pipes { for s in p.steps {
+        if s.act is .Plain && !s.call && s.words.len() > 0 {
+            let name = fixed(s.words[0]) ?? ""
+            if name == "break" || name == "exit" || name == "return" { return true }
+        }
+        match s.act {
+            .Group { body, .. } => if leaves_early(body) { return true },
+            .For { body, .. } => if leaves_early(body) { return true },
+            .Rounds { body, .. } => if leaves_early(body) { return true },
+            .While { cond, body, .. } => if leaves_early(cond) || leaves_early(body) { return true },
+            .If { tests, bodies } => { for t in tests { if leaves_early(t.list) { return true } }; for t in bodies { if leaves_early(t.list) { return true } } },
+            .Case { arms, .. } => for a in arms { if leaves_early(a.body) { return true } },
+            _ => {},
+        }
+    } } }
     false
 }
 
