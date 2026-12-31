@@ -444,7 +444,7 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     done.ms = (std.sys.Clock.now() - started) / MS
     let whole = false
     done.text = if problem.len() > 0 { problem.clone() } else {
-        read_log(log, job.cmd, budget, 0, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
+        read_log(log, job.cmd, budget, 0, sh.plain, mut whole, mut done.raw) catch { e => "bloodsh could not read the output: $e" }
     }
     done.text = tidy(done.text)
     done.cut = !whole && problem.len() == 0
@@ -462,8 +462,10 @@ pub fn cut_again(sh: Shell, job: Job, d: Done, budget: u64) -> Done needs { std.
     let size: u64 = 0
     try {
         if !d.cut { std.sys.Fs.write(log, std.bytes.of_str(d.text))? }
-        now.text = tidy(read_log(log, windows_paths(job.cmd), budget, budget * 8 / 10, mut whole, mut size)?)
-        now.cut = true
+        let text = tidy(read_log(log, windows_paths(job.cmd), budget, budget * 8 / 10, sh.plain, mut whole, mut size)?)
+        now.text = if !sh.plain { compact(job.cmd, text) } else { text }
+        now.cut = !whole
+        if whole { std.sys.Fs.remove(log) catch { _ => {} } }
     } catch { _ => return d.clone() }
     now
 }
@@ -471,12 +473,16 @@ pub fn cut_again(sh: Shell, job: Job, d: Done, budget: u64) -> Done needs { std.
 /// Output that never touched the disk, cut to the budget with the whole of it saved, like the rest.
 priv fn show_bytes(sh: Shell, job: Job, data: std.bytes.Bytes, budget: u64, mut whole: bool) -> Option<str> needs { std.sys.Fs } {
     if data.len() <= budget { return .Some(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(data.clone()))) }
+    if !sh.plain && data.len() <= 1_048_576 {
+        let t = compact(job.cmd, tidy(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(data.clone()))))
+        if t.len() <= budget { whole = true; return .Some(t) }
+    }
     let log = "${sh.tmp}\\${sh.pid}-${job.id}.txt"
     let size: u64 = 0
     whole = false
     try {
         std.sys.Fs.write(log, std.bytes.Bytes.into_vec(data.clone()))?
-        let text = read_log(log, job.cmd, budget, 0, mut whole, mut size)?
+        let text = read_log(log, job.cmd, budget, 0, sh.plain, mut whole, mut size)?
         if whole { std.sys.Fs.remove(log)? }
         .Some(text)
     } catch { _ => .None }
@@ -571,7 +577,7 @@ priv fn run_kept(c: std.sys.Command, ms: u64, mut running: bool) -> std.sys.Exit
 /// The file at `path` if it fits in `budget` bytes, else its start and end with a note between.
 /// Cutting costs the reader another look, so what is cut at all is cut well below the budget, or to
 /// `share` if that is not 0. A file being read is filled up to the budget instead.
-priv fn read_log(path: str, cmd: str, budget: u64, share: u64, mut whole: bool, mut size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_log(path: str, cmd: str, budget: u64, share: u64, plain: bool, mut whole: bool, mut size: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Read)?
     defer std.sys.Fs.close(move fd) catch { _ => {} }
     size = std.sys.Fs.size(fd)?
@@ -587,8 +593,9 @@ priv fn read_log(path: str, cmd: str, budget: u64, share: u64, mut whole: bool, 
     if size <= 16_777_216 {
         let _ = std.sys.Fs.read_at(fd, 0, size, mut b)?
         if size <= 1_048_576 {
-            // Without its repeats it may fit.
+            // Without its repeats (or after compacting) it may fit.
             let t = tidy(std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(b.clone())))
+            if !plain { t = compact(cmd, t) }
             if t.len() <= budget { whole = true; return t }
         }
         // With repeats counted instead of written out, the lines have other numbers.

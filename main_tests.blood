@@ -392,3 +392,124 @@ test "unclosed ANSI-C quote ending in backslash is a syntax error" {
     let why = try { let _ = parse("echo $$'abc\\")?; "" } catch { Skip { why: w, .. } => w }
     assert why == "syntax error: no closing '"
 }
+
+test "compact groups short 4-char dirs, fd, and git diff --name-only" {
+    let short_dirs = "src/a.py\nsrc/b.py\nsrc/c.py\ntests/t1.py\ntests/t2.py\ntests/t3.py\ndocs/x.md\ndocs/y.md\ndocs/z.md\n"
+    let want = "src/:\n a.py\n b.py\n c.py\ntests/:\n t1.py\n t2.py\n t3.py\ndocs/:\n x.md\n y.md\n z.md\n"
+    assert compact("find src tests docs -type f", short_dirs) == want
+    assert compact("fd .", short_dirs) == want
+    assert compact("git diff --name-only", short_dirs) == want
+    assert compact("git diff --name-only HEAD~1", short_dirs) == want
+    // Idempotent.
+    assert compact("fd .", want) == want
+    // `./` (len 2) and `a/` (len 2) remain ungrouped.
+    let dot_rel = "./a.txt\n./b.txt\n./c.txt\n"
+    assert compact("find . -maxdepth 1", dot_rel) == dot_rel
+    // fd -x / --exec may run arbitrary commands -> untouched.
+    assert compact("fd -x cat", short_dirs) == short_dirs
+}
+
+test "compact long git status strips hints and groups dirs while keeping short/porcelain intact" {
+    let raw = "On branch main\nYour branch is ahead of 'origin/main' by 1 commit.\n  (use \"git push\" to publish your local commits)\n\nChanges to be committed:\n  (use \"git restore --staged <file>...\" to unstage)\n\tmodified:   src/a.py\n\tmodified:   src/b.py\n\tmodified:   src/c.py\n\nUntracked files:\n  (use \"git add <file>...\" to include in what will be committed)\n\ttests/n1.py\n\ttests/n2.py\n\ttests/n3.py\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n"
+    let got = compact("git status", raw)
+    assert got.contains("On branch main")
+    assert got.contains("ahead of 'origin/main'")
+    assert !got.contains("(use \"git ")
+    assert got.contains("\tmodified: src/:\n\t  a.py\n\t  b.py\n\t  c.py\n")
+    assert got.contains("\ttests/:\n\t  n1.py\n\t  n2.py\n\t  n3.py\n")
+    assert got.contains("no changes added to commit\n")
+    // Idempotent.
+    assert compact("git status", got) == got
+    // --short and --porcelain are never modified.
+    let short_st = " M src/a.py\n M src/b.py\n M src/c.py\n"
+    assert compact("git status --short", short_st) == short_st
+    assert compact("git status -s", short_st) == short_st
+    assert compact("git status --porcelain", short_st) == short_st
+}
+
+test "compact noisy test runs collapses passing streaks and keeps failures, tracebacks, and summaries verbatim" {
+    // 100-test pytest run with 2 failures and tracebacks.
+    let p = "=== test session starts ===\ncollected 20 items\n\n"
+    for i in 0..8 { p.push("tests/t.py::test_ok_$i PASSED [ 10%]\n") }
+    p.push("tests/t.py::test_bad_1 FAILED [ 45%]\n")
+    for i in 0..10 { p.push("tests/t.py::test_more_$i PASSED [ 80%]\n") }
+    p.push("tests/t.py::test_bad_2 FAILED [100%]\n")
+    p.push("=== FAILURES ===\n>   assert 1 == 2\nE   AssertionError\nFAILED tests/t.py::test_bad_1\nFAILED tests/t.py::test_bad_2\n=== 2 failed, 18 passed in 0.2s ===\n")
+    let gp = compact("pytest -v", p)
+    assert gp.contains("[8 passing tests omitted]\n")
+    assert gp.contains("[10 passing tests omitted]\n")
+    assert gp.contains("tests/t.py::test_bad_1 FAILED [ 45%]\n")
+    assert gp.contains("tests/t.py::test_bad_2 FAILED [100%]\n")
+    assert gp.contains(">   assert 1 == 2\nE   AssertionError\n")
+    assert gp.contains("=== 2 failed, 18 passed in 0.2s ===")
+    assert compact("pytest -v", gp) == gp
+
+    assert compact("pytest -v | tail -50", p) == gp
+    assert compact("pytest -v | grep test_ok", p) == p
+    assert compact("pytest -v | rg test_ok", p) == p
+
+    // cargo test & go test & unittest -v.
+    let c = "running 15 tests\n"
+    for i in 0..15 { c.push("test mod::t_$i ... ok\n") }
+    c.push("\ntest result: ok. 15 passed; 0 failed\n")
+    let gc = compact("cargo test", c)
+    assert gc == "running 15 tests\n[15 passing tests omitted]\n\ntest result: ok. 15 passed; 0 failed\n"
+
+    let g = "=== RUN TestA\n"
+    for i in 0..12 { g.push("--- PASS: TestItem$i (0.00s)\n") }
+    g.push("PASS\nok  \tpkg\t0.01s\n")
+    let gg = compact("go test -v ./...", g)
+    assert gg.contains("[12 passing tests omitted]\n") && gg.contains("ok  \tpkg\t0.01s")
+
+    // Pure dot progress collapses, but a dot line with F/E is untouched.
+    let dots_ok = "..........................\n----------------------------------------------------------------------\nRan 26 tests in 0.01s\n\nOK\n"
+    assert compact("python -m unittest", dots_ok).starts_with("[26 passing tests]\n")
+    let dots_fail = "............F.............\nFAIL: test_x\n"
+    assert compact("python -m unittest", dots_fail) == dots_fail
+
+    // Tiny output (< 12 lines) stays verbatim.
+    let tiny = "test a ... ok\ntest b ... ok\ntest c ... ok\ntest d ... ok\ntest result: ok. 4 passed\n"
+    assert compact("cargo test", tiny) == tiny
+}
+
+test "compact build and install output collapses progress while keeping warnings, errors, and summaries" {
+    let b = ""
+    for i in 0..8 { b.push("   Compiling crate_$i v0.1.0\n") }
+    b.push("warning: unused variable `x`\n  --> src/lib.rs:10:9\n")
+    for i in 8..16 { b.push("   Compiling crate_$i v0.1.0\n") }
+    b.push("    Finished `dev` profile in 2.1s\n")
+    let gb = compact("cargo build", b)
+    assert gb.contains("[8 build/install steps omitted]\nwarning: unused variable `x`\n  --> src/lib.rs:10:9\n[8 build/install steps omitted]\n    Finished `dev` profile in 2.1s\n")
+    assert compact("cargo build", gb) == gb
+    assert compact("cargo build | grep Compiling", b) == b
+    assert compact("cargo build | rg Compiling", b) == b
+
+    let pip = ""
+    for i in 0..12 { pip.push("Requirement already satisfied: pkg$i in /venv\n") }
+    pip.push("Successfully installed mypkg-1.0\n")
+    let gpip = compact("pip install -e .", pip)
+    assert gpip == "[12 build/install steps omitted]\nSuccessfully installed mypkg-1.0\n"
+}
+
+test "compact never mangles source code, diffs, structured data, or piped text tools" {
+    let noisy = "   Compiling a v1\n   Compiling b v1\n   Compiling c v1\n   Compiling d v1\n   Compiling e v1\ntest a ... ok\ntest b ... ok\ntest c ... ok\ntest d ... ok\ntest e ... ok\nsrc/a.py\nsrc/b.py\nsrc/c.py\n  (use \"git add\" to stage)\n"
+    for cmd in [
+        "cat log.txt",
+        "sed -n 1,50p log.txt",
+        "diff -u a.txt b.txt",
+        "git diff",
+        "git diff src/a.py",
+        "git show HEAD",
+        "jq . data.json",
+        "awk '{print}' log.txt",
+        "tee out.txt",
+        "patch -p1 < fix.patch",
+        "pytest -v | cat",
+        "cargo build | sed 's/a/b/'",
+        "cargo test | awk '{print}'",
+        "pytest -v | jq .",
+        "git diff && pytest -v",
+    ] {
+        assert compact(cmd, noisy) == noisy
+    }
+}
