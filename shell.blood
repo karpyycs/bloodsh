@@ -325,6 +325,19 @@ pub fn run_job(sh: Shell, asked: Job, budget: u64) -> Done needs { std.sys.Proce
     job.cmd = windows_paths(asked.cmd).replace("\r", "")
     // Without a folder it runs where bloodsh does.
     if job.cwd == "" { job.cwd = sh.home.clone() }
+    // In strict-nobash mode, report a missing or non-directory cwd honestly
+    // (matching normal mode's exit 127) instead of a generic exit-199 refusal.
+    if sh.nobash {
+        let cwd_bad = try {
+            let k = std.sys.Fs.stat(job.cwd.clone())?.kind
+            if k is .Dir { "".clone() } else { "Not a directory".clone() }
+        } catch {
+            std.sys.IoError { kind, .. } => kind.message(),
+        }
+        if cwd_bad != "" {
+            return Done { text: "bloodsh could not start the command: ${job.cwd}: $cwd_bad", code: 127, ms: (std.sys.Clock.now() - begun) / MS, timed_out: false }
+        }
+    }
     // One plain program is not for `quick`, except a `git` that only looks.
     let own = direct(sh, job)
     if own is .Some(d) {

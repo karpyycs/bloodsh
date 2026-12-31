@@ -159,6 +159,16 @@ priv fn update_install(path: str) -> (u64, str) needs { std.sys.Process } {
     (exit_code(got.status), said)
 }
 
+/// Whether `s` is exactly 64 lowercase hexadecimal digits.
+priv fn is_hex64(s: str) -> bool {
+    if s.len() != 64 { return false }
+    for b in std.bytes.of_str(s) {
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
 /// `bloodsh --update [--check]`
 pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc } {
     let check = false
@@ -172,7 +182,12 @@ pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.
     let tmp = "${std.sys.Env.var("TEMP") ?? "C:\\Windows\\Temp"}\\bloodsh-update-${std.sys.Process.pid()}"
     let json_path = "$tmp.json"
     let exe_path = "$tmp.exe"
-    defer { std.sys.Fs.remove(json_path.clone()) catch { _ => {} }; std.sys.Fs.remove(exe_path.clone()) catch { _ => {} } }
+    let sums_path = "$tmp.sums"
+    defer {
+        std.sys.Fs.remove(json_path.clone()) catch { _ => {} }
+        std.sys.Fs.remove(exe_path.clone()) catch { _ => {} }
+        std.sys.Fs.remove(sums_path.clone()) catch { _ => {} }
+    }
     let curl = update_curl()
     if !update_fetch(curl.clone(), url.clone(), json_path.clone(), true) {
         tell("bloodsh --update: could not read $url\n")
@@ -193,19 +208,29 @@ pub fn run_update() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.
         tell("bloodsh --update: release ${rel.latest} has no bloodsh-setup.exe asset\n")
         return 1
     }
+    let want0 = if rel.digest.starts_with("sha256:") { rel.digest[7..].clone() } else { rel.digest.clone() }
+    let want = if want0 != "" { want0 } else if rel.sums_url != "" {
+        if !update_fetch(curl.clone(), rel.sums_url.clone(), sums_path.clone(), false) {
+            tell("bloodsh --update: could not download ${rel.sums_url}\n")
+            return 1
+        }
+        let sums_text = std.sys.decode_utf8_lossy(std.sys.Fs.read(sums_path.clone()) catch { _ => return 1 })
+        sums_digest(sums_text, "bloodsh-setup.exe".clone())
+    } else { "".clone() }
+    let want = std.text.ascii_lower_str(want)
+    if !is_hex64(want.clone()) {
+        tell("bloodsh --update: the release names no valid SHA-256 for bloodsh-setup.exe; refusing to run it unverified\n")
+        return 1
+    }
     if !update_fetch(curl.clone(), rel.asset_url.clone(), exe_path.clone(), false) {
         tell("bloodsh --update: could not download ${rel.asset_url}\n")
         return 1
     }
-    if rel.digest != "" {
-        let want = if rel.digest.starts_with("sha256:") { rel.digest[7..].clone() } else { rel.digest.clone() }
-        let want = std.text.ascii_lower_str(want)
-        let raw = std.sys.Fs.read(exe_path.clone()) catch { _ => return 1 }
-        let got = sha256_hex(std.bytes.Bytes.from_vec(move raw))
-        if want.len() != 64 || got != want {
-            tell("bloodsh --update: checksum mismatch for bloodsh-setup.exe: expected $want, got $got; refusing to run it\n")
-            return 1
-        }
+    let raw = std.sys.Fs.read(exe_path.clone()) catch { _ => return 1 }
+    let got = sha256_hex(std.bytes.Bytes.from_vec(move raw))
+    if got != want {
+        tell("bloodsh --update: checksum mismatch for bloodsh-setup.exe: expected $want, got $got; refusing to run it\n")
+        return 1
     }
     let installed = update_install(exe_path.clone())
     if installed.0 != 0 {
