@@ -441,7 +441,7 @@ def strict():
     repo = os.path.join(top, 'git-sh')
     for a in (['config', 'core.autocrlf', 'true'], ['config', '--unset', 'core.safecrlf']): subprocess.run(['git', *a], cwd=repo, capture_output=True)
     open(os.path.join(repo, 'idx.txt'), 'ab').write(b'more\n')
-    GITDIFF = ('git diff --stat', 'git diff --name-only HEAD', 'git diff --name-status HEAD', 'git diff --stat HEAD', 'git diff HEAD', 'git diff --stat | head -5', 'git diff | head -5', 'git diff --stat | tail -3', 'git diff --name-only HEAD | grep idx', 'git diff --stat 2>&1 | tail -3', 'ls idx.txt; git diff --stat | tail -3', 'git diff --stat; echo sep; git diff --name-only HEAD; git diff --name-only HEAD | grep zzz || echo none')
+    GITDIFF = ('git diff --stat', 'git diff --shortstat', 'git diff --stat idx.txt', 'git diff idx.txt', 'git diff -- idx.txt', 'git diff --name-only HEAD', 'git diff --name-status HEAD', 'git diff --stat HEAD', 'git diff HEAD', 'git diff --stat | head -5', 'git diff | head -5', 'git diff --stat | tail -3', 'git diff --name-only HEAD | grep idx', 'git diff --stat 2>&1 | tail -3', 'git diff --stat idx.txt 2>&1 | tail -3', 'ls idx.txt; git diff --stat | tail -3', 'git diff --stat; echo sep; git diff --name-only HEAD; git diff --name-only HEAD | grep zzz || echo none')
     gitdiff_as = [run(BASH, ['-c', c], cwd=repo) for c in GITDIFF]
     with Watch(os.getpid(), host()) as seen:
         for c, want in zip(GITDIFF, gitdiff_as):
@@ -1081,25 +1081,44 @@ def git_in():
     DIRTY = [['status', '--short'], ['status', '--porcelain'], ['status', '-s'], ['ls-files'], ['diff', '--name-only'], ['diff', '--name-status'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--name-status'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff'], ['diff', '--cached']]
     for cwd in (repo, os.path.join(repo, 'sub'), os.path.join(repo, 'sub', 'deep')):
         for a in DIRTY: both(a, cwd)
-    # 2>&1: the CRLF warnings and the diff itself both survive the merge.
+    # Pathspecs (bare and after `--`) and `--shortstat` from root and subdirectories.
+    PATHS = [['diff', 'top.txt'], ['diff', '--stat', 'top.txt'], ['diff', '--shortstat'], ['diff', '--shortstat', 'top.txt'], ['diff', '--stat', 'top.txt', 'crlf.txt'], ['diff', '--name-only', 'sub'], ['diff', '--name-status', 'sub/'], ['diff', '--', 'top.txt'], ['diff', '--stat', '--', 'nonexistent_path'], ['diff', 'nonexistent_path'], ['diff', '--cached', '--', 'sub/inner.txt'], ['diff', '--cached', '--', 'staged.txt'], ['diff', 'HEAD', '--', 'top.txt'], ['diff', 'HEAD~1', 'HEAD', '--', 'sub'], ['diff', '--stat', '--shortstat'], ['diff', '--', '*.txt']]
+    for a in PATHS: both(a, repo)
+    for a in (['diff', 'inner.txt'], ['diff', '--stat', 'inner.txt'], ['diff', '--stat', './inner.txt'], ['diff', '--stat', '--', '.'], ['diff', '--stat', '--', '../top.txt'], ['diff', '--name-only', 'deep']): both(a, os.path.join(repo, 'sub'))
+    for a in (['diff', 'd.txt'], ['diff', '--stat', 'd.txt'], ['diff', '--', 'd.txt'], ['diff', '--stat', '--', 'd.txt'], ['diff', '--stat', '--', '../../top.txt']): both(a, os.path.join(repo, 'sub', 'deep'))
+    # 2>&1: the CRLF warnings and the diff itself both survive the merge, and pathspecs only warn for matched files.
     G('config', 'core.autocrlf', 'true')
     same(['-c', 'git diff 2>&1'], cwd=repo); same(['-c', 'git diff --name-only 2>&1'], cwd=repo)
     same(['-c', 'git diff --stat 2>&1'], cwd=repo); same(['-c', 'git diff --stat HEAD 2>&1'], cwd=repo)
+    same(['-c', 'git diff --stat top.txt 2>&1'], cwd=repo); same(['-c', 'git diff --shortstat top.txt 2>&1'], cwd=repo)
     same(['-c', 'git diff --stat | head -5'], cwd=repo)
     at = '/' + repo[0].lower() + repo[2:].replace('\\', '/')
     same(['-c', f'git -C {at} status --short'], cwd=d)
     # In strict mode the known forms need no Bash at all (answers computed with Git Bash beforehand).
-    STRICT = [['status', '--short'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['ls-files'], ['diff', '--name-only'], ['diff'], ['diff', '--stat'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--stat'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff', '--stat', 'HEAD~1', 'HEAD']]
+    STRICT = [['status', '--short'], ['rev-parse', 'HEAD'], ['rev-parse', '--short', 'HEAD'], ['branch', '--show-current'], ['log', '--oneline', '-2'], ['ls-files'], ['diff', '--name-only'], ['diff'], ['diff', '--stat'], ['diff', '--shortstat'], ['diff', 'top.txt'], ['diff', '--stat', 'top.txt'], ['diff', '--stat', 'top.txt', 'crlf.txt'], ['diff', '--name-only', 'sub'], ['diff', '--name-status', 'sub/'], ['diff', '--', 'top.txt'], ['diff', '--stat', '--', 'nonexistent_path'], ['diff', '--cached', '--name-only'], ['diff', '--cached', '--stat'], ['diff', '--cached', '--', 'sub/inner.txt'], ['diff', '--name-only', 'HEAD'], ['diff', '--name-status', 'HEAD'], ['diff', '--stat', 'HEAD'], ['diff', 'HEAD'], ['diff', 'HEAD', '--', 'top.txt'], ['diff', '--stat', 'HEAD~1', 'HEAD'], ['diff', 'HEAD~1', 'HEAD', '--', 'sub']]
+    STRICT_SUB = [['diff', 'inner.txt'], ['diff', '--stat', 'inner.txt'], ['diff', '--stat', '--', '.']]
     want = {}
     for a in STRICT:
         cmd = 'git ' + ' '.join(q(x) for x in a); want[cmd] = run(BASH, ['-c', cmd], cwd=repo)
+    want_sub = {}
+    for a in STRICT_SUB:
+        cmd = 'git ' + ' '.join(q(x) for x in a); want_sub[cmd] = run(BASH, ['-c', cmd], cwd=os.path.join(repo, 'sub'))
     stop_host(); run(SH, ['--strict-nobash', '-c', 'echo'])
     with Watch(os.getpid(), host()) as seen:
         for a in STRICT:
             cmd = 'git ' + ' '.join(q(x) for x in a)
             r = run(SH, ['--strict-nobash', '-c', cmd], cwd=repo); check(f'git_in strict: {cmd}', r == want[cmd], (r, want[cmd]))
+        for a in STRICT_SUB:
+            cmd = 'git ' + ' '.join(q(x) for x in a)
+            r = run(SH, ['--strict-nobash', '-c', cmd], cwd=os.path.join(repo, 'sub')); check(f'git_in strict sub: {cmd}', r == want_sub[cmd], (r, want_sub[cmd]))
         time.sleep(1.5)
     check('git_in strict: no Bash was started', not seen.seen and seen.n > 5, (seen.seen, seen.n))
+    # Ambiguous arg that is both a revision and a working-tree file falls back to git.exe.
+    repo_amb = os.path.join(d, 'repo_amb'); os.makedirs(repo_amb)
+    G('init', '-q', cwd=repo_amb); G('config', 'user.email', 'a@x', cwd=repo_amb); G('config', 'user.name', 'A', cwd=repo_amb)
+    put('repo_amb/HEAD', b'file named head\n'); G('add', 'HEAD', cwd=repo_amb); G('commit', '-qm', 'amb', cwd=repo_amb)
+    put('repo_amb/HEAD', b'file named head 2\n')
+    both(['diff', 'HEAD'], cwd=repo_amb); both(['diff', '--', 'HEAD'], cwd=repo_amb)
     # Binary change under --stat falls back to real git.exe cleanly with exact parity.
     repo_bin = os.path.join(d, 'repo_bin'); os.makedirs(repo_bin)
     G('init', '-q', cwd=repo_bin); G('config', 'user.email', 'a@x', cwd=repo_bin); G('config', 'user.name', 'A', cwd=repo_bin)
