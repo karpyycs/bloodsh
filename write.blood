@@ -37,7 +37,7 @@ priv fn starts(s: Step) -> bool {
         for w in s.words { all.push(fixed(w) ?? "?") }
         return !git_reads(all)
     }
-    if name == "timeout" { return time_of(s) is .Some(_) }
+    if name == "timeout" { return true }
     if name == "env" { return env_runs(s) }
     can_start(name)
 }
@@ -68,6 +68,50 @@ priv fn time_of(s: Step) -> Option<u64> {
     if parts.len() == 2 { let part = parts[1].clone(); while part.len() < 6 { part.push("0") }; n += number(part)? }
     if t.ends_with("m") { n *= 60 }
     if n > 0 && n < 3_600_000_000 { .Some((n + 999) / 1_000) } else { .None }
+}
+
+/// Whether `timeout <ms> cmd ...` can start `cmd` here, so its own clock is the one that runs. Any other
+/// `timeout` (options, or a command this cannot start) is Git's GNU `timeout.exe`, which answers as Bash does.
+priv fn time_target(ctx: Ctx, args: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if args.len() < 3 { return false }
+    let name = args[2].clone()
+    if find_exe(ctx.sh, name.clone(), ctx.cwd) is .Some(_) { return true }
+    if batch(ctx.sh, name.clone(), ctx.cwd, []) is .Some(_) { return true }
+    if !(ctx.sh.strict || ctx.sh.nobash) { return false }
+    if find_shebang(ctx.sh, name.clone(), ctx.cwd) is .Some(_) { return true }
+    script_ok(ctx, name)
+}
+
+/// The words after `timeout`, with a `python3` that PATH has only as the Microsoft Store alias named by the
+/// `python` that is there, so Git's own `timeout.exe` starts what `find_exe` would. Other words are as given.
+priv fn timeout_args(with: Ctx, args: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let out = args.clone()
+    if !(with.sh.strict || with.sh.nobash) { return out }
+    let i: u64 = 1
+    loop {
+        if i >= out.len() { return out }
+        let a = out[i].clone()
+        if a == "--" { i += 1; break }
+        if a == "-k" || a == "-s" { i += 2; continue }
+        if a.starts_with("--kill-after=") || a.starts_with("--signal=") || a == "--preserve-status" || a == "--foreground" || a == "-v" || a == "--verbose" { i += 1; continue }
+        if a.starts_with("-") && a.len() > 1 && a != "-" { return out }
+        break
+    }
+    // `i` is the DURATION; the command stands behind it.
+    let k = i + 1
+    if k >= out.len() { return out }
+    let low = std.text.ascii_lower_str(out[k].clone())
+    if low != "python3" && low != "python3.exe" { return out }
+    if find_exe(with.sh, out[k].clone(), with.cwd) is .Some(e) {
+        if !std.text.ascii_lower_str(e.clone()).ends_with("\\python3.exe") { out[k] = e.replace("\\", "/") }
+    }
+    out
+}
+
+/// Git's timeout names itself by the path it was started with (`/usr/bin/timeout: ...`, `Try '/usr/bin/timeout --help'`);
+/// Bash starts it as `timeout`.
+priv fn fixed_time_name(t: str) -> str {
+    t.replace("/usr/bin/timeout.exe:", "timeout:").replace("/usr/bin/timeout:", "timeout:").replace("/usr/bin/timeout.exe ", "timeout ").replace("/usr/bin/timeout ", "timeout ")
 }
 
 /// Programs that come to an end by themselves, however little of their output is wanted.
@@ -2011,41 +2055,50 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
         let size: u64 = 0
         let git = false
         let real = false
-        if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e); if of_bloody(ctx.sh, e) { g.bloody = true } }
+        // `timeout`'s own words go to Git's GNU timeout, which starts what Bash would start.
+        let gnu = r.args.len() > 0 && r.args[0] == "timeout"
         // A `#!` script has no program of its name: what its first line names takes its place. It is only asked for
         // when neither a `.exe` nor a `.cmd` is there, so a `.cmd` shim (npm) never sets git here or reads its script.
         let sheb_exe = ""
         let sheb_head: Vec<str> = []
-        if !(find_exe(with.sh, r.args[0], ctx.cwd) is .Some(_)) && !(batch(with.sh, r.args[0], ctx.cwd, []) is .Some(_)) {
-            match find_shebang(with.sh, r.args[0].clone(), ctx.cwd) {
-                .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
-                .None => {},
-            }
-        }
-        for a in r.args[1..] { if git { given.push(a.clone()); size += a.len() + 3; continue }; if real { given.push(bloody_arg(with, a)); size += a.len() + 3; continue }; let t = tmp_arg(ctx.sh.tmp, a); given.push(if t != a { t } else if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
         let exe = ""
-        if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { exe = e } else {
-            let batched = batch(with.sh, r.args[0], ctx.cwd, given.clone())
-            match batched {
-                .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
-                .None => {
-                    if sheb_exe == "" && ctx.sh.nobash && script_ok(ctx, r.args[0].clone()) {
-                        // A shell script with no shebang runs under our own shell, as in quick.
-                        let own = if ctx.sh.own != "" { ctx.sh.own.clone() } else { own_shell() }
-                        if own != "" {
-                            sheb_exe = own
-                            sheb_head = []
-                            if ctx.sh.strict || ctx.sh.nobash { sheb_head.push("--strict-nobash") }
-                            sheb_head.push(r.args[0].clone())
+        if gnu {
+            exe = "${with.sh.unix}\\timeout.exe"
+            git = true
+            let tw = timeout_args(with.clone(), r.args.clone())
+            for a in tw[1..] { given.push(a.clone()); size += a.len() + 3 }
+        } else {
+            if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e); if of_bloody(ctx.sh, e) { g.bloody = true } }
+            if !(find_exe(with.sh, r.args[0], ctx.cwd) is .Some(_)) && !(batch(with.sh, r.args[0], ctx.cwd, []) is .Some(_)) {
+                match find_shebang(with.sh, r.args[0].clone(), ctx.cwd) {
+                    .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
+                    .None => {},
+                }
+            }
+            for a in r.args[1..] { if git { given.push(a.clone()); size += a.len() + 3; continue }; if real { given.push(bloody_arg(with, a)); size += a.len() + 3; continue }; let t = tmp_arg(ctx.sh.tmp, a); given.push(if t != a { t } else if as_given(a) is .Some(v) { v.clone() } else if fast { quick_arg(a) } else { fail Skip { why: "`$a` for ${r.args[0]}" } }); size += a.len() + 3 }
+            if find_exe(with.sh, r.args[0], ctx.cwd) is .Some(e) { exe = e } else {
+                let batched = batch(with.sh, r.args[0], ctx.cwd, given.clone())
+                match batched {
+                    .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
+                    .None => {
+                        if sheb_exe == "" && ctx.sh.nobash && script_ok(ctx, r.args[0].clone()) {
+                            // A shell script with no shebang runs under our own shell, as in quick.
+                            let own = if ctx.sh.own != "" { ctx.sh.own.clone() } else { own_shell() }
+                            if own != "" {
+                                sheb_exe = own
+                                sheb_head = []
+                                if ctx.sh.strict || ctx.sh.nobash { sheb_head.push("--strict-nobash") }
+                                sheb_head.push(r.args[0].clone())
+                            }
                         }
-                    }
-                    if sheb_exe == "" { fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" } }
-                    exe = sheb_exe.clone()
-                    let all: Vec<str> = []
-                    for x in sheb_head.clone() { all.push(x.clone()) }
-                    for x in given.clone() { all.push(x.clone()) }
-                    given = all
-                },
+                        if sheb_exe == "" { fail Skip { why: "${r.args[0]}: there is no such program, or only Bash can start it" } }
+                        exe = sheb_exe.clone()
+                        let all: Vec<str> = []
+                        for x in sheb_head.clone() { all.push(x.clone()) }
+                        for x in given.clone() { all.push(x.clone()) }
+                        given = all
+                    },
+                }
             }
         }
         if size > 25_000 { fail Skip { why: "more words than a program can take" } }
@@ -2066,13 +2119,16 @@ priv fn line_up(ctx: Ctx, run: u64, ran: Vec<Start>, base: Vec<str>, limit: u64,
 
 /// Has the client start programs: with its own input and output where a `-` says so, see `bloodsh_row`.
 priv fn launch_far(ctx: Ctx, all: Vec<Start>, input: Input, file: str, to: str, errs_to: str, stop: Stop, mut st: State, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    // `timeout 5 x` stands alone: the client looks at the clock.
+    // `timeout 5 x` stands alone: the client looks at the clock. Any other `timeout` keeps its words for
+    // Git's own GNU `timeout.exe`, which `line_up` starts.
     let ran = all.clone()
     let limit: u64 = 0
-    if ran[0].args[0] == "timeout" {
-        limit = time_of(ran[0].step) ?? fail Skip { why: "timeout" }
-        if ran.len() > 1 { fail Skip { why: "timeout" } }
-        ran[0].args = ran[0].args[2..].to_vec()
+    if ran[0].args[0] == "timeout" && ran.len() == 1 {
+        let ms = time_of(ran[0].step) ?? 0
+        if ms > 0 && time_target(ctx, ran[0].args.clone()) {
+            limit = ms
+            ran[0].args = ran[0].args[2..].to_vec()
+        }
     }
     let log = "${ctx.sh.tmp}\\${ctx.sh.pid}-${ctx.id}-$tag"
     defer { std.sys.Fs.remove("$log.err") catch { _ => {} }; std.sys.Fs.remove("$log.in") catch { _ => {} } }
@@ -2161,8 +2217,8 @@ priv fn put_all(path: str, b: [u8], how: std.sys.OpenHow) needs { std.sys.Fs } f
 
 /// Starts a program with its output in files. Once it has started, it has happened.
 priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, piped: bool, stop: Stop, mut code: u64, mut errs: str, mut later: str, mut g: Got, tag: str, mut made: std.bytes.Bytes) needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    // `timeout 5 x` has a clock of its own.
-    let own: u64 = if args[0] == "timeout" { time_of(s) ?? fail Skip {} } else { 0 }
+    // `timeout 5 x` has a clock of its own; any other `timeout` is Git's own GNU one.
+    let own: u64 = if args[0] == "timeout" { time_of(s) ?? 0 } else { 0 }
     let from: u64 = if own > 0 { 2 } else { 0 }
     let given: Vec<str> = []
     let fast = ctx.sh.mode == "quick"
@@ -2170,34 +2226,45 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
     let real = false
     let lsh = ctx.sh.clone()
     for e in env.clone() { if e.starts_with("PATH=") { lsh.direct = with_vars(ctx.sh.direct, [e.clone()]) } }
-    if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
     let sheb_exe = ""
     let sheb_head: Vec<str> = []
-    if !(find_exe(lsh, args[from], ctx.cwd) is .Some(_)) && !(batch(lsh, args[from], ctx.cwd, []) is .Some(_)) {
-        match find_shebang(lsh, args[from].clone(), ctx.cwd) {
-            .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
-            .None => {},
-        }
-    }
-    for a in args[from + 1..] {
-        if git { given.push(a.clone()); continue }
-        if real { given.push(bloody_arg(ctx, a)); continue }
-        let t = tmp_arg(ctx.sh.tmp, a)
-        if t != a { given.push(t) } else if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
-    }
     let exe = ""
-    if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { exe = e } else {
-        let batched = batch(lsh, args[from], ctx.cwd, given.clone())
-        match batched {
-            .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
-            .None => {
-                if sheb_exe == "" { fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" } }
-                exe = sheb_exe.clone()
-                let all: Vec<str> = []
-                for x in sheb_head.clone() { all.push(x.clone()) }
-                for x in given.clone() { all.push(x.clone()) }
-                given = all
-            },
+    let gnu = args[0] == "timeout" && (own == 0 || !time_target(ctx, args.clone()))
+    if gnu {
+        // Git's GNU `timeout.exe`, with the words Bash gives it: options, a command not there and all.
+        exe = "${ctx.sh.unix}\\timeout.exe"
+        git = true
+        own = 0
+        from = 0
+        let tw = timeout_args(ctx.clone(), args.clone())
+        for a in tw[1..] { given.push(a.clone()) }
+    } else {
+        if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { git = of_git(ctx.sh, e); real = of_real(ctx.sh, e) }
+        if !(find_exe(lsh, args[from], ctx.cwd) is .Some(_)) && !(batch(lsh, args[from], ctx.cwd, []) is .Some(_)) {
+            match find_shebang(lsh, args[from].clone(), ctx.cwd) {
+                .Some((se, sh_head)) => { sheb_exe = se.clone(); sheb_head = sh_head.clone(); git = of_git(ctx.sh, se.clone()); real = of_real(ctx.sh, se.clone()) },
+                .None => {},
+            }
+        }
+        for a in args[from + 1..] {
+            if git { given.push(a.clone()); continue }
+            if real { given.push(bloody_arg(ctx, a)); continue }
+            let t = tmp_arg(ctx.sh.tmp, a)
+            if t != a { given.push(t) } else if as_given(a) is .Some(v) { given.push(v) } else if fast { given.push(quick_arg(a)) } else { fail Skip {} }
+        }
+        if find_exe(lsh, args[from], ctx.cwd) is .Some(e) { exe = e } else {
+            let batched = batch(lsh, args[from], ctx.cwd, given.clone())
+            match batched {
+                .Some(b) => { given = b; exe = shell_of_windows(ctx.sh) },
+                .None => {
+                    if sheb_exe == "" { fail Skip { why: "${args[from]}: there is no such program, or only Bash can start it" } }
+                    exe = sheb_exe.clone()
+                    let all: Vec<str> = []
+                    for x in sheb_head.clone() { all.push(x.clone()) }
+                    for x in given.clone() { all.push(x.clone()) }
+                    given = all
+                },
+            }
         }
     }
     if of_bloody(ctx.sh, exe) { g.bloody = true }
@@ -2266,6 +2333,13 @@ priv fn launch(ctx: Ctx, args: Vec<str>, env: Vec<str>, input: Input, s: Step, p
         let e = std.bytes.Bytes.new()
         std.sys.Fs.read_into("$log.err", mut e) catch { _ => {} }
         errs = std.sys.decode_utf8_lossy(std.bytes.Bytes.into_vec(move e))
+    }
+    // Git's timeout names itself by the path it was started with; Bash starts it as `timeout`.
+    if gnu {
+        let before = std.sys.decode_utf8_lossy(made.view_of().to_vec())
+        let fixed = fixed_time_name(before.clone())
+        if fixed != before { made = std.bytes.Bytes.new(); made.push_str(fixed) }
+        errs = fixed_time_name(errs.clone())
     }
     if late { code = 124; if !short { fail Skip { late: true } } }
 }

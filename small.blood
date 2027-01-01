@@ -195,6 +195,9 @@ pub fn where_now(ctx: Ctx) -> str needs { std.sys.Fs } fails { Skip } {
     }
     let p = ctx.cwd.replace("\\", "/")
     let b = std.bytes.of_str(p)
+    // A drive's root is `/c` to Bash, and `/` is where Git keeps its own.
+    if b.len() >= 2 && b.len() <= 3 && letter(b[0]) && b[1] == ':' && (b.len() == 2 || b[2] == '/') { return "/${std.text.ascii_lower_str(p[..1].clone())}" }
+    if std.text.ascii_lower_str(p.clone()) == std.text.ascii_lower_str(git_root(ctx)) { return "/" }
     if b.len() < 4 || !letter(b[0]) || b[1] != ':' || b[2] != '/' || p.contains("//") || dotted(p) || p.contains("~") || p.ends_with("/") || !std.bytes.is_ascii(b) { fail Skip { why: "pwd of an odd folder" } }
     // The real spelling of each part, and none that Git shows under another name, such as `/tmp`.
     let low = std.text.ascii_lower_str(p)

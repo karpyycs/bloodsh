@@ -277,6 +277,23 @@ def no_bash():
             check('strict: a command from a variable', r == ('got arg\nsecond hit\n', 'got arg\nsecond hit\n', '2:second hit\n'), r)
             r = call('git status --porcelain; echo rc=$?'); check('strict: git outside a repository', 'not a git repository' in r and r.rstrip().endswith('rc=128') and 'exit 199' not in r, r)
             r = call('ps aux | grep -v grep | head -2'); check('strict: ps runs', 'PID' in r and 'exit 199' not in r, r)
+            # Backticks, read-only `find` (Git's own where ours declines a form), `cd` in a compound chain,
+            # GNU `timeout`, and `python3` where only the Store alias is on PATH: none of them needs Bash.
+            r = (call('echo `echo hi`'), call('echo "`echo hi`"'), call("echo '`echo hi`'"), call('echo "\\`echo hi\\`"'), call('x=`echo hi`; echo "[$x]"'))
+            check('strict: backticks run, quoted ones do not', r == ('hi\n', 'hi\n', '`echo hi`\n', '`echo hi`\n', '[hi]\n'), r)
+            r = (call('cd "{}" && echo hi'.format(d)), call('cd /c && pwd'), call('cd -; echo rc=$?'), call('cd .. && echo up'))
+            check('strict: cd in compound chains', r == ('hi\n', '/c\n', '/usr/bin/bash: line 1: cd: OLDPWD not set\nrc=1\n', 'up\n'), r)
+            r = call('cd "{}" && python -c "print(3)" 2>&1 | tail -1 ; echo mid ; ls *.txt 2>&1 | head -2'.format(d)).replace('\r', '')
+            check('strict: a cd chain like the report', r == '3\nmid\na.txt\n', r)
+            r = (call('find "{}" -maxdepth 1 -name a.txt'.format(d)), call('find . -maxdepth 1 -type l; echo rc=$?'), call('find . -maxdepth 1 -name "a[.]txt" -printf "%f\\n"'))
+            check('strict: read-only find falls back to Git', r == (d + '/a.txt\n', 'rc=0\n', 'a.txt\n'), r)
+            for c in ('find . -name x -delete', 'find . -name x -exec sh -c "echo hi" ;', 'find . -name x -fprint out.txt'):
+                r = call(c); check(f'strict: mutating find stays refused: {c}'[:100], 'bloodsh (--strict-nobash): `find' in r and '[exit 199' in r, r)
+            r = (call('timeout -k 1 5 python -c "print(1)"'), call('cd "{}" && timeout -k 1 5 python -c "print(2)" 2>&1 | tail -2'.format(d)))
+            check('strict: GNU timeout runs what Bash runs', tuple(x.replace('\r', '') for x in r) == ('1\n', '2\n'), r)
+            if shutil.which('python') or shutil.which('python3'):
+                r = call('python3 -c "print(7)"'); check('strict: python3 runs the python that is there', r.replace('\r', '') == '7\n', r)
+            r = call('sleep 0.1 & wait'); check('strict: background & stays refused', 'a command in the background (&)' in r and '[exit 199' in r, r)
             # Forms ours declines, and read-only programs that speak on stderr, keep Git's own words
             # and exit code here instead of a refusal: there is no Bash to send them to.
             r = (call('grep -A2 foo a.txt nope 2>&1; echo $?'), call('grep -A2 foo nope; echo $?'), call("grep -P 'foo' a.txt; echo $?"), call('whoami /groups; echo $?'), call('sha256sum nope; echo $?'), call('sort nope; echo $?'))

@@ -10,16 +10,18 @@ struct Find {
     depth: u64 = 1_000
     least: u64 = 0
     zero: bool = false
-    /// `-print`, `-print0` or `-exec` is in there: nothing else prints.
+    /// `-print`, `-print0`, `-printf` or `-exec` is in there: nothing else prints.
     acts: bool = false
+    /// `-printf` says its own line ends, so none is added.
+    raw: bool = false
     run: Vec<str>
     /// `-exec ... \;`: once for each file.
     each: bool = false
     now: i64 = 0
 }
 
-/// A file as the tests see it, and what they said about it.
-struct Seen { path: str, shown: str, name: str, file: bool, dir: bool, print: bool = false, prune: bool = false, len: Option<u64> = .None, time: i64 = 0 }
+/// A file as the tests see it, and what they said about it. `fmt` is the `-printf` that printed it, if one did.
+struct Seen { path: str, shown: str, name: str, file: bool, dir: bool, print: bool = false, prune: bool = false, len: Option<u64> = .None, time: i64 = 0, fmt: str = "" }
 
 /// An error for one root or folder, after the names found before it (`at` of them).
 struct FindErr { at: u64, msg: str }
@@ -33,6 +35,151 @@ priv fn kind_code(path: str) -> u8 needs { std.sys.Fs } {
 priv fn holds_any(s: str, any: str) -> bool {
     for c in std.bytes.of_str(s) { if std.bytes.find_byte(any, 0, any.len(), c) < any.len() { return true } }
     false
+}
+
+/// How many bytes the character at `i` of `s` has (UTF-8).
+priv fn char_len(s: [u8], i: u64) -> u64 {
+    let n: u64 = 1
+    while i + n < s.len() && n < 4 && (s[i + n] & 0xC0u8) == 0x80u8 { n += 1 }
+    n
+}
+
+/// Whether `p` is a pattern this can read: `*`, `?`, `\x`, and `[...]` with `!` or `^`, ranges and a `]` first.
+/// A class holds ASCII only: anything else is Git's own find to read.
+priv fn glob_ok(p: [u8]) -> bool {
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '\\' { if i + 1 >= p.len() { return false }; i += 2; continue }
+        if c != '[' { i += 1; continue }
+        let k = i + 1
+        if k < p.len() && (p[k] == '!' || p[k] == '^') { k += 1 }
+        let seen = false
+        let closed = false
+        while k < p.len() {
+            let d = p[k]
+            if d == ']' && seen { closed = true; k += 1; break }
+            if d >= 128u8 { return false }
+            if k + 2 < p.len() && p[k + 1] == '-' && p[k + 2] != ']' {
+                if p[k + 2] >= 128u8 { return false }
+                k += 3
+                seen = true
+                continue
+            }
+            k += 1
+            seen = true
+        }
+        if !closed { return false }
+        i = k
+    }
+    true
+}
+
+/// Where `[...]` at `pi` in `p` ends, and whether it holds `s[si]`. `p` has been through `glob_ok`.
+priv fn class_at(p: [u8], pi: u64, s: [u8], si: u64) -> (u64, bool) {
+    let k = pi + 1
+    let neg = k < p.len() && (p[k] == '!' || p[k] == '^')
+    if neg { k += 1 }
+    let hit = false
+    let first = true
+    while k < p.len() {
+        if p[k] == ']' && !first { return (k + 1, hit != neg) }
+        first = false
+        if k + 2 < p.len() && p[k + 1] == '-' && p[k + 2] != ']' {
+            if s[si] >= p[k] && s[si] <= p[k + 2] { hit = true }
+            k += 3
+            continue
+        }
+        if p[k] == s[si] { hit = true }
+        k += 1
+    }
+    (pi, false)
+}
+
+/// Whether `s` fits the pattern `p`.
+priv fn fits_glob(p: [u8], s: [u8], pi: u64, si: u64) -> bool {
+    if pi >= p.len() { return si >= s.len() }
+    let c = p[pi]
+    if c == '*' {
+        let k = si
+        loop {
+            if fits_glob(p, s, pi + 1, k) { return true }
+            if k >= s.len() { return false }
+            k += char_len(s, k)
+        }
+    }
+    if si >= s.len() { return false }
+    if c == '?' { return fits_glob(p, s, pi + 1, si + char_len(s, si)) }
+    if c == '[' {
+        let (next, ok) = class_at(p, pi, s, si)
+        if !ok { return false }
+        return fits_glob(p, s, next, si + char_len(s, si))
+    }
+    if c == '\\' {
+        if pi + 1 >= p.len() { return false }
+        return p[pi + 1] == s[si] && fits_glob(p, s, pi + 2, si + 1)
+    }
+    c == s[si] && fits_glob(p, s, pi + 1, si + 1)
+}
+
+/// Whether `p` prints what a `-printf` may say here: `%p`, `%f`, `%h`, `%%`, and the escapes `\n`, `\t`, `\r`,
+/// `\\`. Anything else is Git's own find to read.
+priv fn printf_ok(p: [u8]) -> bool {
+    if p.len() == 0 { return false }
+    let i: u64 = 0
+    while i < p.len() {
+        let c = p[i]
+        if c == '%' {
+            if i + 1 >= p.len() { return false }
+            let d = p[i + 1]
+            if d != '%' && d != 'p' && d != 'f' && d != 'h' { return false }
+            i += 2
+            continue
+        }
+        if c == '\\' {
+            if i + 1 >= p.len() { return false }
+            let d = p[i + 1]
+            if d != 'n' && d != 't' && d != 'r' && d != '\\' { return false }
+            i += 2
+            continue
+        }
+        i += 1
+    }
+    true
+}
+
+/// The folder part of `shown` as `%h` prints it.
+priv fn head_of(shown: str) -> str {
+    let cut: i64 = -1
+    let b = std.bytes.of_str(shown.clone())
+    for i in 0..b.len() { if b[i] == '/' { cut = i.to_i64() } }
+    if cut < 0 { return "." }
+    shown[..cut.to_u64()].clone()
+}
+
+/// What one `-printf` line says of `s`.
+priv fn printf_text(s: Seen, fmt: str) -> str {
+    let out = ""
+    let b = std.bytes.of_str(fmt)
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == '%' {
+            let d = b[i + 1]
+            if d == '%' { out.push("%") } else if d == 'p' { out.push(s.shown.clone()) } else if d == 'f' { out.push(s.name.clone()) } else if d == 'h' { out.push(head_of(s.shown.clone())) }
+            i += 2
+            continue
+        }
+        if c == '\\' {
+            let d = b[i + 1]
+            out.push(match d { 'n' => "\n", 't' => "\t", 'r' => "\r", _ => "\\" })
+            i += 2
+            continue
+        }
+        out.push_byte(c)
+        i += 1
+    }
+    out
 }
 
 /// `+5`, `-5` or `5`
@@ -85,11 +232,25 @@ priv fn one_of(ctx: Ctx, a: Vec<str>, mut i: u64, mut f: Find, depth: u64, first
     let v = a[i].clone()
     i += 1
     match w {
-        "-type" => { if v != "f" && v != "d" { return .None }; .Some(Ask { op: v.byte(0), kids: [] }) },
-        "-name" => { if v.len() == 0 || holds_any(v, "[\\/") { return .None }; .Some(Ask { op: 'n', kids: [], glob: v }) },
-        "-iname" => { if v.len() == 0 || holds_any(v, "[\\/") || !std.bytes.is_ascii(std.bytes.of_str(v)) { return .None }; .Some(Ask { op: 'i', kids: [], glob: std.text.ascii_lower_str(v) }) },
-        "-path" | "-wholename" => { if v.len() == 0 || holds_any(v, "[\\") || (v.ends_with("/") && v != "/") { return .None }; .Some(Ask { op: 'p', kids: [], glob: v }) },
-        "-ipath" => { if v.len() == 0 || holds_any(v, "[\\") || v.ends_with("/") || !std.bytes.is_ascii(std.bytes.of_str(v)) { return .None }; .Some(Ask { op: 'P', kids: [], glob: std.text.ascii_lower_str(v) }) },
+        "-type" => {
+            let letters = ""
+            let ok = true
+            for t in v.split(",") { if t == "f" { letters.push("f") } else if t == "d" { letters.push("d") } else { ok = false } }
+            if !ok || letters.len() == 0 { return .None }
+            .Some(Ask { op: 'T', kids: [], glob: letters })
+        },
+        "-name" => { if v.len() == 0 || v.contains("/") || !glob_ok(std.bytes.of_str(v.clone())) { return .None }; .Some(Ask { op: 'n', kids: [], glob: v }) },
+        "-iname" => { if v.len() == 0 || v.contains("/") || !std.bytes.is_ascii(std.bytes.of_str(v.clone())) || !glob_ok(std.bytes.of_str(v.clone())) { return .None }; .Some(Ask { op: 'i', kids: [], glob: std.text.ascii_lower_str(v) }) },
+        "-path" | "-wholename" => { if v.len() == 0 || (v.ends_with("/") && v != "/") || !glob_ok(std.bytes.of_str(v.clone())) { return .None }; .Some(Ask { op: 'p', kids: [], glob: v }) },
+        "-ipath" => { if v.len() == 0 || v.ends_with("/") || !std.bytes.is_ascii(std.bytes.of_str(v.clone())) || !glob_ok(std.bytes.of_str(v.clone())) { return .None }; .Some(Ask { op: 'P', kids: [], glob: std.text.ascii_lower_str(v) }) },
+        "-printf" => {
+            if f.acts || !printf_ok(std.bytes.of_str(v.clone())) { return .None }
+            // `%f` and `%h` of a root with a `/` at its end are not these: Git's find prints that one.
+            for r in f.roots { if r == "/" || r.ends_with("/") { return .None } }
+            f.acts = true
+            f.raw = true
+            .Some(Ask { op: 'F', kids: [], glob: v })
+        },
         // Anywhere but in front the real one has a word to say about these.
         "-maxdepth" => { f.depth = number(v)?; if !first || depth > 0 { return .None }; .Some(Ask { op: '&', kids: [] }) },
         "-mindepth" => { f.least = number(v)?; if !first || depth > 0 { return .None }; .Some(Ask { op: '&', kids: [] }) },
@@ -171,11 +332,13 @@ priv fn passes(f: Find, a: Ask, mut s: Seen) -> bool needs { std.sys.Fs } fails 
         '!' => !passes(f, a.kids[0], mut s)?,
         'f' => s.file,
         'd' => s.dir,
-        'n' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(s.name)),
-        'i' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.name))),
-        'p' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(s.shown)),
-        'P' => matches(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.shown))),
+        'T' => { for c in std.bytes.of_str(a.glob) { if c == 'f' && s.file { return true }; if c == 'd' && s.dir { return true } }; false },
+        'n' => fits_glob(std.bytes.of_str(a.glob), std.bytes.of_str(s.name), 0, 0),
+        'i' => fits_glob(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.name)), 0, 0),
+        'p' => fits_glob(std.bytes.of_str(a.glob), std.bytes.of_str(s.shown), 0, 0),
+        'P' => fits_glob(std.bytes.of_str(a.glob), std.bytes.of_str(std.text.ascii_lower_str(s.shown)), 0, 0),
         'o' => { s.print = true; true },
+        'F' => { s.print = true; s.fmt = a.glob.clone(); true },
         'x' => { s.prune = true; true },
         'e' => false,
         _ => {
@@ -196,7 +359,9 @@ priv fn passes(f: Find, a: Ask, mut s: Seen) -> bool needs { std.sys.Fs } fails 
 priv fn meet(f: Find, mut s: Seen, deep: bool, mut found: Vec<str>) -> bool needs { std.sys.Fs } fails { Skip } {
     if !deep { return true }
     let yes = passes(f, f.ask, mut s)?
-    if if f.acts { s.print } else { yes } { found.push(s.shown.clone()) }
+    if if f.acts { s.print } else { yes } {
+        if s.fmt != "" { found.push(printf_text(s.clone(), s.fmt.clone())) } else { found.push(s.shown.clone()) }
+    }
     !s.prune
 }
 
@@ -224,10 +389,8 @@ priv fn missing_root_msg(ctx: Ctx, r: str, path: str) -> Option<str> needs { std
 }
 
 pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
-    let .Some(f) = find_args(ctx, args) else {
-        if !harmless(args) { fail Skip {} }
-        return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
-    }
+    // A form this does not read is `find_maybe`'s to give to Git's own find (in strict mode), or Bash's.
+    let .Some(f) = find_args(ctx, args) else { fail Skip {} }
     let found: Vec<str> = []
     let errs: Vec<FindErr> = []
     for r in f.roots {
@@ -240,8 +403,7 @@ pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: 
             if what_is(ctx, r)? == NO_FILE {
                 if quoted_name(ctx, r) is .Some(shown) { return trouble("find: $shown: $NO_FILE", 1) }
             }
-            if !harmless(args) { fail Skip {} }
-            return program(ctx, "${ctx.sh.unix}\\find.exe", args, input, .None, quiet, tag)?
+            fail Skip {}
         }
         if code == 0u8 {
             // A root that is not there is this root's error, not the whole search's.
@@ -274,13 +436,13 @@ pub fn find(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: 
         return o
     }
     let out = std.bytes.Bytes.new()
-    for p in found { out.push_str(p); out.push_byte(if f.zero { 0u8 } else { '\n' }) }
+    for p in found { out.push_str(p); if !f.raw { out.push_byte(if f.zero { 0u8 } else { '\n' }) } }
     if err_text == "" { return Out { data: move out, code: 0 } }
     let mix = ""
     let ei: u64 = 0
     for i in 0..found.len() {
         while ei < errs.len() && errs[ei].at == i { mix.push(errs[ei].msg); ei += 1 }
-        mix.push(found[i]); mix.push(if f.zero { "\u{0}" } else { "\n" })
+        mix.push(found[i]); if !f.raw { mix.push(if f.zero { "\u{0}" } else { "\n" }) }
     }
     while ei < errs.len() { mix.push(errs[ei].msg); ei += 1 }
     Out { data: move out, code: 1, err: err_text, mix }
