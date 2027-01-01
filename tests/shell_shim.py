@@ -300,11 +300,16 @@ def strict():
     SDK = '/' + d[0].lower() + d[2:].replace('\\', '/') + '/sp ace (x86)/winhttp.h'
     OK += [(['-c', c], None) for c in ('grep WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)/winhttp.h"', 'grep -rn WINHTTP_PROTOCOL_FLAG_HTTP2 "sp ace (x86)"', 'grep WINHTTP_PROTOCOL_FLAG_HTTP2 "' + SDK + '"', 'find "no such dir" -name x; echo rc=$?', 'find "no such dir/sub" -name x 2>/dev/null; echo rc=$?')]
     # Our own shell stands for Bash there.
-    OK += [(['-c', c], None) for c in ('bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
+    OK += [(['-c', c], None) for c in ('echo a b; echo "$_"', 'echo a b; echo "$_" "$_"', 'echo a b; x=1; echo "$_"', 'echo a b; echo c | cat; echo "$_"', 'echo a b; (echo c d); echo "$_"', 'echo a b; f() { echo "in=$_"; }; f hi; echo "out=$_"', 'echo "[$_]"',
+          'echo "[$ENV][$PAGER][$EDITOR][$PS1][$PS2][$USER][$MSYS][$COMPUTERNAME][$OPTERR][$TERM]"',
+          "echo $'a\\'b'{1,2}", "echo 'function a$(x)'{1,2}", "echo '`foo`'{1,2}",
+          'powershell -NoProfile -Command "Write-Output \\"ps:$_.Name\\""', 'powershell -NoProfile -Command "Write-Output \\"env:$ENV:PATH\\""',
+          'bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
     NO = {'echo "${"': '${"', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
           'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash',
+          'echo $RANDOM': 'the variable RANDOM', 'echo $SRANDOM': 'the variable SRANDOM', 'echo $HISTCMD': 'the variable HISTCMD', 'echo ${COMP_WORDS[0]}': 'the variable COMP_WORDS',
           'python -c "print(1)" | while read -r b; do echo "[$b]"; break; done': 'python before something that may stop early',
           'while true; do echo a; done | head -1': 'a loop that writes or starts programs in front of a |'}
     # Made before anything is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
@@ -341,8 +346,28 @@ def strict():
     for c in (f'git -C {repo_unix} status --short; echo rc=$?', 'git -C . status --short; echo rc=$?'):
         mine.append((c, {}, os.path.join(top, 'git-sh'), run(BASH, ['-c', c], cwd=os.path.join(top, 'git-sh'))))
     # An ordinary variable from outside stands as it is, with no Bash behind to change it (#30).
-    for c, e in (('echo "NODE=$CUSTOM_TEST_VAR"', {'CUSTOM_TEST_VAR': 'hello123'}), ("printf '%s\\n' \"$CUSTOM_TEST_VAR\"", {'CUSTOM_TEST_VAR': 'hello123'}), ('echo "[$Custom_Test_Var]"', {'Custom_Test_Var': 'mixed'})):
+    for c, e in (
+        ('echo "NODE=$CUSTOM_TEST_VAR"', {'CUSTOM_TEST_VAR': 'hello123'}),
+        ("printf '%s\\n' \"$CUSTOM_TEST_VAR\"", {'CUSTOM_TEST_VAR': 'hello123'}),
+        ('echo "[$Custom_Test_Var]"', {'Custom_Test_Var': 'mixed'}),
+        ('echo "[$ENV][$PAGER][$EDITOR][$COMPUTERNAME][$GIT_FOO][$GREP_FOO][$AWK_FOO][$RIPGREP_FOO][$MSYS2_FOO][$LS_FOO][$OPT_FOO][$HIST_FOO][$USER][$MSYS][$TERM][$PS1][$PS2]"',
+         {'ENV': 'e1', 'PAGER': 'p1', 'EDITOR': 'ed1', 'COMPUTERNAME': 'pc1', 'GIT_FOO': 'g1', 'GREP_FOO': 'gr1', 'AWK_FOO': 'a1', 'RIPGREP_FOO': 'r1', 'MSYS2_FOO': 'm2', 'LS_FOO': 'l1', 'OPT_FOO': 'o1', 'HIST_FOO': 'h1', 'USER': 'u1', 'MSYS': 'ms1', 'TERM': 'dumb', 'PS1': 'p1', 'PS2': 'p2'}),
+        ('echo "[$_]"', {'_': 'preset'}),
+        ('echo "[$TERM]"', {'TERM': 'dumb'}),
+        ('echo "[$TERM]"', {'TERM': ''}),
+        ('echo "[$OPTERR]"', {'OPTERR': '0'}),
+    ):
         mine.append((c, e, None, run(BASH, ['-c', c], env=e)))
+    if shutil.which('node'):
+        d_unix = '/' + d[0].lower() + d[2:].replace('\\', '/')
+        for c in (
+            f"""cd {d_unix} && node -e 'const s = "function a$(x) `tpl`"; console.log(s)'""",
+            """node -e 'const p = ["function RY(", "function Qvt(", "function a$("]; console.log(p.join("|"))'""",
+            """node -e 'const s = '\\''function a$(x)'\\''; console.log(s)'""",
+            """node -e 'const s = "'"'function a$(x)'"'"; console.log(s)'""",
+            """node -e 'const re = /function a\\$\\(/; const b = `x ${1}`; console.log(re.source, b)'""",
+        ):
+            mine.append((c, {}, None, run(BASH, ['-c', c])))
     # Outside a repository `git` itself says so (128), here as in Git Bash (#30).
     plain = os.path.join(d, 'plain'); os.makedirs(plain)
     for c in ('git status --porcelain; echo rc=$?', 'git rev-parse --git-dir; echo rc=$?'):

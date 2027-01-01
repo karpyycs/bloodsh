@@ -942,6 +942,16 @@ pub fn may_set(name: str) -> bool {
     true
 }
 
+/// Names whose value can be read natively (from shell state, special rules, or inherited environment).
+/// Only truly dynamic, Bash-synthesized, or locale-sensitive names stay refused.
+pub fn may_read_var(name: str) -> bool {
+    if name.len() == 0 { return false }
+    for w in ["IFS", "PATH", "PWD", "OLDPWD", "HOME", "LANG", "LANGUAGE", "TZ", "RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "SHELL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "PIPESTATUS", "FUNCNAME", "SHELLOPTS", "HISTCMD"] { if name == w { return false } }
+    if name == "BLOODSH_EXE" { return true }
+    for w in ["BASH", "LC_", "COMP_", "EPOCH", "BLOODSH"] { if name.starts_with(w) { return false } }
+    true
+}
+
 priv fn hex_digit(c: u8) -> Option<u64> {
     if c >= '0' && c <= '9' { .Some((c - '0').to_u64()) } else if c >= 'a' && c <= 'f' { .Some((c - 'a').to_u64() + 10) } else if c >= 'A' && c <= 'F' { .Some((c - 'A').to_u64() + 10) } else { .None }
 }
@@ -1013,7 +1023,7 @@ priv fn words_of(b: [u8], mut p: Pos, mut out: Vec<Word>, depth: u64) fails { Sk
     let n = name_at(raw, 0).len()
     if n > 0 && byte(raw, n) == '=' && std.bytes.find_byte(raw, 0, raw.len(), '~') < raw.len() { fail Skip { why: "tilde expansion in an assignment" } }
     if !any { out.push(w); return }
-    if std.bytes.find_byte(raw, 0, raw.len(), '`') < raw.len() || std.bytes.find(raw, 0, raw.len(), b"$(") < raw.len() || std.bytes.find_byte(raw, 0, raw.len(), '\n') < raw.len() { fail Skip { why: "brace expansion of this kind" } }
+    if brace_blocked(raw) { fail Skip { why: "brace expansion of this kind" } }
     // A `{` that opens no expansion stands as written in Bash (`x\${y`, `{a,b`, `a{}b{c,d}`): braces() already
     // leaves those be and expands only a `{a,b}` or `{1..9}` that is really there.
     for t in braces(raw, 0)? {
@@ -1025,11 +1035,40 @@ priv fn words_of(b: [u8], mut p: Pos, mut out: Vec<Word>, depth: u64) fails { Sk
     }
 }
 
+/// Whether `raw` has a backtick, `$(`, or newline outside single quotes / ANSI-C `$'...'` / backslash escapes.
+priv fn brace_blocked(raw: [u8]) -> bool {
+    let i: u64 = 0
+    while i < raw.len() {
+        let c = raw[i]
+        if c == '\\' { i += 2; continue }
+        if c == '\'' { i = std.bytes.find_byte(raw, i + 1, raw.len(), '\'') + 1; continue }
+        if c == '$' && byte(raw, i + 1) == '\'' { i = past(raw, i); continue }
+        if c == '"' {
+            let k = i + 1
+            while k < raw.len() && raw[k] != '"' {
+                if raw[k] == '\\' { k += 2; continue }
+                if raw[k] == '`' || raw[k] == '\n' || (raw[k] == '$' && byte(raw, k + 1) == '(') { return true }
+                k += 1
+            }
+            i = k + 1
+            continue
+        }
+        if c == '`' || c == '\n' || (c == '$' && byte(raw, i + 1) == '(') { return true }
+        i += 1
+    }
+    false
+}
+
 /// Past what stands at `i`: quoted text, `${...}` or one byte.
 priv fn past(b: [u8], i: u64) -> u64 {
     let c = b[i]
     if c == '\\' { return i + 2 }
     if c == '\'' { return std.bytes.find_byte(b, i + 1, b.len(), '\'') + 1 }
+    if c == '$' && byte(b, i + 1) == '\'' {
+        let k = i + 2
+        while k < b.len() && b[k] != '\'' { k += if b[k] == '\\' { 2 } else { 1 } }
+        return k + 1
+    }
     if c == '"' {
         let k = i + 1
         while k < b.len() && b[k] != '"' { k += if b[k] == '\\' { 2 } else { 1 } }
@@ -1203,7 +1242,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
             let of = name_at(b, at + 1)
             let e = at + 1 + of.len()
             if of != "" && byte(b, e) == '[' && (byte(b, e + 1) == '@' || byte(b, e + 1) == '*') && byte(b, e + 2) == ']' && byte(b, e + 3) == '}' {
-                if !may_set(of) && !a_list(of) { fail Skip { why: "the variable $of" } }
+                if !may_read_var(of) && !a_list(of) { fail Skip { why: "the variable $of" } }
                 p.i = e + 4
                 w.bits.push(.List { name: of, star: b[e + 1] == '*', live, from: "!", count: "" })
                 return
@@ -1212,7 +1251,7 @@ priv fn dollar(b: [u8], mut p: Pos, mut w: Word, live: bool, depth: u64) fails {
         p.i += name.len() + if size { 3 } else { 2 }
         if name.len() == 0 { fail Skip { why: "$${${here_is(b, at)}" } }
         if byte(b, p.i) == '[' {
-            if !may_set(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
+            if !may_read_var(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
             let c = byte(b, p.i + 1)
             if (c == '@' || c == '*') && byte(b, p.i + 2) == ']' {
                 let end = byte(b, p.i + 3)
