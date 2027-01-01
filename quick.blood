@@ -118,6 +118,8 @@ struct State {
     /// See `Shell.far`: for `cwd` and for `old`.
     far: bool = false
     far_old: bool = false
+    /// Last expanded argument of the previous simple command (or `""` after a pure assignment), for `$_`.
+    last_arg: Option<str> = .None
     /// For what Bash says itself: how many lines stand above `text`, the file it is from, and whether it is in `$(...)`.
     above: u64 = 0
     from: str = ""
@@ -544,7 +546,7 @@ priv fn run_list(ctx: Ctx, list: Vec<Chain>, mut st: State, mut input: Input, ta
                 let s: Vec<str> = []
                 uses([list[to].clone()], mut r, mut s)
                 let code = false
-                for x in r { if x == "?" { code = true } }
+                for x in r { if x == "?" || x == "_" { code = true } }
                 if code || share(r, sets) || share(s, sets) || share(s, reads) { break }
                 for x in r { reads.push(x.clone()) }
                 for x in s { sets.push(x.clone()) }
@@ -590,6 +592,7 @@ priv fn keep_set(mut st: State, from: State) {
         }
     }
     for n in from.dirty { if raw_value(from, n) is .Some(v) { set_raw(mut st, n, v) } }
+    if has(from.dirty, "_") { st.last_arg = from.last_arg.clone(); if !has(st.dirty, "_") { st.dirty.push("_") } }
     for n in from.shared { if !has(st.shared, n) { st.shared.push(n.clone()) } }
     st.errs.push(from.errs)
 }
@@ -1060,6 +1063,7 @@ priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag:
     let args_before = st.args.clone()
     let saved_before = st.saved.clone()
     let loops = st.loops
+    let last_before = st.last_arg.clone()
     let at_before = (st.text.clone(), st.above, st.from.clone())
     st.text = f.whole.clone()
     st.above = f.above
@@ -1083,6 +1087,7 @@ priv fn call_own(ctx: Ctx, args: Vec<str>, mut st: State, mut input: Input, tag:
     st.saved = saved_before
     st.args = args_before
     st.loops = loops
+    st.last_arg = last_before
     st.text = at_before.0
     st.above = at_before.1
     st.from = at_before.2
@@ -1924,6 +1929,7 @@ priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sort
             if s.shared && !has(st.shared, w.name) { st.shared.push(w.name.clone()) }
         }
         if !ran || s.shared || s.own { st.code = 0 }
+        if !s.shared && !s.own { set_last_arg(mut st, "") }
         flush_early(mut st, mut out)
         return
     }
@@ -1938,8 +1944,10 @@ priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sort
     if s.call {
         if s.sets.len() > 0 { fail Skip {} }
         call_own(ctx, args, mut st, mut input, tag, mut out)?
+        set_last_arg(mut st, args[args.len() - 1].clone())
         return
     }
+    set_last_arg(mut st, args[args.len() - 1].clone())
     if st.expands && has(st.aliases, args[0]) { fail Skip { why: "aliases" } }
     if st.funcs.len() > 0 && (args[0] == "command" || args[0] == "which") { for f in st.funcs { if has(args, f.name) { fail Skip { why: "${args[0]} of a function" } } } }
     // These may look at what was exported, or start a program that does.
@@ -2333,7 +2341,7 @@ priv fn put_item(mut all: Vec<str>, n: i64, v: str) fails { Skip } {
 /// The items of an array, or of what is one if asked like that. None if there is no such variable.
 priv fn items_now(ctx: Ctx, st: State, name: str) -> Option<Vec<str>> needs { std.sys.Fs, Info } fails { Skip } {
     if name == "BASH_VERSINFO" { let v = bash_version(ctx.sh) ?? fail Skip { why: "the variable $name" }; return .Some(v.1.split(" ")) }
-    if !may_set(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
+    if !may_read_var(name) && !a_list(name) { fail Skip { why: "the variable $name" } }
     if raw_value(st, name) is .Some(v) {
         if v == NO_VALUE { return .None }
         return .Some(if is_list(v) { items_in(v) } else { [v] })
@@ -2406,6 +2414,11 @@ priv fn raw_value(st: State, name: str) -> Option<str> {
     .None
 }
 
+priv fn set_last_arg(mut st: State, move v: str) {
+    st.last_arg = .Some(v)
+    if !has(st.dirty, "_") { st.dirty.push("_") }
+}
+
 priv fn set_raw(mut st: State, name: str, move v: str) {
     let known_dirty = false
     for n in st.dirty { if n == name { known_dirty = true } }
@@ -2455,6 +2468,39 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     if name == "BASH_REMATCH" { return .None }
     if name == "BASH_SOURCE" { return .None }
     if name == "OPTIND" { return .Some(value(st, name) ?? "1") }
+    if name == "OPTERR" { return .Some(value(st, name) ?? "1") }
+    if name == "_" {
+        if st.last_arg is .Some(v) { return .Some(v.clone()) }
+        let had_env: Option<str> = .None
+        let clash = false
+        for e in ctx.sh.direct {
+            if e.starts_with("_=") { if had_env is .None { had_env = .Some(e[2..].clone()) } } else if e.starts_with("BASH_ENV=") { clash = true }
+        }
+        if clash && !(ctx.sh.strict || ctx.sh.nobash) { fail Skip { why: "the variable $name from outside" } }
+        if had_env is .Some(v) { return .Some(v) }
+        if ctx.sh.client == 0 && !ctx.sh.strict { fail Skip {} }
+        return .Some("/usr/bin/bash")
+    }
+    if name == "TERM" {
+        let had_env: Option<str> = .None
+        let clash = false
+        for e in ctx.sh.direct {
+            let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')
+            let k = e[..n].clone()
+            let ku = std.text.ascii_upper_str(k.clone())
+            if k == "TERM" { if had_env is .None { had_env = .Some(e[n + 1..].clone()) } } else if ku == "BASH_ENV" || ku == "TERM" { clash = true }
+        }
+        if clash && !(ctx.sh.strict || ctx.sh.nobash) { fail Skip { why: "the variable $name from outside" } }
+        return .Some(had_env ?? "xterm-256color")
+    }
+    if name == "PS1" || name == "PS2" {
+        if !(ctx.sh.strict || ctx.sh.nobash) {
+            for e in ctx.sh.direct {
+                if std.text.ascii_upper_str(e.split("=")[0].clone()) == "BASH_ENV" { fail Skip { why: "the variable $name from outside" } }
+            }
+        }
+        return .None
+    }
     if name.starts_with("BLOODSH_") && name != "BLOODSH_EXE" {
         // Only the caller sets them, and they are shown as they are. `direct` has none of our own.
         // Outside strict mode a `BASH_ENV` in the environment, or the same name in another case, is Bash's to
@@ -2470,7 +2516,7 @@ priv fn look(ctx: Ctx, st: State, name: str) -> Option<str> needs { std.sys.Fs, 
     // Windows variables Bash itself shows as they stand, and TEMP/TMP/TMPDIR, which it shows as Unix paths:
     // both are known exactly, so neither is Bash's to say.
     let ext = has(["LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMFILES", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "USERNAME", "OS", "TEMP", "TMP", "TMPDIR"], std.text.ascii_upper_str(name))
-    if !may_set(name) && !ext { fail Skip { why: "the variable $name" } }
+    if !may_read_var(name) && !ext { fail Skip { why: "the variable $name" } }
     let up = std.text.ascii_upper_str(name)
     for e in ctx.sh.direct {
         let n = std.bytes.find_byte(std.bytes.of_str(e), 0, e.len(), '=')

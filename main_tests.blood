@@ -134,6 +134,43 @@ test "a Windows path without quotes keeps its folders" {
     assert windows_paths("grep 'a:\\b' f; echo a:\\\\b x\\:\\y") == "grep 'a:\\b' f; echo a:\\\\b x\\:\\y"
     assert windows_paths("cat <<E\nC:\\a\nE") == "cat <<E\nC:\\a\nE"
     assert windows_paths("X=C:\\a\\b sh x") == "X=C:/a/b sh x"
+    // ANSI-C `$'...'` handles `\'` and `\\` without inverting quote tracking.
+    assert windows_paths("cd C:\\Windows && echo $$'a\\'b' 'C:\\keep'") == "cd C:/Windows && echo $$'a\\'b' 'C:\\keep'"
+    assert windows_paths("cd C:\\Windows && echo $$'a\\'b' C:\\Windows") == "cd C:/Windows && echo $$'a\\'b' C:/Windows"
+    assert windows_paths("echo $$'a\\\\' 'C:\\keep' C:\\Windows") == "echo $$'a\\\\' 'C:\\keep' C:/Windows"
+    assert windows_paths("echo $$'a\\\\\\'b' C:\\Windows 'D:\\keep'") == "echo $$'a\\\\\\'b' C:/Windows 'D:\\keep'"
+    assert windows_paths("echo \\$$'C:\\keep' C:\\Windows") == "echo \\$$'C:\\keep' C:/Windows"
+}
+
+test "parse handles single-quoted $(), backticks, escaped quotes, and ANSI-C braces" {
+    let a = parse("node -e 'const s = \"function a$$(x) `tpl`\"; console.log(s)'")?
+    assert a.len() == 1 && a[0].pipes[0].steps[0].words.len() == 3
+    let b = parse("node -e 'const s = '\\''function a$$(x)'\\''; console.log(s)'")?
+    assert b.len() == 1 && b[0].pipes[0].steps[0].words.len() == 3
+    let c = parse("node -e 'const s = \"'\"'function a$$(x)'\"'\"; console.log(s)'")?
+    assert c.len() == 1 && c[0].pipes[0].steps[0].words.len() == 3
+    let d = parse("node -e 'const re = /function a\\$$\\(/; const b = `x $${1}`; console.log(re.source, b)'")?
+    assert d.len() == 1 && d[0].pipes[0].steps[0].words.len() == 3
+    // `$'...'` with `\'` before `{1,2}` expands both words instead of leaving `{1,2}` literal.
+    let e = parse("echo $$'a\\'b'{1,2}")?
+    assert e[0].pipes[0].steps[0].words.len() == 3
+    // Quoted `$(` and backticks do not block brace expansion in the same word.
+    let f = parse("echo 'function a$$(x)'{1,2}")?
+    assert f[0].pipes[0].steps[0].words.len() == 3
+    let g = parse("echo '`foo`'{1,2}")?
+    assert g[0].pipes[0].steps[0].words.len() == 3
+}
+
+test "may_read_var allows ordinary env vars while may_set stays strict" {
+    for v in ["ENV", "PAGER", "EDITOR", "CDPATH", "COLUMNS", "LINES", "PS1", "PS2", "TIMEFORMAT", "GLOBIGNORE", "EXECIGNORE", "FIGNORE", "POSIXLY_CORRECT", "MSYS", "MSYSTEM", "USER", "TERM", "COMPUTERNAME", "OPT_FOO", "HISTFILE", "HISTSIZE", "GREP_OPTIONS", "GIT_DIR", "AWKPATH", "RIPGREP_CONFIG_PATH", "MSYS2_ARG_CONV_EXCL", "LS_COLORS"] {
+        assert !may_set(v)
+        assert may_read_var(v)
+    }
+    for v in ["RANDOM", "SRANDOM", "SECONDS", "LINENO", "UID", "EUID", "PPID", "SHLVL", "HOSTNAME", "HOSTTYPE", "OSTYPE", "MACHTYPE", "GROUPS", "DIRSTACK", "FUNCNAME", "SHELLOPTS", "HISTCMD", "COMP_WORDS", "EPOCHSECONDS", "EPOCHREALTIME", "BASHPID", "BASH_COMMAND", "IFS", "OLDPWD", "LANG", "LANGUAGE", "TZ", "LC_ALL"] {
+        assert !may_set(v)
+        assert !may_read_var(v)
+    }
+    assert !may_set("_")
 }
 
 test "a batch shares its room" {
