@@ -134,6 +134,15 @@ pub fn current(p: Pack) -> bool needs { std.sys.Env, std.sys.Fs } {
             if now != p.get(f) { return false }
         }
     }
+    for a in apps() {
+        if a.name == "opencode" {
+            let file = opencode_plugin(a)
+            if exists(file) {
+                let now = std.sys.Fs.read(file) catch { _ => [] }
+                if now != p.get("opencode/plugin.js") { return false }
+            }
+        }
+    }
     true
 }
 
@@ -168,6 +177,7 @@ pub fn install(a: App, p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { O
         rule = "---\ntrigger: always_on\ndescription: \"Run shell commands with bloodsh.\"\n---\n\n$rule"
     }
     if a.skill() { write("$dir\\skills\\bloodsh\\SKILL.md", p.get("agent/skill/SKILL.md"))? }
+    if a.name == "opencode" { write(opencode_plugin(a), p.get("opencode/plugin.js"))? }
     if a.rule() is .Some(path) {
         let old = read_text(path) catch { _ => "" }
         write(path, std.bytes.of_str(if a.own_rule { rule } else { with_block(old, MARK_BEGIN, MARK_END, rule) }))?
@@ -180,6 +190,10 @@ pub fn remove(a: App) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     for f in a.files() { if exists(f) { save(f, edit(a, f, false)?)? } }
     if a.rule() is .Some(path) && exists(path) { save(path, if a.own_rule { "" } else { line_end(without_block(read_text(path)?, MARK_BEGIN, MARK_END)) })? }
     if a.skill() { clear("$dir\\skills\\bloodsh") }
+    if a.name == "opencode" {
+        let plugin = opencode_plugin(a)
+        if exists(plugin) { std.sys.Fs.remove(plugin) catch { _ => {} } }
+    }
     clean_up()
 }
 
@@ -216,6 +230,9 @@ fn on_path(add: bool) needs { Win, std.sys.Env } {
 }
 
 fn App.skill(a: App) -> bool { a.name == "opencode" || a.name == "Antigravity" }
+
+/// OpenCode's plugin for bloodsh, in the folder it discovers plugins from.
+fn opencode_plugin(a: App) -> str needs { std.sys.Env, std.sys.Fs } { "${a.folder()}\\plugins\\bloodsh.js" }
 
 fn App.rule(a: App) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if a.rule_file == "" { return .None }
@@ -450,7 +467,7 @@ fn put_files(p: Pack) needs { Win, std.sys.Env, std.sys.Fs } fails { Oops } {
     let all = p.files.clone()
     all.push((SHIM, p.get("bloodsh-sh.exe")))
     for f in all {
-        if f.0 == "version" || f.0.starts_with("agent/") || (f.0.starts_with("dsh/") && !dsh_used()) { continue }
+        if f.0 == "version" || f.0.starts_with("agent/") || f.0.starts_with("opencode/") || (f.0.starts_with("dsh/") && !dsh_used()) { continue }
         let path = "$to\\${f.0.replace("/", "\\")}"
         if exists(path) {
             let same = (std.sys.Fs.read(path) catch { _ => [] }) == f.1

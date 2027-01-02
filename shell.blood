@@ -62,6 +62,12 @@ pub struct Shell {
     pub bloody: bool = false
     /// The folder with them, beside bloodsh.exe. Empty when there are none.
     pub tools: str = ""
+    /// The Git folder and the bin subfolder that `env` puts first in PATH, kept to rebuild `env` for another caller.
+    pub git_root: str = ""
+    pub msys: str = ""
+    /// For a caller whose variables differ only in what no Shell depends on: the variables the warm Bash pool was
+    /// started with.
+    pub warm: Vec<str> = []
 }
 
 /// One command to run.
@@ -169,18 +175,12 @@ priv fn text_after(b: [u8], mark: str) -> Option<str> {
     .Some(std.sys.decode_utf8_lossy(b[from..to].to_vec()))
 }
 
-/// Bash with these variables. `raw` is for `raw.blood`: then nothing of ours is in it but the tools behind
-/// all others in PATH, and it has all that Git's launcher sets.
-pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, std.sys.Process } {
-    let .Some(git) = find_git(vars) else { return .None }
-    let sys = "mingw64"
-    for s in ["ucrt64", "mingw64", "clangarm64"] {
-        let found = std.sys.Fs.exists("$git\\$s\\bin") catch { _ => false }
-        if found { sys = s.clone(); break }
-    }
+/// The `env` and `direct` of `sh` for one caller's variables. `sh` already has what PATH decides: this only lays
+/// the caller's variables over it, so a cache hit never scans PATH or touches the disk.
+priv fn env_for(sh: Shell, vars: Vec<str>) -> (Vec<str>, Vec<str>) needs { std.sys.Fs } {
     let env: Vec<str> = []
     let path = ""
-    for e in vars {
+    for e in vars.clone() {
         // `=C:=C:\\x` is Windows' own.
         let at = e.find("=") catch { _ => continue }
         if at == 0 { continue }
@@ -191,42 +191,65 @@ pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, 
         if upper == "BLOOD_THREADS" && value == "16" { continue }
         if upper == "PATH" { path = value } else if upper != "MSYSTEM" && upper != "PWD" && upper != "OLDPWD" {
             // A script that starts `$$SHELL` means Bash, not us.
-            env.push(if raw && upper == "SHELL" && (is_ours(value) || is_shim(value)) { "$key=/usr/bin/bash" } else { "$key=$value" })
+            env.push(if sh.raw && upper == "SHELL" && (is_ours(value.clone()) || is_shim(value.clone())) { "$key=/usr/bin/bash" } else { "$key=$value" })
         }
+    }
+    let mine = ""
+    if sh.raw {
+        mine = "${of_vars(vars.clone(), "HOME") ?? of_vars(vars.clone(), "USERPROFILE") ?? ""}\\bin;"
+        if mine == "\\bin;" { mine = "" }
+        if of_vars(vars.clone(), "PLINK_PROTOCOL") is .None { env.push("PLINK_PROTOCOL=ssh") }
+        if of_vars(vars.clone(), "EXEPATH") is .None { env.push("EXEPATH=${sh.git_root}\\bin") }
+    }
+    env.push("PATH=${sh.git_root}\\${sh.msys}\\bin;${sh.git_root}\\usr\\bin;$mine$path;${sh.tools}")
+    let direct = env.clone()
+    direct.push("MSYSTEM=${std.text.ascii_upper_str(sh.msys.clone())}")
+    // `off` is what the tests compare with: nothing of ours in it.
+    if sh.rg.len() > 0 && sh.mode != "off" && !sh.raw {
+        env.push("BLOODSH_RG=${sh.rg}")
+        env.push("BASH_FUNC_grep%%=$GREP")
+    }
+    env.push("MSYSTEM=${std.text.ascii_upper_str(sh.msys.clone())}")
+    // Bash sets this one for its programs.
+    if of_vars(vars.clone(), "HOME") is .None { if of_vars(vars.clone(), "USERPROFILE") is .Some(p) { direct.push("HOME=$p") } }
+    if sh.raw { for i in 0..direct.len() { if direct[i] == "SHELL=/usr/bin/bash" { direct[i] = "SHELL=${sh.git_root}\\usr\\bin\\bash.exe" } } }
+    (env, direct)
+}
+
+/// Bash with these variables. `raw` is for `raw.blood`: then nothing of ours is in it but the tools behind
+/// all others in PATH, and it has all that Git's launcher sets.
+pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(git) = find_git(vars.clone()) else { return .None }
+    let sys = "mingw64"
+    for s in ["ucrt64", "mingw64", "clangarm64"] {
+        let found = std.sys.Fs.exists("$git\\$s\\bin") catch { _ => false }
+        if found { sys = s.clone(); break }
+    }
+    let path = ""
+    for e in vars.clone() {
+        let at = e.find("=") catch { _ => continue }
+        if at == 0 { continue }
+        let upper = std.text.ascii_upper_str(e[..at].clone())
+        if upper == "PATH" { path = e[at + 1..].clone() }
     }
     // The bundled `rg` comes last, so one you installed yourself wins.
     let tools = "${folder(std.sys.Process.self_path()?)}\\tools" catch { _ => "" }
-    let mine = ""
-    if raw {
-        mine = "${of_vars(vars, "HOME") ?? of_vars(vars, "USERPROFILE") ?? ""}\\bin;"
-        if mine == "\\bin;" { mine = "" }
-        if of_vars(vars, "PLINK_PROTOCOL") is .None { env.push("PLINK_PROTOCOL=ssh") }
-        if of_vars(vars, "EXEPATH") is .None { env.push("EXEPATH=$git\\bin") }
-    }
-    env.push("PATH=$git\\$sys\\bin;$git\\usr\\bin;$mine$path;$tools")
     let rg = "$tools\\rg.exe"
-    let direct = env.clone()
-    direct.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
     let own_rg = false
     for dir in path.split(";") { if dir.len() > 0 && (std.sys.Fs.exists("$dir\\rg.exe") catch { _ => false }) { own_rg = true } }
     if !(std.sys.Fs.exists(rg) catch { _ => false }) { rg = "" }
     let awk = "$tools\\awk.exe"
     if !(std.sys.Fs.exists(awk) catch { _ => false }) { awk = "" }
-    let plain = (of_vars(vars, "BLOODSH_PLAIN") ?? "") == "1"
-    let mode = of_vars(vars, "BLOODSH_QUICK") ?? ""
-    // `off` is what the tests compare with: nothing of ours in it.
-    if rg.len() > 0 && mode != "off" && !raw {
-        env.push("BLOODSH_RG=$rg")
-        env.push("BASH_FUNC_grep%%=$GREP")
-    }
-    env.push("MSYSTEM=${std.text.ascii_upper_str(sys)}")
-    // Bash sets this one for its programs.
-    if of_vars(vars, "HOME") is .None { if of_vars(vars, "USERPROFILE") is .Some(p) { direct.push("HOME=$p") } }
-    if raw { for i in 0..direct.len() { if direct[i] == "SHELL=/usr/bin/bash" { direct[i] = "SHELL=$git\\usr\\bin\\bash.exe" } } }
-    let base = of_vars(vars, "TEMP") ?? "C:\\Windows\\Temp"
+    let plain = (of_vars(vars.clone(), "BLOODSH_PLAIN") ?? "") == "1"
+    let mode = of_vars(vars.clone(), "BLOODSH_QUICK") ?? ""
+    let base = of_vars(vars.clone(), "TEMP") ?? "C:\\Windows\\Temp"
     let tmp = "$base\\bloodsh"
     std.sys.Fs.make_dir_all(tmp) catch { _ => return .None }
-    .Some(Shell { bash: "$git\\usr\\bin\\bash.exe", env, tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct, mode, plain, raw, tools })
+    let sh = Shell { bash: "$git\\usr\\bin\\bash.exe", env: [], tmp, pid: std.sys.Process.pid(), unix: "$git\\usr\\bin", git: "$git\\$sys\\bin\\git.exe", rg, awk, own_rg, direct: [], mode, plain, raw, tools, git_root: git, msys: sys }
+    let (env, direct) = env_for(sh.clone(), vars)
+    sh.env = env
+    sh.direct = direct
+    .Some(sh)
 }
 
 /// `sh` with the bundled Blood tools first in PATH, for `--bloody`: `jq` and friends are found there
@@ -234,10 +257,11 @@ pub fn shell_of(vars: Vec<str>, raw: bool) -> Option<Shell> needs { std.sys.Fs, 
 pub fn bloody_first(sh: Shell) -> Shell {
     let more = sh.clone()
     if more.tools == "" { return more }
-    for list in 0..2 {
-        let vars = if list == 0 { more.env.clone() } else { more.direct.clone() }
+    for list in 0..3 {
+        let vars = if list == 0 { more.env.clone() } else if list == 1 { more.direct.clone() } else { more.warm.clone() }
+        if list == 2 && vars.len() == 0 { continue }
         for i in 0..vars.len() { if vars[i].starts_with("PATH=") { vars[i] = "PATH=${more.tools}\\bloody;${vars[i][5..].clone()}" } }
-        if list == 0 { more.env = vars } else { more.direct = vars }
+        if list == 0 { more.env = vars } else if list == 1 { more.direct = vars } else { more.warm = vars }
     }
     more
 }

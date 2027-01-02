@@ -26,18 +26,24 @@ export const bashPath = join(here, '..', 'sh', 'bash.exe')
  */
 export const DENIED = ['bloodsh (--strict-nobash)', "couldn't create signal pipe"]
 
+/** How long the sandbox's daemon waits for another command before it ends by itself. */
+export const IDLE_MS = '60000'
+
 /**
- * What a command in the sandbox gets. The usual daemon runs outside and could write anywhere, so it has one of its own that
- * ends with it. The name is used once: nobody else can have taken it. And no language, as when you start DSH from Windows and
- * not from Git Bash: the order of one is what only Git's `ls` knows, and that can't start there.
+ * What a command in the sandbox gets. The usual daemon runs outside and could write anywhere, so it has one of its own.
+ * One name per executor: its commands reuse the same daemon and its caches instead of starting a new one each time,
+ * and it still ends by itself a minute after the last command. And no language, as when you start DSH from Windows
+ * and not from Git Bash: the order of one is what only Git's `ls` knows, and that can't start there.
  */
-export const boxed = (env = process.env) => ({ ...Object.fromEntries(Object.keys(env).filter((k) => /^(LANG|LC_\w+)$/i.test(k)).map((k) => [k, ''])), BLOODSH_PIPE: `bloodsh-dsh-${randomUUID()}`, BLOODSH_IDLE_MS: '1000', BLOODSH_NOBASH: '1' })
+export const boxed = (env = process.env, pipe = `bloodsh-dsh-${randomUUID()}`) => ({ ...Object.fromEntries(Object.keys(env).filter((k) => /^(LANG|LC_\w+)$/i.test(k)).map((k) => [k, ''])), BLOODSH_PIPE: pipe, BLOODSH_IDLE_MS: IDLE_MS, BLOODSH_NOBASH: '1' })
 
 /** DSH's Bash executor with bloodsh as its Bash. */
 export function executorFrom(Base, bash = bashPath) {
   for (const name of ['execute', 'confine', 'resolve']) {
     if (typeof Base?.prototype?.[name] !== 'function') throw new Error(`bloodsh: this version of DSH has another shell executor (no ${name})`)
   }
+  // One sandbox daemon for this executor: every command in it reaches the same warm bloodsh.
+  const pipe = `bloodsh-dsh-${randomUUID()}`
   return class BloodshExecutor extends Base {
     get program() {
       return { dialect: 'bash', executable: bash }
@@ -46,7 +52,7 @@ export function executorFrom(Base, bash = bashPath) {
     async execute(spec) {
       // Without a policy DSH would not know what to do either: only its own word for "no sandbox" is one.
       if (spec.sandboxPolicy?.mode === 'danger-full-access') return super.execute(spec)
-      return super.execute({ ...spec, env: { ...spec.env, ...boxed({ ...process.env, ...spec.env }) } })
+      return super.execute({ ...spec, env: { ...spec.env, ...boxed({ ...process.env, ...spec.env }, pipe) } })
     }
 
     async confine(command, policy, signal) {

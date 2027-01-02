@@ -9,6 +9,13 @@ on:
       - 'AGENTS.md'
       - 'docs/**'
       - 'bucket/**'
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+      - 'AGENTS.md'
+      - 'docs/**'
+      - 'bucket/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,7 +53,7 @@ jobs:
 
   build:
     needs: version
-    if: needs.version.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.version.outputs.new == 'true' || github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 45
     permissions:
@@ -126,6 +133,19 @@ jobs:
         run: |
           blood -V; clang --version | head -1; git --version; /usr/bin/gawk --version | head -1
           sh package.sh
+      - name: Keep the built programs for local checks
+        if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bloodsh-binaries
+          if-no-files-found: error
+          path: |
+            bloodsh.exe
+            bloodsh-sh.exe
+            bloodsh-setup.exe
+            tools/rg.exe
+            tools/awk.exe
+            tools/jq.exe
       # Here and not in a job of its own: passing the zip on would need artifact storage, which can be full.
       - name: Release
         if: needs.version.outputs.new == 'true' && github.event_name == 'push'

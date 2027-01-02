@@ -275,6 +275,17 @@ test "which variables of a caller count" {
     assert a == vars_that_count(["A=1", "PATH=x", "OLDPWD=/b"])
     assert a != vars_that_count(["A=2", "PATH=x"])
     assert vars_that_count(["A=1", "BLOODSH_GIT=D:\\Git"]) != vars_that_count(["A=1"])
+    // Harness variables that change every call keep the same Shell; what a child gets is laid over it.
+    let b = vars_that_count(["A=1", "TEMP=C:\\t", "SHLVL=2", "OPENCODE_REQUEST_ID=r1", "CLAUDE_SESSION_ID=c1", "PI_CODING_AGENT_DIR=p1", "DSH_SESSION=x", "BLOODSH_NOBASH=1", "BLOODSH_COMPACT=1"])
+    assert b == vars_that_count(["A=1", "TEMP=C:\\t", "SHLVL=9", "OPENCODE_REQUEST_ID=r2", "CLAUDE_SESSION_ID=c2", "PI_CODING_AGENT_DIR=p2", "DSH_SESSION=y", "BLOODSH_NOBASH=0"])
+    assert b != vars_that_count(["A=1", "TEMP=C:\\other", "OPENCODE_REQUEST_ID=r1"])
+}
+
+test "a caller's variables are laid over a warm Bash" {
+    assert env_fix(["A=1", "PATH=p", "OC=1", "GONE=x"], ["A=1", "PATH=q", "OC=2", "NEW=y"]) == "unset GONE; export OC='2'; export NEW='y'; "
+    assert env_fix(["A=1"], ["A=1"]) == ""
+    assert env_fix(["A=1"], ["A=x y"]) == "export A='x y'; "
+    assert env_fix(["A='q'"], ["A=x"]) == "export A='x'; "
 }
 
 test "what may change something is said before it runs" {

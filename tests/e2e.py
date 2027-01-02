@@ -485,6 +485,10 @@ def load():
     check('12 commands run together', t < 2.5 and [int(x) for x in re.findall(r'^\d+$', r, re.M)] == list(range(12)), (t, r))
     r = m.call('run_batch', cmds=['echo a', 'exit 4', 'echo c'])
     check('one failure does not stop the rest', r == '== 1: echo a\na\n== 2: exit 4\n[exit 4]\n== 3: echo c\nc\n', r)
+    r = m.call('run_batch', cmds=['echo a', {'cmd': 'pwd', 'cwd': 'C:\\Windows'}, {'cmd': 'echo t', 'timeout_ms': 5000}], cwd=os.getcwd())
+    check('batch items can bring their own folder and limit', r == '== 1: echo a\na\n== 2: pwd\n/c/Windows\n== 3: echo t\nt\n', r)
+    r = m.call('run_batch', cmds=[{'cmd': 'echo x', 'cwd': 'C:\\nope'}, 'echo y'], cwd=os.getcwd())
+    check('a bad folder in one item leaves the rest', 'could not start' in r and r.endswith('== 2: echo y\ny\n'), r)
     r, t = timed('run_batch', cmds=['seq 1 100000'] * 5)
     check('batch output stays small', len(r) < 18000, len(r))
 

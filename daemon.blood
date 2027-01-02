@@ -107,18 +107,72 @@ priv fn part_of(c: Call, which: u64, n: u64) -> std.bytes.Bytes needs { Door } {
     b
 }
 
-/// The variables that make a difference: not where the caller is, nor what is meant for bloodsh.
+/// What a Shell is built from: changes to these need a new one. Everything else only changes what a child gets.
+priv fn builds_shell(up: str) -> bool {
+    up == "BLOODSH_GIT" || up == "BLOODSH_EXE"
+}
+
+/// Variables that harnesses (OpenCode, Claude Code, DSH, Pi) change from call to call. They are still passed to
+/// every command in full; they just don't make the cached Shell stale.
+priv fn volatile_var(up: str) -> bool {
+    for p in ["OPENCODE_", "CLAUDE_", "ANTHROPIC_", "DSH_", "PI_", "CODEX_", "CURSOR_", "ANTIGRAVITY_", "GEMINI_", "KIMI_", "QODER_", "COPILOT_", "OPENCLAW_", "CRUSH_", "HERMES_", "ATOMCODE_", "MUSE_", "ZCODE_", "MINIMAX_", "CODEBUDDY_", "STRATA_"] {
+        if up.starts_with(p) { return true }
+    }
+    up == "SESSION_ID" || up == "REQUEST_ID" || up == "TERM_SESSION_ID" || up == "WT_SESSION"
+}
+
+/// The variables that make a difference: not where the caller is, nor what is meant for bloodsh or changed by the harness.
 pub fn vars_that_count(vars: Vec<str>) -> str {
     let kept: Vec<str> = []
     for v in vars {
         let up = std.text.ascii_upper_str(v.split("=")[0].clone())
-        if up == "" || up == "PWD" || up == "OLDPWD" || up == "_" || up == "BLOOD_THREADS" || (up.starts_with("BLOODSH_") && up != "BLOODSH_GIT" && up != "BLOODSH_EXE") { continue }
+        if up == "" || up == "PWD" || up == "OLDPWD" || up == "_" || up == "SHLVL" || up == "BLOOD_THREADS" { continue }
+        if up.starts_with("BLOODSH_") && !builds_shell(up.clone()) { continue }
+        if volatile_var(up.clone()) { continue }
         kept.push(v.clone())
     }
     kept.sort()
     let all = ""
     for v in kept { all.push(v); all.push("\0") }
     all
+}
+
+priv fn env_name(e: str) -> str {
+    let at = e.find("=") catch { _ => return "" }
+    if at == 0 { "" } else { e[..at].clone() }
+}
+
+priv fn shell_value(v: str) -> str { "'${v.replace("'", "'\\''")}'" }
+
+/// Shell text that lays `now` over `base` on a warm Bash, which was started with `base`. Only the variables a
+/// caller's own changes (the ones `vars_that_count` leaves out) are touched.
+priv fn env_fix(base: Vec<str>, now: Vec<str>) -> str {
+    let out = ""
+    for e in base.clone() {
+        let name = env_name(e.clone())
+        if name == "" || name == "PATH" || name == "MSYSTEM" || name == "BLOODSH_RG" || name == "BASH_FUNC_grep%%" { continue }
+        let still = false
+        for n in now.clone() { if env_name(n.clone()) == name { still = true; break } }
+        if !still { out.push("unset $name; ") }
+    }
+    for e in now.clone() {
+        let at = e.find("=") catch { _ => continue }
+        if at == 0 { continue }
+        let name = e[..at].clone()
+        if name == "PATH" || name == "MSYSTEM" || name == "BLOODSH_RG" || name == "BASH_FUNC_grep%%" { continue }
+        let had = false
+        let old = ""
+        for b in base.clone() {
+            if env_name(b.clone()) == name {
+                had = true
+                let bat = b.find("=") catch { _ => 0 }
+                if bat < b.len() { old = b[bat + 1..].clone() }
+            }
+        }
+        let val = e[at + 1..].clone()
+        if !had || old != val { out.push("export $name=${shell_value(val)}; ") }
+    }
+    out
 }
 
 /// The Shell for a caller's variables, and whether it is worth to have Bash wait with them.
@@ -134,6 +188,23 @@ priv fn shell_for(raw: std.bytes.Bytes, all: Mutex<Shared>, mut often: bool) -> 
     let vars: Vec<str> = []
     for v in text.split("\0") { if v != "" { vars.push(v.clone()) } }
     let key = vars_that_count(vars.clone())
+    // Same Shell, different volatile variables: keep the built Shell and lay this caller's variables over it.
+    let by_key = all.with { mut s =>
+        let found: Option<Known> = .None
+        for i in 0..s.known.len() { if s.known[i].key == key && now - s.known[i].at < KNOWN_NS { s.known[i].uses += 1; found = .Some(s.known[i].clone()) } }
+        found
+    }
+    if by_key is .Some(k) {
+        let v = k.sh.clone()
+        v.mode = of_vars(vars.clone(), "BLOODSH_QUICK") ?? ""
+        v.plain = (of_vars(vars.clone(), "BLOODSH_PLAIN") ?? "") == "1"
+        let (env, direct) = env_for(v.clone(), vars.clone())
+        v.env = env
+        v.direct = direct
+        v.warm = k.sh.env.clone()
+        often = k.uses > 1 || k.id == 0
+        return (.Some(v), text.clone())
+    }
     let sh_o = shell_of(vars, true)
     if sh_o is .None { return (.None, text.clone()) }
     let .Some(sh) = sh_o else { return (.None, text.clone()) }
@@ -357,7 +428,9 @@ priv fn answer_call(c: Call, all: Mutex<Shared>, server_nobash: bool) needs { st
             // One that waits was not started with that name.
             if !server_nobash && sh.named == "" && zero is .None && raw_may_wait(sh, r.cmd, r.cwd.replace("/", "\\")) {
                 clean = "$clean|$log.out|$log.err"
-                waits = warm_job(if whole { "$before${r.cmd}" } else { r.cmd.clone() }, r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
+                // The warm Bash has the cached Shell's variables; lay this caller's own over them.
+                let over = if sh.warm.len() > 0 { env_fix(sh.warm.clone(), sh.env.clone()) } else { "" }
+                waits = warm_job("${over}${if whole { "$before${r.cmd}" } else { r.cmd.clone() }}", r.cwd, "$log.out", if sh.split { "$log.err" } else { "" })
             }
             let key = std.bytes.of_str(sh.known)
             if whole { Door.answer(c.client, SAY_BASH, 0, none, none, none, [], key, waits.view_of(), std.bytes.of_str(clean)) } else {
