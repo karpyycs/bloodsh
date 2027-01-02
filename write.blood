@@ -93,6 +93,7 @@ priv fn timeout_args(with: Ctx, args: Vec<str>) -> Vec<str> needs { std.sys.Fs }
         let a = out[i].clone()
         if a == "--" { i += 1; break }
         if a == "-k" || a == "-s" { i += 2; continue }
+        if (a.starts_with("-k") || a.starts_with("-s")) && a.len() > 2 { i += 1; continue }
         if a.starts_with("--kill-after=") || a.starts_with("--signal=") || a == "--preserve-status" || a == "--foreground" || a == "-v" || a == "--verbose" { i += 1; continue }
         if a.starts_with("-") && a.len() > 1 && a != "-" { return out }
         break

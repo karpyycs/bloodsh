@@ -1333,3 +1333,11 @@ timeout 5 nosuch_x; echo rc=$?
 timeout 1 nosuch_x; echo rc=$?
 %%
 cd src && timeout -k 1 5 python ../say.py 2>&1 | tail -1
+%%
+timeout -k1 5 python say.py 2>&1 | tail -1
+%%
+timeout -sKILL 5 python say.py 2>&1 | tail -1
+%%
+x=helloWorld; echo "${x^^}|${x,,}|${x^}|${x,}"
+%%
+x=""; echo "${x^^}|${x,,}|${x^}|${x,}"
