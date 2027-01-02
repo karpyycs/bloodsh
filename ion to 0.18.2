@@ -1,0 +1,51 @@
+[1mdiff --git a/agent/dsh/package.json b/agent/dsh/package.json[m
+[1mindex 2d6ab50..f8c4b76 100644[m
+[1m--- a/agent/dsh/package.json[m
+[1m+++ b/agent/dsh/package.json[m
+[36m@@ -1,6 +1,6 @@[m
+ {[m
+   "name": "bloodsh-dsh-shell",[m
+[31m-  "version": "0.18.1",[m
+[32m+[m[32m  "version": "0.18.2",[m
+   "description": "bloodsh as the shell of DSH on Windows",[m
+   "private": true,[m
+   "type": "module",[m
+[1mdiff --git a/main.blood b/main.blood[m
+[1mindex 0ef81d8..c3029e0 100644[m
+[1m--- a/main.blood[m
+[1m+++ b/main.blood[m
+[36m@@ -1,7 +1,7 @@[m
+ /// The MCP server: newline-delimited JSON-RPC over stdin and stdout.[m
+ namespace bloodsh[m
+ [m
+[31m-const VERSION: str = "0.18.1"[m
+[32m+[m[32mconst VERSION: str = "0.18.2"[m
+ const DEFAULT_TIMEOUT_MS: u64 = 120_000[m
+ const DEFAULT_BUDGET: u64 = 8_400[m
+ const REPLY_MOST: u64 = 8_900[m
+[1mdiff --git a/package.blood b/package.blood[m
+[1mindex 0508fc4..9c85c32 100644[m
+[1m--- a/package.blood[m
+[1m+++ b/package.blood[m
+[36m@@ -1,7 +1,7 @@[m
+ /// bloodsh: a small, fast shell for AI coding agents on Windows, served over MCP.[m
+ Package {[m
+     name: "bloodsh"[m
+[31m-    version: "0.18.1"[m
+[32m+[m[32m    version: "0.18.2"[m
+     entry: "bloodsh.main"[m
+     toolchain: "0.0.26"[m
+     deps: [[m
+[1mdiff --git a/wire.h b/wire.h[m
+[1mindex ccbc25a..a94d546 100644[m
+[1m--- a/wire.h[m
+[1m+++ b/wire.h[m
+[36m@@ -48,7 +48,7 @@[m [mint pipe_name(wchar_t *name, size_t room);[m
+ int user_sid(HANDLE process, wchar_t *sid, size_t room, int *high);[m
+ [m
+ // The same as VERSION in main.blood, for what bloodsh-sh.exe writes into refused.log. tests/shell_shim.py compares them.[m
+[31m-#define BLOODSH_VERSION "0.18.1"[m
+[32m+[m[32m#define BLOODSH_VERSION "0.18.2"[m
+ // Adds one entry to `refused.log` and drops the oldest over LOG_MOST. With no entry it empties the file. Returns whether it could.[m
+ #define LOG_MOST 200[m
+ #define LOG_HEAD "--- BLOODSH ERROR "[m
