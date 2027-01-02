@@ -2692,6 +2692,10 @@ priv fn cut_text(v: str, op: str, text: str, to: str) -> str {
         ":-" => return if v.len() == 0 { text.clone() } else { v.clone() },
         ":+" => return if v.len() == 0 { "" } else { text.clone() },
         "//" => return v.replace(text, to),
+        "^^" => return std.text.ascii_upper_str(v),
+        ",," => return std.text.ascii_lower_str(v),
+        "^" => return if v.len() == 0 { "".clone() } else { "${std.text.ascii_upper_str(v[..1].clone())}${v[1..]}" },
+        "," => return if v.len() == 0 { "".clone() } else { "${std.text.ascii_lower_str(v[..1].clone())}${v[1..]}" },
         "/" => {
             let i = std.bytes.find(b, 0, b.len(), t)
             return if i >= b.len() { v.clone() } else { "${v[..i]}$to${v[i + text.len()..]}" }
@@ -2774,6 +2778,7 @@ priv fn fill(ctx: Ctx, b: Bit, mut st: State, tag: str) -> str needs { std.sys.P
                 if end < from { fail Skip { why: "a part that ends before it begins" } }
                 return v[from.to_u64()..end.to_u64()].clone()
             }
+            if (op == "^" || op == "^^" || op == "," || op == ",,") && !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
             // What `?` takes of a letter beyond ASCII depends on Bash's locale.
             if text.contains("?") && !std.bytes.is_ascii(std.bytes.of_str(v)) { fail Skip {} }
             cut_text(v, op, text, to)

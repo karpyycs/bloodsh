@@ -513,6 +513,20 @@ test "compact noisy test runs collapses passing streaks and keeps failures, trac
     // Tiny output (< 12 lines) stays verbatim.
     let tiny = "test a ... ok\ntest b ... ok\ntest c ... ok\ntest d ... ok\ntest result: ok. 4 passed\n"
     assert compact("cargo test", tiny) == tiny
+
+    // Real `blood test` 2-line passing pairs collapse while failures and summaries stay verbatim.
+    let bt = "query-v2 test scope=workspace\n"
+    for i in 0..6 { bt.push("bloodsh.case_$i (depth 0, Direct) native\n  pass cases=1\n") }
+    bt.push("bloodsh.bad_case (depth 0, Direct) native\n  fail cases=1: blood failure: assert failed in bloodsh:bad_case (main_tests.blood:1)\n\n  rerun: blood test 'bloodsh.bad_case' --engine native\n")
+    for i in 0..4 { bt.push("bloodsh.tail_$i (depth 0, Direct) vm\n  pass cases=2\n") }
+    bt.push("ok listed=0 picked=11 executed=11 passed=10 failed=1 skipped=0 refused=0\n")
+    let gb = compact("blood test", bt)
+    assert gb.contains("[6 passing tests omitted]\n")
+    assert gb.contains("bloodsh.bad_case (depth 0, Direct) native\n  fail cases=1:")
+    assert gb.contains("rerun: blood test 'bloodsh.bad_case' --engine native")
+    assert gb.contains("[4 passing tests omitted]\n")
+    assert gb.contains("ok listed=0 picked=11 executed=11 passed=10 failed=1 skipped=0 refused=0")
+    assert compact("blood test", gb) == gb
 }
 
 test "compact build and install output collapses progress while keeping warnings, errors, and summaries" {

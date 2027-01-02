@@ -208,11 +208,25 @@ priv fn is_pure_dot_line(line: str) -> bool {
     true
 }
 
+/// True ONLY for a real `blood test` 2-line passing entry:
+///   `<pkg>.<test name> (depth 0, Direct) native`
+///   `  pass cases=1`
+priv fn is_blood_passing_pair(header: str, status: str) -> bool {
+    if !(status.starts_with(" ") || status.starts_with("\t")) { return false }
+    let h = trim_left_ws(trim_right_ws(header))
+    let s = trim_left_ws(trim_right_ws(status))
+    if h.len() == 0 || s.len() == 0 || has_diag_keyword(h) || has_diag_keyword(s) { return false }
+    if !h.contains(" (depth ") { return false }
+    if !(h.ends_with(") native") || h.ends_with(") vm")) { return false }
+    s.starts_with("pass cases=")
+}
+
 /// Compacts noisy passing test output: collapses runs of >= 4 consecutive
-/// pure passing test lines into `[N passing tests omitted]` and pure dot
-/// lines (>= 20 dots) into `[N passing tests]`, while keeping 100% of
-/// failures, tracebacks, diffs, assertions, warnings, and summary lines.
-/// Tiny outputs (< 12 lines, unless a >= 20 pure-dot line is present) stay untouched.
+/// pure passing test lines (or 2-line `blood test` passing pairs) into
+/// `[N passing tests omitted]` and pure dot lines (>= 20 dots) into
+/// `[N passing tests]`, while keeping 100% of failures, tracebacks, diffs,
+/// assertions, warnings, and summary lines. Tiny outputs (< 12 lines, unless
+/// a >= 20 pure-dot line is present) stay untouched.
 priv fn compact_test_output(text: str) -> str {
     let lines = text.split("\n")
     let has_dots = false
@@ -221,6 +235,22 @@ priv fn compact_test_output(text: str) -> str {
     let out = std.bytes.Bytes.with_capacity(text.len())
     let i: u64 = 0
     while i < lines.len() {
+        if lines.len() >= 12 && i + 1 < lines.len() && is_blood_passing_pair(lines[i], lines[i + 1]) {
+            let n: u64 = 1
+            while i + n * 2 + 1 < lines.len() && is_blood_passing_pair(lines[i + n * 2], lines[i + n * 2 + 1]) { n += 1 }
+            if n >= 4 {
+                out.push_str("[$n passing tests omitted]")
+                if i + n * 2 < lines.len() { out.push_byte('\n') }
+                i += n * 2
+                continue
+            }
+            for k in 0..n * 2 {
+                out.push_str(lines[i + k])
+                if i + k + 1 < lines.len() { out.push_byte('\n') }
+            }
+            i += n * 2
+            continue
+        }
         if lines.len() >= 12 && is_passing_test_line(lines[i]) {
             let n: u64 = 1
             while i + n < lines.len() && is_passing_test_line(lines[i + n]) { n += 1 }
