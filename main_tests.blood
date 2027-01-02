@@ -423,6 +423,12 @@ test "env parsing and timeout over env" {
     assert !env_runs(d[0].pipes[0].steps[0].clone())
     let f = parse("env -u PATH python x")?
     assert !env_runs(f[0].pipes[0].steps[0].clone())
+    // Any other `timeout` (options, `--help`, a command this cannot start) is a program: Git's GNU timeout.
+    let g = parse("timeout -k 5 30 node x")?
+    let gs = g[0].pipes[0].steps[0].clone()
+    assert time_of(gs) is .None && starts(gs)
+    let h = parse("timeout --help")?
+    assert starts(h[0].pipes[0].steps[0].clone())
 }
 
 test "unclosed ANSI-C quote ending in backslash is a syntax error" {
@@ -549,4 +555,71 @@ test "compact never mangles source code, diffs, structured data, or piped text t
     ] {
         assert compact(cmd, noisy) == noisy
     }
+}
+
+test "backticks are command substitution, and quoted ones are text" {
+    // Unquoted `...` runs what stands between the backticks, as `$(...)` does.
+    let a = parse("echo `echo hi`")?
+    let w = a[0].pipes[0].steps[0].words[1].bits
+    let runs: u64 = 0
+    let live = false
+    for b in w { if b is .Run { list, live: l, file, .. } { runs += 1; live = l; assert !file; assert list.len() == 1 } }
+    assert runs == 1 && live
+    // Inside double quotes too, where the result is one word.
+    let b = parse("echo \"pre`echo hi`post\"")?
+    let ran = false
+    let quoted_live = true
+    for x in b[0].pipes[0].steps[0].words[1].bits { if x is .Run { live: l, .. } { ran = true; quoted_live = l } }
+    assert ran && !quoted_live
+    // Single quotes keep a backtick as it is, and so does a backslash, outside and inside double quotes.
+    let c = parse("echo '`echo hi`'")?
+    assert fixed(c[0].pipes[0].steps[0].words[1]) == .Some("`echo hi`")
+    let d = parse("echo \\`hi\\`")?
+    assert d[0].pipes[0].steps[0].words.len() == 2 && fixed(d[0].pipes[0].steps[0].words[1]) == .Some("`hi`")
+    let e = parse("echo \"\\`hi\\`\"")?
+    assert fixed(e[0].pipes[0].steps[0].words[1]) == .Some("`hi`")
+    // A backslash inside backticks stands for `$`, `` ` `` or `\\`; before `"` only in double quotes.
+    let f = parse("echo `echo \\$$HOME`")?
+    let inner = false
+    for b in f[0].pipes[0].steps[0].words[1].bits { if b is .Run { list, .. } { let iw = list[0].pipes[0].steps[0].words[1].bits; for x in iw { if x is .Var { name, .. } { assert name == "HOME"; inner = true } } } }
+    assert inner
+    let g = parse("echo `echo \\\\x`")?
+    let text = ""
+    for b in g[0].pipes[0].steps[0].words[1].bits { if b is .Run { list, .. } { text = fixed(list[0].pipes[0].steps[0].words[1]) ?? "" } }
+    assert text == "x"
+    let h = parse("echo \"`echo \\\"a b\\\"`\"")?
+    let one = ""
+    for b in h[0].pipes[0].steps[0].words[1].bits { if b is .Run { list, .. } { one = fixed(list[0].pipes[0].steps[0].words[1]) ?? "" } }
+    assert one == "a b"
+    // Empty backticks are valid, and what they print is nothing.
+    let i = parse("echo ``")?
+    assert i[0].pipes[0].steps[0].words.len() == 2
+    // One backtick inside `$(...)` and the other way round.
+    assert parse("echo $$(echo `echo hi`)")?[0].pipes[0].steps[0].words.len() == 2
+    assert parse("echo `echo $$(echo hi)`")?[0].pipes[0].steps[0].words.len() == 2
+    // An unclosed one is still refused, as before.
+    let why = try { let _ = parse("echo `echo hi")?; "" } catch { Skip { why: w, .. } => w }
+    assert why == "`...`"
+}
+
+test "find reads bracket globs and the common -printf, and leaves the rest to Git" {
+    assert fits_glob(std.bytes.of_str("*.bloo[d]"), std.bytes.of_str("find.blood"), 0, 0)
+    assert !fits_glob(std.bytes.of_str("*.bloo[d]"), std.bytes.of_str("find.bloo"), 0, 0)
+    assert fits_glob(std.bytes.of_str("*.bloo[!x]"), std.bytes.of_str("find.blood"), 0, 0)
+    assert fits_glob(std.bytes.of_str("x[0-9]y"), std.bytes.of_str("x4y"), 0, 0)
+    assert fits_glob(std.bytes.of_str("[]a]"), std.bytes.of_str("]"), 0, 0)
+    assert fits_glob(std.bytes.of_str("a?c"), std.bytes.of_str("abc"), 0, 0)
+    assert fits_glob(std.bytes.of_str("a\\*b"), std.bytes.of_str("a*b"), 0, 0)
+    assert !fits_glob(std.bytes.of_str("a\\*b"), std.bytes.of_str("axb"), 0, 0)
+    assert !glob_ok(std.bytes.of_str("x[a"))
+    assert !glob_ok(std.bytes.of_str("x\\"))
+    assert !glob_ok(std.bytes.of_str("x[\u{e9}]"))
+    assert printf_ok(std.bytes.of_str("%h/%f|%p%%\\n"))
+    assert printf_ok(std.bytes.of_str("%f"))
+    assert !printf_ok(std.bytes.of_str("%s\\n"))
+    assert !printf_ok(std.bytes.of_str("%TY-%Tm\\n"))
+    assert !printf_ok(std.bytes.of_str("%f%"))
+    assert printf_text(Seen { path: "", shown: "./a/b.txt", name: "b.txt", file: true, dir: false }, "%h|%f|%p\\n") == "./a|b.txt|./a/b.txt\n"
+    assert printf_text(Seen { path: "", shown: "docs", name: "docs", file: false, dir: true }, "%h|%f\\n") == ".|docs\n"
+    assert printf_text(Seen { path: "", shown: "/c", name: "c", file: false, dir: true }, "%h|%f\\n") == "|c\n"
 }

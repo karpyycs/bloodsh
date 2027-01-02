@@ -1979,40 +1979,82 @@ priv fn run_known_inner(ctx: Ctx, s: Step, mut st: State, mut input: Input, sort
             return
         },
         "cd" => {
-            // `cd -P -- folder`
+            // `cd -P -- folder`, and `-L`, `-e` with it: `-e` only says what `-P` does after the move.
             let real = false
-            while args.len() > 1 && (args[1] == "-P" || args[1] == "-L" || args[1] == "--") {
-                let end = args[1] == "--"
-                real = !end && args[1] == "-P" || end && real
+            loop {
+                if args.len() <= 1 { break }
+                let a = args[1].clone()
+                if a == "--" {
+                    let left: Vec<str> = ["cd"]
+                    for x in args[2..] { left.push(x.clone()) }
+                    args = left
+                    break
+                }
+                if a == "-" || !a.starts_with("-") || a.len() < 2 { break }
+                let bad = false
+                for c in std.bytes.of_str(a.clone())[1..] {
+                    if c == 'L' { real = false } else if c == 'P' { real = true } else if c == 'e' { } else { bad = true }
+                }
+                if bad { break }
                 let left: Vec<str> = ["cd"]
-                for a in args[2..] { left.push(a.clone()) }
+                for x in args[2..] { left.push(x.clone()) }
                 args = left
-                if end { break }
             }
             let back = args.len() == 2 && args[1] == "-"
-            if args.len() > 2 || (args.len() == 2 && args[1].starts_with("-") && !back) || (back && st.old == "") { fail Skip {} }
-            if args.len() == 2 && !back { if no_folder(ctx, args[1])? is .Some(why) { grumble(complaint(ctx, st, s, "cd: ${args[1]}: $why")?, s, mut st, mut out)?; st.code = 1; return } }
-            let to = move_to(ctx, if back { st.old.clone() } else if args.len() == 2 { args[1].clone() } else { home(ctx)? })?
+            if args.len() > 2 || (args.len() == 2 && args[1].starts_with("-") && !back) { fail Skip {} }
+            // `cd -` goes where OLDPWD was: the caller's while nothing here moved, and Bash's word when there is none.
+            let moved_here = st.old != ""
+            let old_pwd = if moved_here { st.old.clone() } else { ctx.sh.old.clone() }
+            if back && old_pwd == "" {
+                grumble(complaint(ctx, st, s, "cd: OLDPWD not set")?, s, mut st, mut out)?
+                st.code = 1
+                return
+            }
+            if args.len() == 2 && !back && args[1] == "" {
+                grumble(complaint(ctx, st, s, "cd: null directory")?, s, mut st, mut out)?
+                st.code = 1
+                return
+            }
+            let given = if back { old_pwd.clone() } else if args.len() == 2 { args[1].clone() } else { home(ctx)? }
+            // Windows spells a folder with `\`, and Git Bash takes that, quoted or not.
+            let clean = cd_slashes(ctx, given.clone())
+            if args.len() == 2 && !back { if no_folder(ctx, clean.clone())? is .Some(why) { grumble(complaint(ctx, st, s, "cd: ${args[1]}: $why")?, s, mut st, mut out)?; st.code = 1; return } }
+            let to = try { move_to(ctx, clean.clone())? } catch { Skip { late, lost, why: w } => {
+                // A folder on the way that is not there, or not a folder: Bash's own word and 1.
+                if !late && !lost && w.starts_with("cd to a folder that is not there: ") {
+                    grumble(complaint(ctx, st, s, "cd: ${args[1]}: No such file or directory")?, s, mut st, mut out)?
+                    st.code = 1
+                    return
+                }
+                if !late && !lost && w.ends_with(", which is no folder") {
+                    grumble(complaint(ctx, st, s, "cd: ${args[1]}: Not a directory")?, s, mut st, mut out)?
+                    st.code = 1
+                    return
+                }
+                fail Skip { late, lost, why: w }
+            } }
             if real {
                 let there = ctx.clone()
                 there.cwd = to.clone()
                 if std.text.ascii_lower_str(shown_folder(there, ["pwd", "-W"])?) != std.text.ascii_lower_str(to.replace("\\", "/")) { fail Skip { why: "cd -P through a link" } }
             }
             // `/tmp/..` is `/`, where only Git has something.
-            if args.len() == 2 && !back && !st.far && !args[1].starts_with("/") && !args[1].contains(":") && in_temp(ctx, ctx.cwd) && !in_temp(ctx, to) { fail Skip { why: "cd out of /tmp" } }
+            if args.len() == 2 && !back && !st.far && !clean.starts_with("/") && !clean.contains(":") && in_temp(ctx, ctx.cwd) && !in_temp(ctx, to) { fail Skip { why: "cd out of /tmp" } }
             st.old = ctx.cwd.replace("\\", "/")
             st.cwd = to
             // Bash keeps the name it was given.
-            let name = if args.len() == 2 { args[1].clone() } else { "/home" }
+            let name = if args.len() == 2 { clean.clone() } else { "/home" }
             let far = if back { st.far_old } else if name.starts_with("/") { !(name == "/tmp" || name.starts_with("/tmp/")) } else if name.contains(":") { false } else { st.far }
             st.far_old = st.far
             st.far = far
             if back && !s.silent {
-                let there = ctx.clone()
-                there.cwd = st.cwd.clone()
-                there.sh.far = st.far
-                out.push_str(where_now(there)?)
-                out.push_byte('\n')
+                if !moved_here { out.push_str(old_pwd.clone()); out.push_byte('\n') } else {
+                    let there = ctx.clone()
+                    there.cwd = st.cwd.clone()
+                    there.sh.far = st.far
+                    out.push_str(where_now(there)?)
+                    out.push_byte('\n')
+                }
             }
             st.code = 0
             return
@@ -2260,20 +2302,55 @@ pub fn first_gone(path: str) -> Option<str> needs { std.sys.Fs } {
     if k is .Dir { .Some("No such file or directory") } else if k is .File { .Some("Not a directory") } else { .None }
 }
 
+/// The folder `cd` was given, spelled as this shell keeps one: `\` as `/`, `C:code` as `C:/code` and `C:` as its
+/// root (as Git Bash has them), and `/` as Git's own folder, where Git Bash puts it.
+priv fn cd_slashes(ctx: Ctx, to: str) -> str {
+    let p = to.replace("\\", "/")
+    let b = std.bytes.of_str(p.clone())
+    if b.len() >= 2 && letter(b[0]) && b[1] == ':' && (b.len() == 2 || b[2] != '/') {
+        if b.len() == 2 { return "${p[..1]}:/" }
+        return "${p[..2]}/$p[2..]"
+    }
+    if p == "/" { return git_root(ctx) }
+    p
+}
+
+/// Git's own folder, which its Bash calls `/`.
+pub fn git_root(ctx: Ctx) -> str { folder(folder(ctx.sh.unix)).replace("\\", "/") }
+
+/// Whether a folder was named from a drive's own root (`C:/x`): there `..` stays at that root. A POSIX `/c/x`
+/// climbs to Git's `/`, as Bash has it.
+priv fn drive_abs(to: str) -> bool {
+    let b = std.bytes.of_str(to.clone())
+    b.len() >= 2 && letter(b[0]) && b[1] == ':'
+}
+
 /// The folder `cd to` ends up in, without `.` and `..`.
 priv fn move_to(ctx: Ctx, to: str) -> str needs { std.sys.Fs } fails { Skip } {
     let full = winpath(ctx, to)?.replace("\\", "/")
-    if full.contains("//") || full.contains(":/../") { fail Skip {} }
     let parts: Vec<str> = []
+    let over = false
     for p in full.split("/") {
-        if p == ".." { if parts.len() < 2 { fail Skip {} }; let _ = parts.pop() catch { _ => "" } } else if p != "." && p.len() > 0 { parts.push(p.clone()) }
+        if p == ".." {
+            if parts.len() < 2 {
+                // `C:/..` stays at the drive's root; `..` from there is Git's own `/`.
+                if parts.len() == 1 && !drive_abs(to.clone()) { over = true }
+                continue
+            }
+            let _ = parts.pop() catch { _ => "" }
+        } else if p != "." && p.len() > 0 { parts.push(p.clone()) }
         // Every folder on the way must be a real one: `..` out of a link is Bash's.
-        let so_far = joined(parts)
-        if parts.len() > 1 { let k = std.sys.Fs.stat(so_far)?.kind catch { _ => fail Skip { why: "cd to a folder that is not there: $to" } }; if !(k is .Dir) { fail Skip { why: "cd to $to, which is no folder" } } }
+        if parts.len() > 1 {
+            let so_far = joined(parts)
+            let k = std.sys.Fs.stat(so_far)?.kind catch { _ => fail Skip { why: "cd to a folder that is not there: $to" } }
+            if !(k is .Dir) { fail Skip { why: "cd to $to, which is no folder" } }
+        }
     }
-    if parts.len() < 2 { fail Skip {} }
+    if over { return git_root(ctx) }
+    if parts.len() < 1 { fail Skip {} }
     // `/c/code` is `C:` for the programs that start there.
     parts[0] = std.text.ascii_upper_str(parts[0])
+    if parts.len() == 1 { return "${parts[0]}/" }
     joined(parts)
 }
 
@@ -2960,7 +3037,7 @@ pub fn at(cwd: str, p: str) -> str fails { Skip } {
         return p.clone()
     }
     if std.bytes.find_byte(b, 0, b.len(), ':') < b.len() { fail Skip {} }
-    "$cwd/$p"
+    if cwd.ends_with("/") { "$cwd$p" } else { "$cwd/$p" }
 }
 
 pub fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }

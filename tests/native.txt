@@ -1226,3 +1226,110 @@ python in.py < nope; echo $?
 tr a b < nope 2>/dev/null; echo $?
 %%
 echo hi | cat < nope; echo $?
+
+%%
+echo `echo hi`
+%%
+echo "`echo hi`"
+%%
+echo '`echo hi`'
+%%
+echo \`hi\`
+%%
+echo "\`hi\`"
+%%
+echo "`echo \"a b\"`"
+%%
+echo "`echo \$HOME`"
+%%
+echo `echo \$HOME`
+%%
+echo `echo \\x`
+%%
+echo `echo a\\b`
+%%
+echo ``
+%%
+echo "`echo a; echo b`"
+%%
+x=`echo hi`; echo "[$x]"
+%%
+x="`echo hi`"; echo "[$x]"
+%%
+echo pre`echo hi`post
+%%
+for f in `echo a b`; do echo "<$f>"; done
+%%
+echo `echo $(echo hi)`
+%%
+echo $(echo `echo hi`)
+%%
+echo "`printf "a\nb\n"`"
+%%
+echo `nosuch_x`; echo rc=$?
+%%
+echo "`nosuch_x`"; echo rc=$?
+%%
+find . -name "*.[tp]*" | sort
+%%
+find . -maxdepth 1 -name "*.txt" -printf "%f\n"
+%%
+find . -maxdepth 1 -type f,d | sort
+%%
+find . -maxdepth 1 -type l; echo rc=$?
+%%
+find . -maxdepth 2 -name "*.[pt]*" -not -path "./src/*" | sort
+%%
+find src -maxdepth 1 -printf "%h|%f|%p\n" | sort
+%%
+find . -maxdepth 1 \( -name "*.txt" -o -name "*.py" \) | sort
+%%
+find . -maxdepth 1 -name "a?txt" | sort
+%%
+find nope -maxdepth 1 -type l; echo rc=$?
+%%
+cd .. && pwd
+%%
+cd src && pwd && cd .. && pwd
+%%
+cd src/deep && cd ../.. && pwd
+%%
+cd /c && pwd && echo $PWD
+%%
+cd "C:/" && pwd
+%%
+cd C: && pwd
+%%
+cd -; echo rc=$?
+%%
+cd /c/Users/.. && pwd
+%%
+cd ./src && pwd
+%%
+cd src/.. && pwd
+%%
+cd "C:" && pwd
+%%
+cd C:/ && echo hi
+%%
+cd nope; echo rc=$?
+%%
+cd a.txt; echo rc=$?
+%%
+cd src/nope/..; echo rc=$?
+%%
+timeout 5s python say.py 2>&1 | tail -1
+%%
+timeout -k 1 5 python say.py 2>&1 | tail -1
+%%
+timeout --signal=KILL 5 python -c "print(1)"
+%%
+timeout --version | head -1
+%%
+timeout -k 1 5 nosuch_x; echo rc=$?
+%%
+timeout 5 nosuch_x; echo rc=$?
+%%
+timeout 1 nosuch_x; echo rc=$?
+%%
+cd src && timeout -k 1 5 python ../say.py 2>&1 | tail -1

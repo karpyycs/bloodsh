@@ -56,7 +56,7 @@ pub fn run_step(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed, qu
         "rg" => .Some(rg(ctx, args, input, feed, quiet, tag)?),
         "git" => .Some(git(ctx, args, input, feed, quiet, tag)?),
         "jq" => .Some(jq_cmd(ctx, args, input, feed, quiet, tag)?),
-        "find" => .Some(find(ctx, args, input, quiet, tag)?),
+        "find" => .Some(find_maybe(ctx, args, input, quiet, tag)?),
         "xargs" => .Some(xargs(ctx, args, input, quiet, tag)?),
         _ => more_tools(ctx, args, input)?,
     } } catch { Skip { late, lost, why } => { if late || lost || why != "" || !reads_only(args[0].clone()) { fail Skip { late, lost, why } }; .None } }
@@ -158,6 +158,19 @@ priv fn grep_maybe(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, feed: Feed,
     let exe = "${ctx.sh.unix}\\grep.exe"
     let got = spawn_keep(ctx, exe.clone(), args, input, feed, tag)?
     fixed_prog_name(move got, exe, "grep")
+}
+
+/// Our `find`, or Git's where ours declines the form: theirs keeps its own words and exit code, as `ls`'s and
+/// `grep`'s fallbacks do, so a read-only form ours cannot read is never a refusal in strict mode. Anything that
+/// writes or starts a program (`-delete`, `-exec`, `-fprint`, ...) is still refused, or Bash's, as it was.
+priv fn find_maybe(ctx: Ctx, args: Vec<str>, input: std.bytes.Bytes, quiet: bool, tag: str) -> Out needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks, Info } fails { Skip } {
+    let mine: Option<Out> = try { .Some(find(ctx, args.clone(), input.clone(), quiet, tag)?) } catch { Skip { late, lost, .. } => { if late || lost { fail Skip { late, lost } }; .None } }
+    if mine is .Some(v) { return v }
+    if !(ctx.sh.strict || ctx.sh.nobash) { fail Skip {} }
+    if !harmless(args.clone()) { fail Skip {} }
+    let exe = "${ctx.sh.unix}\\find.exe"
+    let got = spawn_keep(ctx, exe.clone(), args, input, .None, tag)?
+    fixed_prog_name(move got, exe, "find")
 }
 
 /// Git's programs name themselves by the path they were started with (`/usr/bin/grep: ...`, and

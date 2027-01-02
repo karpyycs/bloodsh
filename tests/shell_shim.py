@@ -305,13 +305,34 @@ def strict():
           "echo $'a\\'b'{1,2}", "echo 'function a$(x)'{1,2}", "echo '`foo`'{1,2}",
           'powershell -NoProfile -Command "Write-Output \\"ps:$_.Name\\""', 'powershell -NoProfile -Command "Write-Output \\"env:$ENV:PATH\\""',
           'bash -c "echo hi; exit 4"; echo $?', 'sh s.sh', 'sh s.sh arg1', 'bash s.sh a "b c" | cat', 'for i in 1; do bash -c "echo a"; done', '/usr/bin/bash -c "echo a"', 'command bash -c "echo a"', 'x=bash; $x -c "echo a"', 'x=5; export y=6; bash -c \'echo "[$x][$y] $0 $1 $#"\' n "a  b"', 'echo in | bash -c \'read l; echo "got $l"\'', 'x=$(bash -c "echo sub"); echo $x', "bash -c 'bash -c \"echo deep\"'", 'bash -ec "false; echo no"; echo $?', 'timeout 1 bash -c "sleep 3; echo t"; echo $?')]
+    # Backticks, read-only `find` (Git's own where ours declines a form), `cd` in compound chains and
+    # `timeout` (Git's GNU one, options and all) answer as Bash does; the boundaries stay refused (see NO).
+    # The same cases live in native.txt, and in e2e.py over MCP.
+    D_UNIX = '/' + d[0].lower() + d[2:].replace('\\', '/')
+    OK += [(['-c', c], None) for c in (
+        'echo `echo hi`', 'echo "`echo hi`"', "echo '`echo hi`'", 'echo \\`hi\\`', 'echo "\\`hi\\`"', 'echo "`echo \\"a b\\"`"',
+        'x=`echo hi`; echo "[$x]"', 'x="`echo hi`"; echo "[$x]"', 'echo `echo $(echo hi)`', 'echo $(echo `echo hi`)',
+        'find . -maxdepth 1 -name "*.[tp]*" | sort', 'find . -maxdepth 1 -name "*.txt" -regex ".*txt"; echo rc=$?',
+        'find . -maxdepth 1 -name "*.txt" -printf "%f\\n" | sort', 'find nope -maxdepth 1 -type l; echo rc=$?',
+        f'find "{d}" -maxdepth 1 -name a.txt',
+        f'cd {D_UNIX} && pwd && echo $PWD', f'cd "{d}" && echo in', f'cd "{d}\\sp ace" && pwd && cd .. && pwd',
+        'cd .. && echo up', 'cd /c && pwd', 'cd C: && pwd', 'cd C:/ && pwd', 'cd -; echo rc=$?', 'cd /c/Users && cd .. && pwd',
+        'timeout -k 1 5 python -c "print(1)"', 'timeout --signal=KILL 5 python -c "print(1)"',
+        'timeout 5s python say.py 2>&1 | tail -1', 'timeout --version | head -1', 'timeout -k 1 5 nosuch_xyz; echo rc=$?',
+        f'cd "{d}" && timeout -k 1 5 python say.py 2>&1 | tail -1',
+    )]
     NO = {'echo "${"': '${"', 'python say.py <(ls)': 'process substitution <(...)', 'cat >(ls)': 'process substitution >(...)', 'trap "echo bye" INT': 'trap INT', 'echo a 3>&1': 'fd redirect 3>',
           "awk 'BEGIN{system(\"echo hi\")}'": 'awk', 'sleep 0.1 & wait': 'background',
           '{ echo a; trap x EXIT; }': 'trap', 'case a in a) trap x EXIT;; esac': 'trap', '{ echo a; } > /dev/tcp/x': 'a redirect to a place of this kind', 'echo a > /dev/tcp/x': 'a redirect to a place of this kind',
           'coproc cat': 'coproc', "env -i bash -c 'echo a'": 'env', 'xargs bash < a.txt': 'xargs bash',
           'echo $RANDOM': 'the variable RANDOM', 'echo $SRANDOM': 'the variable SRANDOM', 'echo $HISTCMD': 'the variable HISTCMD', 'echo ${COMP_WORDS[0]}': 'the variable COMP_WORDS',
           'python -c "print(1)" | while read -r b; do echo "[$b]"; break; done': 'python before something that may stop early',
-          'while true; do echo a; done | head -1': 'a loop that writes or starts programs in front of a |'}
+          'while true; do echo a; done | head -1': 'a loop that writes or starts programs in front of a |',
+          # A `find` that changes something, and background `&`, stay refused in strict mode.
+          'find . -name x -delete': '`find . -name x -delete`, as it is used here',
+          'find . -name x -exec sh -c "echo hi" ;': '`find . -name x -exec sh -c echo hi`, as it is used here',
+          'find . -name x -fprint out.txt': '`find . -name x -fprint out.txt`, as it is used here',
+          'echo a & echo b': 'a command in the background (&)'}
     # Made before anything is compared: creating any of these folders in `top` (the `..` of `d`) afterwards would move its time between the two runs.
     for name in ('git-sh', 'git-bash'):
         repo = os.path.join(top, name); os.makedirs(repo)
@@ -432,6 +453,10 @@ def strict():
         r = run(SH, ['--strict-nobash', '-c', './tool a "b c"; echo $?']); check('strict: ./tool runs its own script, as Bash does', r == (0, b'sh\n0\n', b''), r)
         # `./py.sh` names `/usr/bin/python`, which this Git has not: Bash says 126 there, and ours runs the python PATH has, as it would.
         r = run(SH, ['--strict-nobash', '-c', './py.sh']); check('strict: ./py.sh runs its python', r[0] == 0 and r[1] in (b'1\n', b'1\r\n') and r[2] == b'', r)
+        # `python3` that PATH has not, or only as the Microsoft Store alias, runs the `python` that is there.
+        if shutil.which('python') or shutil.which('python3'):
+            r = run(SH, ['--strict-nobash', '-c', 'python3 -c "print(1)"']); check('strict: python3 runs the python that is there', r[0] == 0 and r[1].replace(b'\r', b'') == b'1\n' and r[2] == b'', r)
+            r = run(SH, ['--strict-nobash', '-c', 'timeout -k 1 5 python3 -c "print(2)"']); check('strict: timeout runs python3 too', r[0] == 0 and r[1].replace(b'\r', b'') == b'2\n' and r[2] == b'', r)
         # A `.cmd` beside its own `#!/bin/sh` script (npm's shape) runs the `.cmd`, words intact, also in `$(...)`.
         put('bothcmd', b"#!/bin/sh\necho posix\n"); put('bothcmd.cmd', b"@echo off\r\necho cmd %1\r\n")
         pe2 = {'PATH': d + ';' + os.environ.get('PATH', '')}
@@ -587,6 +612,9 @@ def refused():
     entry([F, '-c', 'curl -H "Authorization: Bearer sk-secret-12345" <(echo hi)'], 199, 'shell', 'process substitution <(...)', 'curl <arg> <( echo <arg> )')
     entry([F, '-c', 'TOKEN=abc123 declare -A m=([k]=secret)'], 199, 'shell', 'syntax near `(`', '<var>=<arg> declare -A <var>=( <arg> )')
     entry([F, '-c', 'cat secret >(cat)'], 199, 'shell', 'process substitution >(...)', 'cat <arg> >( cat )')
+    # A `find` that changes something, and background `&`, stay strict refusals, and say only `find`.
+    entry([F, '-c', 'find . -name secret -delete'], 199, 'shell', '`find`, as it is used here', 'find <arg>')
+    entry([F, '-c', 'echo secret & echo two'], 199, 'shell', 'a command in the background (&)', 'echo <arg> & echo <arg>')
     entry([F, '-c', 'if true; then'], 2, 'shell', 'syntax error: unexpected end', 'if true ; then')
     entry([F, '--quick', '--compact', '-c', 'trap "echo secret" INT'], 199, 'shell', 'trap INT', 'trap <arg>', 'quick, compact, nobash')
     entry([F, '-c', './secret.sh abc123; trap secret INT'], 199, 'shell', 'trap INT', '<cmd> <arg> ; trap <arg>')

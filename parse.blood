@@ -991,7 +991,7 @@ priv fn word_of(b: [u8], mut p: Pos, depth: u64) -> Word fails { Skip } {
             while e < n && (b[e] & 0xC0u8) == 0x80u8 { e += 1 }
             put(mut w, b[p.i + 1..e], false)?
             p.i = e
-        } else if c == '$' { dollar(b, mut p, mut w, true, depth)? } else if c == '{' && byte(b, p.i + 1) == '}' {
+        } else if c == '$' { dollar(b, mut p, mut w, true, depth)? } else if c == '`' { backtick(b, mut p, mut w, true, false, depth)? } else if c == '{' && byte(b, p.i + 1) == '}' {
             put(mut w, b[p.i..p.i + 2], false)?
             p.i += 2
         } else if c == '{' || c == '}' {
@@ -1171,7 +1171,12 @@ priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) f
         if p.i >= b.len() { if whole { break }; fail Skip { why: "syntax error: no closing \"" } }
         let c = b[p.i]
         if c == '"' && !whole { p.i += 1; break }
-        if c == '`' { fail Skip { why: "`...`" } }
+        if c == '`' {
+            put(mut w, t.view_of(), false)?
+            t.clear()
+            backtick(b, mut p, mut w, false, !whole, depth)?
+            continue
+        }
         if c == '\\' {
             let d = byte(b, p.i + 1)
             if d == '\n' { p.i += 2; continue }
@@ -1191,6 +1196,31 @@ priv fn quoted_bits(b: [u8], mut p: Pos, mut w: Word, whole: bool, depth: u64) f
         p.i += 1
     }
     put(mut w, t.view_of(), false)?
+}
+
+/// The old-style command substitution, `` `...` ``, as a `$(...)` is. The text between its backticks is a command
+/// of its own. In there a backslash only stands for the character after it when that is `$`, `` ` `` or `\\` (and
+/// `"` between double quotes, where it is a plain quote); before anything else it is the backslash itself.
+priv fn backtick(b: [u8], mut p: Pos, mut w: Word, live: bool, dquote: bool, depth: u64) fails { Skip } {
+    let from = p.i
+    let inner = std.bytes.Bytes.new()
+    p.i += 1
+    loop {
+        if p.i >= b.len() { fail Skip { why: "`...`" } }
+        let c = b[p.i]
+        if c == '`' { break }
+        if c == '\\' && p.i + 1 < b.len() {
+            let d = b[p.i + 1]
+            if d == '$' || d == '`' || d == '\\' || (dquote && d == '"') { inner.push_byte(d); p.i += 2; continue }
+        }
+        inner.push_byte(c)
+        p.i += 1
+    }
+    p.i += 1
+    let sub = Pos { i: 0, fns: p.fns.clone(), tells: p.tells }
+    let list = list_of(inner.view_of(), mut sub, depth + 1)?
+    if sub.i < inner.len() || sub.to > 0 { fail Skip { why: "`...`" } }
+    w.bits.push(.Run { list, live, at: from, to: p.i, file: false })
 }
 
 /// `$name`, `${name}`, `${#name}`, `$(...)`, `$((...))`, `$?` and `$'\n'`.

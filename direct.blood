@@ -215,7 +215,11 @@ pub fn find_exe(sh: Shell, name: str, cwd: str) -> Option<str> needs { std.sys.F
     if sh.own != "" && (w == "bash" || w == "sh") { return .Some(sh.own.clone()) }
     if !sh.nobash { return look_for(sh, name, cwd) }
     if has(["bash", "sh", "dash", "git-bash", "git-cmd", "mintty", "zsh", "ksh"], w) { return .None }
-    look_for(sh, name, cwd)
+    let found = look_for(sh, name, cwd)
+    if found is .Some(_) { return found }
+    // `python3` that PATH has not, or only as the Microsoft Store alias: the `python` that is there stands for it.
+    if w == "python3" { return look_for(sh, "python", cwd) }
+    .None
 }
 
 /// Whether this is one of Git's own programs, which take words, paths and variables as Bash has them.
