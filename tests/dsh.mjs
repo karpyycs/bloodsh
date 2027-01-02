@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { DENIED, apply, bashPath, boxed, executorFrom, inject, name, settingsOf, swapTools } from '../agent/dsh/index.js'
+import { DENIED, IDLE_MS, apply, bashPath, boxed, executorFrom, inject, name, settingsOf, swapTools } from '../agent/dsh/index.js'
 
 const root = resolve(import.meta.dirname, '..')
 class Base {
@@ -44,17 +44,26 @@ test('the executor starts bloodsh, and tells DSH that it is a Bash', async () =>
 
 test('a command in the sandbox never reaches the daemon outside', async () => {
   const shell = new (executorFrom(Base, 'b'))({})
+  let shared
   for (const mode of ['workspace-write', 'read-only', 'a new one', undefined]) {
     const spec = { env: { MINE: '1', LANG: 'en_US.UTF-8', LC_ALL: 'de_DE.UTF-8', LANGUAGES: 'x', BLOODSH_PIPE: 'shared', BLOODSH_NOBASH: '0' }, sandboxPolicy: mode && { mode } }
     const a = await shell.execute(spec), b = await shell.execute(spec)
     assert.match(a.env.BLOODSH_PIPE, /^bloodsh-dsh-[0-9a-f-]{36}$/)
-    assert.notEqual(a.env.BLOODSH_PIPE, b.env.BLOODSH_PIPE)
+    // One worker for the whole executor: its commands share the same sandbox daemon.
+    assert.equal(a.env.BLOODSH_PIPE, b.env.BLOODSH_PIPE)
+    if (shared === undefined) shared = a.env.BLOODSH_PIPE
+    assert.equal(a.env.BLOODSH_PIPE, shared)
     assert.deepEqual([a.env.MINE, a.env.BLOODSH_NOBASH, a.env.LANG, a.env.LC_ALL, a.env.LANGUAGES], ['1', '1', '', '', 'x'])
+    assert.equal(a.env.BLOODSH_IDLE_MS, IDLE_MS)
     assert.equal(spec.env.BLOODSH_PIPE, 'shared')
   }
+  const other = new (executorFrom(Base, 'b'))({})
+  const c = await other.execute({ env: { MINE: '1' }, sandboxPolicy: { mode: 'read-only' } })
+  assert.notEqual(c.env.BLOODSH_PIPE, shared)
   const free = { env: { MINE: '1' }, sandboxPolicy: { mode: 'danger-full-access' } }
   assert.equal(await shell.execute(free), free)
   assert.deepEqual(Object.keys(boxed({})).sort(), ['BLOODSH_IDLE_MS', 'BLOODSH_NOBASH', 'BLOODSH_PIPE'])
+  assert.equal(boxed({}, 'bloodsh-dsh-fixed').BLOODSH_PIPE, 'bloodsh-dsh-fixed')
 })
 
 test('another DSH is refused with a reason', () => {

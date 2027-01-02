@@ -48,8 +48,8 @@ for f in bloodsh.exe bloodsh-setup.exe bloodsh-sh.exe $(for t in $bloody_tools; 
   if grep -qai vcruntime140 $f; then echo "$f needs a DLL that a new Windows does not have"; exit 1; fi
 done
 files="bloodsh.exe bloodsh-sh.exe $(for t in $core_tools; do echo "tools/$t.exe"; done) tools/BLOOD-LICENSE.txt tools/BLOOD-THIRD-PARTY-NOTICES.md tools/UNICODE-LICENSE.txt agent/rule.md agent/skill/SKILL.md"
-python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done) dsh/index.js=agent/dsh/index.js dsh/package.json=agent/dsh/package.json
-if command -v node >/dev/null; then node --test tests/dsh.mjs; else echo "no node: DSH's plugin is not tested"; fi
+python setup/pack.py bloodsh-setup.exe "$v" LICENSE.txt=LICENSE $(for f in $files; do echo $f=$f; done) dsh/index.js=agent/dsh/index.js dsh/package.json=agent/dsh/package.json opencode/plugin.js=agent/opencode/plugin.js
+if command -v node >/dev/null; then node --test tests/dsh.mjs && node --test tests/opencode.mjs; else echo "no node: the JS plugins are not tested"; fi
 # Waits for all that was started, then fails if one of them did.
 all_done() { bad=0; for p in $pids; do wait $p || bad=1; done; pids=; [ $bad = 0 ]; }
 pids=

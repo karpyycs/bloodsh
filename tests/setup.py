@@ -86,6 +86,8 @@ for turn in ('install', 'again'):
         n = yaml.safe_load(get(at(T['DSH'][0]))); check('DSH as YAML', len(n) == 2 and n[1]['insert'][0]['config']['serverName'] == 'bloodsh', n)
     for app, (f, c, rule) in {**J, **T}.items():
         if rule: check(f'{turn} {app}: rule', get(at(rule)).count('Run every shell command') == 1 and (app in OWN or get(at(rule)).startswith(RULES)), get(at(rule)))
+    ocp = get(at(r'.config\opencode\plugins\bloodsh.js')) or ''
+    check(f'{turn} opencode: plugin', 'bloodsh_run_batch' in ocp and 'bloodsh_run' in ocp, ocp[:120])
 g = at(r'.gemini\config')
 check('Antigravity: skill', 'name: bloodsh' in (get(g + r'\skills\bloodsh\SKILL.md') or ''))
 check('Antigravity: rule', (get(g + r'\rules\bloodsh.md') or '').startswith('---\ntrigger: always_on\n'))
@@ -112,6 +114,7 @@ code, out = run(env, '--uninstall', 'cursor'); check('taking one out keeps the p
 os.remove(at(r'.bloodsh\run.exe'))
 code, out = run(env, '--uninstall')
 check('uninstall', code == 0 and run(env, '--list')[1].count(': ready') == 24, out)
+check('opencode: plugin removed', not os.path.exists(at(r'.config\opencode\plugins\bloodsh.js')))
 for app, (f, c, rule) in J.items(): check(f'after: {app}', json.dumps(json.loads(get(at(f)))) == json.dumps(c), get(at(f)))
 for app, (f, c, rule) in T.items(): check(f'after: {app}', get(at(f)) == c, get(at(f)))
 for app, (f, c, rule) in {**J, **T}.items():

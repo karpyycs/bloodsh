@@ -110,9 +110,11 @@ pub fn keep_warm(sh: Shell) needs { Warm } {
     let key = std.bytes.of_str(sh.known)
     let none = std.bytes.of_str("")
     if Warm.warm(key, none, none, none, [], READY) == 0 { return }
+    // The variables the set is known by, before a caller's own volatile ones (see `Shell.warm`).
+    let base = if sh.warm.len() > 0 { sh.warm.clone() } else { sh.env.clone() }
     // These change how Bash starts, each time anew.
-    for e in sh.env { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT="] { if std.text.ascii_upper_str(e).starts_with(w) { return } } }
-    let vars = std.sys.win_build_env_block(sh.env)
+    for e in base.clone() { for w in ["BASH_ENV=", "SHELLOPTS=", "BASHOPTS=", "POSIXLY_CORRECT="] { if std.text.ascii_upper_str(e).starts_with(w) { return } } }
+    let vars = std.sys.win_build_env_block(base)
     let _ = Warm.warm(key, std.bytes.of_str(sh.bash), std.bytes.of_str("\"${sh.bash}\" ${if sh.login { "-l " } else { "" }}${unix_args(["-c", WAITS])}"), std.bytes.of_str(sh.tmp), vars, READY)
 }
 

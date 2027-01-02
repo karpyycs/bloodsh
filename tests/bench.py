@@ -1,6 +1,6 @@
 """Benchmark bloodsh against Git Bash, PowerShell and the harnesses AI agents run in, at zero API cost.
 
-    python tests/bench.py [--direct | --harnesses] [--harness opencode|claude|dsh|pi] [--verbose]
+    python tests/bench.py [--direct | --harnesses] [--harness opencode|claude|dsh|pi] [--warm] [--verbose]
 
 Part A (--direct) times one representative agent workload (single commands plus an
 8-command parallel burst) in every mode: Git Bash, PowerShell, bloodsh as a shell
@@ -14,7 +14,9 @@ mode scan.c now answers binary matches itself instead of falling back to Git gre
 while MCP grep is ripgrep, which skips binary files.
 
 Part B (--harnesses) runs the real opencode / Claude Code / DSH / Pi binaries against a
-tiny local mock LLM server (http.server, <1 ms answers, no network, no API key).
+tiny local mock LLM server (http.server, <1 ms answers, no network, no API key). With
+--warm, OpenCode's `serve` stays up across prompts and the table reports pure interactive
+wall time, per-tool-call ms (from mock turn gaps), turns and tool output bytes.
 The mock replays one fixed repo-inspection script, so wall time is harness
 overhead plus tool execution only. Every harness gets isolated temp config/data
 dirs (XDG_CONFIG_HOME / CLAUDE_CONFIG_DIR / DSH_HOME / --agent-dir) - your real configs are
@@ -303,11 +305,16 @@ def batch_args(tool, cmds, cwd=ROOT):
         if wk in props: a[wk] = cwd
     return a
 
-def codemode_args(tool):
+def codemode_args(tool, cwd=None):
     props = _props(tool['schema'])
+    where = json.dumps(cwd or ROOT)
+    # OpenCode 1.19's code mode lists MCP tools under tools.<server>; older builds expose `tools.shell`.
     code = ('const cmds = ' + json.dumps(SCRIPT_BASH) + ';\n'
+            'const cwd = ' + where + ';\n'
+            'if (tools.bloodsh && tools.bloodsh.run_batch) return await tools.bloodsh.run_batch({ cmds, cwd });\n'
+            'const call = tools.bloodsh && tools.bloodsh.run ? (c) => tools.bloodsh.run({ cmd: c, cwd }) : (c) => tools.shell({ command: c });\n'
             'const results = await Promise.all(cmds.map(async (command) => {\n'
-            '  try { return await tools.shell({command}); } catch (e) { return String(e); }\n'
+            '  try { return await call(command); } catch (e) { return String(e); }\n'
             '}));\n'
             'return results.map((r) => typeof r === "string" ? r : JSON.stringify(r)).join("\\n");')
     k = _first(props, ('code', 'script', 'source')) or 'code'
@@ -327,13 +334,18 @@ class Mock:
     def __init__(self):
         self.lock = threading.Lock(); self.mode = 'sequential'; self.dialect = 'bash'; self.cwd = ROOT
         self.turns = 0; self.tool_bytes = 0; self.final = False; self.calls = 0
+        self.gaps = []; self.last_tool = None
         self.capture = os.environ.get('BENCH_CAPTURE', '')
     def reset(self, mode, dialect='bash', cwd=ROOT):
         with self.lock:
             self.mode, self.dialect, self.turns, self.tool_bytes, self.final = mode, dialect, 0, 0, False
             self.cwd = cwd
+            self.gaps = []; self.last_tool = None
     def decide(self, tools, n_results, res_bytes, detail=None):
         with self.lock:
+            now = time.perf_counter()
+            if self.last_tool is not None:
+                self.gaps.append((now - self.last_tool) * 1000); self.last_tool = None
             self.calls += 1; call = self.calls
             if tools:
                 self.turns += 1; self.tool_bytes = max(self.tool_bytes, res_bytes)
@@ -358,11 +370,13 @@ class Mock:
         elif mode == 'batch':
             got = ('tool', mcp_batch, batch_args(mcp_batch, SCRIPT_BASH, self.cwd)) if n_results < 1 and mcp_batch else final
         elif mode == 'codemode':
-            got = ('tool', code_tool, codemode_args(code_tool)) if n_results < 1 and code_tool else final
+            got = ('tool', code_tool, codemode_args(code_tool, self.cwd)) if n_results < 1 and code_tool else final
         elif mode == 'picode':
             got = ('tool', code_tool, picode_args(code_tool, self.cwd)) if n_results < 1 and code_tool else final
         if got[0] == 'text':
             with self.lock: self.final = True
+        elif got[0] == 'tool':
+            with self.lock: self.last_tool = time.perf_counter()
         if self.capture:
             try:
                 with open(self.capture, 'a', encoding='utf-8') as f:
@@ -574,6 +588,28 @@ def mcp_env(home):
     return {**BENCH_ENV}
 
 # ---------------------------------------------------------------- OpenCode
+def opencode_config(port, shell=None, mcp_home=None, extra=None, snapshots=None):
+    cfg = {'$schema': 'https://opencode.ai/config.json', 'model': 'bench/bench-model',
+           'provider': {'bench': {'npm': '@ai-sdk/openai-compatible', 'name': 'Bench (local mock)',
+                                  'options': {'baseURL': f'http://127.0.0.1:{port}/v1', 'apiKey': 'bench'},
+                                  'models': {'bench-model': {'name': 'Bench Model', 'tool_call': True,
+                                                             'limit': {'context': 128000, 'output': 8192}}}}}}
+    if shell: cfg['shell'] = shell
+    if mcp_home:
+        cfg['mcp'] = {'bloodsh': {'type': 'local', 'command': [mcp_home.exe], 'environment': mcp_env(mcp_home)}}
+    if snapshots is not None: cfg['snapshots'] = snapshots
+    if extra: cfg.update(extra)
+    return cfg
+
+def opencode_xdg(cfg, plugin=False):
+    xdg = temp_dir('bench-oc-xdg-'); data = temp_dir('bench-oc-data-'); cache = temp_dir('bench-oc-cache-')
+    os.makedirs(os.path.join(xdg, 'opencode'), exist_ok=True)
+    if plugin:
+        os.makedirs(os.path.join(xdg, 'opencode', 'plugins'), exist_ok=True)
+        shutil.copy(os.path.join(ROOT, 'agent', 'opencode', 'plugin.js'), os.path.join(xdg, 'opencode', 'plugins', 'bloodsh.js'))
+    with open(os.path.join(xdg, 'opencode', 'opencode.json'), 'w', encoding='utf-8') as f: json.dump(cfg, f, indent=2)
+    return xdg, data, cache
+
 def opencode(home, port, runs=3):
     binary = find_binary(('opencode', 'opencode.exe'),
                          (r'~/AppData/Local/Programs/ai.opencode.desktop/opencode-cli.exe',))
@@ -584,34 +620,109 @@ def opencode(home, port, runs=3):
     cfgs = [
         ('No bloodsh', 'sequential', {'shell': GIT_BASH}),
         ('bloodsh Shell only', 'sequential', {'shell': home.sh}),
-        ('Shell + full_codemode', 'codemode', {'shell': home.sh, 'experimental': {'full_codemode': True}}),
+        ('Shell + full_codemode', 'codemode', {'shell': home.sh, 'mcp': True, 'experimental': {'full_codemode': True}, 'env': {'OPENCODE_EXPERIMENTAL_CODE_MODE': '1'}}),
         ('bloodsh MCP only (run_batch)', 'batch', {'mcp': True}),
         ('Shell + MCP (run x6)', 'single', {'shell': home.sh, 'mcp': True}),
     ]
     rows = []
     for label, mode, extra in cfgs:
-        xdg = temp_dir('bench-oc-xdg-'); data = temp_dir('bench-oc-data-'); cache = temp_dir('bench-oc-cache-')
+        xdg, data, cache = opencode_xdg(opencode_config(port, shell=extra.get('shell'), mcp_home=home if extra.get('mcp') else None,
+                                                        extra={'experimental': extra['experimental']} if extra.get('experimental') else None))
         try:
-            cfg = {'$schema': 'https://opencode.ai/config.json', 'model': 'bench/bench-model',
-                   'providers': {'bench': {'name': 'Bench (local mock)', 'package': '@opencode/ai/providers/openai-compatible',
-                                           'settings': {'baseURL': f'http://127.0.0.1:{port}/v1', 'apiKey': 'bench'},
-                                           'models': {'bench-model': {'name': 'Bench Model', 'type': 'chat',
-                                                                      'capabilities': {'tools': True, 'input': ['text'], 'output': ['text']},
-                                                                      'limit': {'context': 128000, 'output': 8192}}}}}}
-            if 'shell' in extra: cfg['shell'] = extra['shell']
-            if 'experimental' in extra: cfg['experimental'] = extra['experimental']
-            if extra.get('mcp'):
-                cfg['mcp'] = {'servers': {'bloodsh': {'type': 'local', 'command': [home.exe], 'environment': mcp_env(home),
-                                                      'codemode': False, 'timeout': {'execution': 3600000}}}}
-            os.makedirs(os.path.join(xdg, 'opencode'))
-            with open(os.path.join(xdg, 'opencode', 'opencode.json'), 'w', encoding='utf-8') as f: json.dump(cfg, f, indent=2)
-            env = clean_env({'XDG_CONFIG_HOME': xdg, 'XDG_DATA_HOME': data, 'XDG_CACHE_HOME': cache})
-            argv = [binary, '--standalone', 'run', '--auto', '--archived', '--model', 'bench/bench-model',
-                    '--format', 'json', PROMPT]
+            env = clean_env({'XDG_CONFIG_HOME': xdg, 'XDG_DATA_HOME': data, 'XDG_CACHE_HOME': cache, **extra.get('env', {})})
+            try:
+                probe = subprocess.run([binary, '--standalone', 'run', '--help'], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+                helptext = probe.stdout + probe.stderr
+                legacy = 'opencode run [message..]' in helptext and 'opencode completion' not in helptext
+            except Exception: legacy = False
+            argv = ([binary, '--standalone', 'run', '--auto', '--archived'] if legacy else [binary, 'run', '--auto']) + [
+                '--model', 'bench/bench-model', '--format', 'json', PROMPT]
             rows.append((label, run_harness('opencode:' + label, argv, env, mode, runs=runs)))
         finally:
-            remove(xdg); remove(data); remove(cache)
+            home.stop_daemon(); remove(xdg); remove(data); remove(cache)
     print_harness(f'OpenCode ({ver})', rows)
+
+def http_json(url, method='GET', body=None, timeout=180):
+    data = json.dumps(body).encode('utf-8') if body is not None else None
+    req = urllib.request.Request(url, data=data, method=method, headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode('utf-8'))
+
+def opencode_warm(home, port, runs=5, warmup=2):
+    """One `opencode serve` per config stays up across prompts: only the warm interactive path is timed."""
+    import socket
+    binary = find_binary(('opencode', 'opencode.exe'),
+                         (r'~/AppData/Local/Programs/ai.opencode.desktop/opencode-cli.exe',))
+    if not binary:
+        out('OpenCode: skipped (not installed)'); return
+    ver = version_of([binary, '--version'])
+    out(f'OpenCode ({ver}) warm interactive (server already up, local mock LLM, median of {runs}):')
+    cfgs = [
+        ('No bloodsh (Git Bash)', 'sequential', {'shell': GIT_BASH}),
+        ('bloodsh Shell only', 'sequential', {'shell': home.sh}),
+        ('bloodsh Shell + code mode (MCP)', 'codemode', {'shell': home.sh, 'mcp': True, 'experimental': {'full_codemode': True}, 'env': {'OPENCODE_EXPERIMENTAL_CODE_MODE': '1'}}),
+        ('bloodsh MCP (run x6)', 'single', {'mcp': True}),
+        ('bloodsh MCP (run_batch)', 'batch', {'mcp': True}),
+        ('bloodsh Plugin (run x6)', 'single', {'plugin': True}),
+        ('bloodsh Plugin (run_batch)', 'batch', {'plugin': True}),
+    ]
+    rows = []
+    for label, mode, extra in cfgs:
+        xdg, data, cache = opencode_xdg(opencode_config(port, shell=extra.get('shell'), mcp_home=home if extra.get('mcp') else None,
+                                                        extra={'experimental': extra['experimental']} if extra.get('experimental') else None,
+                                                        snapshots=False), plugin=bool(extra.get('plugin')))
+        srv = None
+        try:
+            env = clean_env({'XDG_CONFIG_HOME': xdg, 'XDG_DATA_HOME': data, 'XDG_CACHE_HOME': cache,
+                             'BLOODSH_EXE': home.exe, **extra.get('env', {})})
+            s = socket.socket(); s.bind(('127.0.0.1', 0)); p2 = s.getsockname()[1]; s.close()
+            srv = subprocess.Popen([binary, 'serve', '--port', str(p2)], cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            base = f'http://127.0.0.1:{p2}'
+            deadline = time.time() + 40; ready = False
+            while time.time() < deadline:
+                try: http_json(base + '/session', timeout=2); ready = True; break
+                except Exception:
+                    if srv.poll() is not None:
+                        out(f'  [{label}] server exited: ' + srv.stdout.read().decode('utf-8', 'replace')[-300:].strip()); break
+                    time.sleep(0.1)
+            if not ready:
+                rows.append((label, None)); continue
+            def prompt():
+                sid = http_json(base + '/session', 'POST', {})['id']
+                MOCK.reset(mode, 'bash', ROOT)
+                t0 = time.perf_counter()
+                http_json(base + f'/session/{sid}/message', 'POST',
+                          {'model': {'providerID': 'bench', 'modelID': 'bench-model'}, 'parts': [{'type': 'text', 'text': PROMPT}]})
+                return {'ms': (time.perf_counter() - t0) * 1000, 'gaps': list(MOCK.gaps), 'turns': MOCK.turns,
+                        'bytes': MOCK.tool_bytes, 'ok': MOCK.final and MOCK.tool_bytes > 0}
+            for _ in range(warmup): prompt()
+            got = [prompt() for _ in range(runs)]
+            good = [r for r in got if r['ok']] or got
+            gaps = [g for r in good for g in r['gaps']]
+            rep = {'median_ms': statistics.median([r['ms'] for r in good]),
+                   'per_call_ms': statistics.median(gaps) if gaps else 0.0,
+                   'tool_ms_total': statistics.median([sum(r['gaps']) for r in good]),
+                   'turns': statistics.median([r['turns'] for r in good]),
+                   'bytes': statistics.median([r['bytes'] for r in good]),
+                   'ok': any(r['ok'] for r in good), 'gitbash': False, 'tail': str(good[0]) if not any(r['ok'] for r in good) else ''}
+            rows.append((label, rep))
+        finally:
+            if srv:
+                try: srv.kill(); srv.wait(timeout=5)
+                except Exception: pass
+            home.stop_daemon()
+            for _ in range(50):
+                try:
+                    if PIPE not in os.listdir('\\\\.\\pipe\\'): break
+                except OSError: break
+                time.sleep(0.05)
+            remove(xdg); remove(data); remove(cache)
+    out(f'{"config":36}{"wall ms":>9}{"per call ms":>12}{"turns":>7}{"tool bytes":>11}')
+    for label, rep in rows:
+        if rep is None: out(f'{label:36}{"FAILED":>9}')
+        else: out(f'{label:36}{rep["median_ms"]:9.1f}{rep["per_call_ms"]:12.2f}{rep["turns"]:7.0f}{rep["bytes"]:11.0f}')
+    out()
 
 # ---------------------------------------------------------------- Claude Code
 def claude_code(home, port, runs=3):
@@ -789,6 +900,7 @@ def main():
     ap.add_argument('--direct', action='store_true', help='only the direct engine matrix')
     ap.add_argument('--harnesses', action='store_true', help='only the harness benchmarks')
     ap.add_argument('--harness', action='append', choices=('opencode', 'claude', 'dsh', 'pi'), help='one harness of part B (repeatable)')
+    ap.add_argument('--warm', action='store_true', help='keep OpenCode server warm across prompts (interactive per-tool-call timings)')
     ap.add_argument('--verbose', action='store_true')
     a = ap.parse_args()
     VERBOSE = a.verbose
@@ -807,7 +919,9 @@ def main():
             WATCH.start()
             try:
                 which = a.harness or ['opencode', 'claude', 'dsh', 'pi']
-                if 'opencode' in which: opencode(home, port)
+                if 'opencode' in which:
+                    if a.warm: opencode_warm(home, port)
+                    else: opencode(home, port)
                 if 'claude' in which: claude_code(home, port)
                 if 'dsh' in which: dsh(home, port)
                 if 'pi' in which: pi(home, port)

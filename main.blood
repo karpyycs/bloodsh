@@ -11,7 +11,7 @@ const ROOMY: [str; 5] = ["opencode", "claude", "codex", "cursor", "kimi"]
 const WORKERS: u64 = 16
 
 const TOOLS: str = """
-[{"name":"run","description":"Run one bash command (Git Bash on Windows). Each starts fresh: cd and variables don't carry over. No keyboard input, pass flags like -y. Reading and searching is fast; don't start other programs once per file. For 2+ independent commands use run_batch.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with its output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands at the same time, all results in one reply. If one needs another's result, join them with && in one command. Ask for every read, search and check you can foresee in one call. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","items":{"type":"string"}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer"}},"required":["cmds"]}}]
+[{"name":"run","description":"Run one bash command (Git Bash on Windows). Fresh shell each call: cd and variables do not carry over; no stdin, pass flags like -y. Reading and searching is fast; never start a program once per file. For 2+ independent commands use run_batch; chain dependent steps with && in one command.","inputSchema":{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"},"keep":{"type":"boolean","description":"leave it running at timeout_ms and reply with output so far: dev servers, or logins the user finishes (short timeout_ms, show them the code or link)"}},"required":["cmd"]}},{"name":"run_batch","description":"Run independent bash commands in parallel, all results in one reply. Use for every read, search and check you can foresee; if one needs another's result join them with && in one command. Items are strings, or {cmd, cwd?, timeout_ms?}. Same rules as run.","inputSchema":{"type":"object","properties":{"cmds":{"type":"array","description":"commands to run at the same time","items":{"anyOf":[{"type":"string"},{"type":"object","properties":{"cmd":{"type":"string"},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"}},"required":["cmd"]}]}},"cwd":{"type":"string","description":"absolute project folder"},"timeout_ms":{"type":"integer","description":"default 120000"}},"required":["cmds"]}}]
 """
 
 const HELP: str = """
@@ -336,7 +336,15 @@ priv fn call(sh: Shell, id: str, p: std.json.Cursor, seq: u64, mut note: Note) -
     let jobs: Vec<Job> = []
     let list = a.field("cmds")?
     while list.next_elem()? is .Some(c) {
-        jobs.push(Job { cmd: c.as_str()?, cwd: cwd.clone(), timeout_ms: limit, keep: false, id: "$seq-${jobs.len()}" })
+        let plain: Option<str> = try { .Some(c.as_str()?) } catch { _ => .None }
+        if plain is .Some(one) {
+            jobs.push(Job { cmd: one.clone(), cwd: cwd.clone(), timeout_ms: limit, keep: false, id: "$seq-${jobs.len()}" })
+        } else {
+            let cmd = c.str_or("cmd", "")?
+            let here = c.str_or("cwd", cwd.clone())?
+            let ms = std.num.clamp(c.u64_or("timeout_ms", limit)?, 1, 3_600_000)
+            jobs.push(Job { cmd, cwd: here, timeout_ms: ms, keep: false, id: "$seq-${jobs.len()}" })
+        }
     }
     if jobs.len() == 0 { return text(id, "no commands", true) }
     let results = std.tasks.par_map_dynamic(jobs, 1) { j =>
