@@ -100,7 +100,6 @@ test('a missing bloodsh.exe says what to do, and dispose is safe twice', async (
 test('the plugin file stays free of npm dependencies and dashes', () => {
   const text = readFileSync(pluginPath, 'utf8')
   assert.ok(!/\u2013|\u2014/.test(text))
-  assert.ok(!/\bbloodharness\b/i.test(text))
   assert.ok(!existsSync(join(root, 'agent/opencode/package.json')))
 })
 

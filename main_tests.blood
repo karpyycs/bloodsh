@@ -276,9 +276,10 @@ test "which variables of a caller count" {
     assert a != vars_that_count(["A=2", "PATH=x"])
     assert vars_that_count(["A=1", "BLOODSH_GIT=D:\\Git"]) != vars_that_count(["A=1"])
     // Harness variables that change every call keep the same Shell; what a child gets is laid over it.
-    let b = vars_that_count(["A=1", "TEMP=C:\\t", "SHLVL=2", "OPENCODE_REQUEST_ID=r1", "CLAUDE_SESSION_ID=c1", "PI_CODING_AGENT_DIR=p1", "DSH_SESSION=x", "BLOODSH_NOBASH=1", "BLOODSH_COMPACT=1"])
-    assert b == vars_that_count(["A=1", "TEMP=C:\\t", "SHLVL=9", "OPENCODE_REQUEST_ID=r2", "CLAUDE_SESSION_ID=c2", "PI_CODING_AGENT_DIR=p2", "DSH_SESSION=y", "BLOODSH_NOBASH=0"])
+    let b = vars_that_count(["A=1", "TEMP=C:\\t", "OPENCODE_REQUEST_ID=r1", "CLAUDE_SESSION_ID=c1", "PI_CODING_AGENT_DIR=p1", "DSH_SESSION=x", "BLOODSH_NOBASH=1", "BLOODSH_COMPACT=1"])
+    assert b == vars_that_count(["A=1", "TEMP=C:\\t", "OPENCODE_REQUEST_ID=r2", "CLAUDE_SESSION_ID=c2", "PI_CODING_AGENT_DIR=p2", "DSH_SESSION=y", "BLOODSH_NOBASH=0"])
     assert b != vars_that_count(["A=1", "TEMP=C:\\other", "OPENCODE_REQUEST_ID=r1"])
+    assert vars_that_count(["A=1", "SHLVL=2"]) != vars_that_count(["A=1", "SHLVL=9"])
 }
 
 test "a caller's variables are laid over a warm Bash" {

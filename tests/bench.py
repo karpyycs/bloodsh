@@ -14,7 +14,9 @@ mode scan.c now answers binary matches itself instead of falling back to Git gre
 while MCP grep is ripgrep, which skips binary files.
 
 Part B (--harnesses) runs the real opencode / Claude Code / DSH / Pi binaries against a
-tiny local mock LLM server (http.server, <1 ms answers, no network, no API key).
+tiny local mock LLM server (http.server, <1 ms answers, no network, no API key). With
+--warm, OpenCode's `serve` stays up across prompts and the table reports pure interactive
+wall time, per-tool-call ms (from mock turn gaps), turns and tool output bytes.
 The mock replays one fixed repo-inspection script, so wall time is harness
 overhead plus tool execution only. Every harness gets isolated temp config/data
 dirs (XDG_CONFIG_HOME / CLAUDE_CONFIG_DIR / DSH_HOME / --agent-dir) - your real configs are
@@ -628,8 +630,13 @@ def opencode(home, port, runs=3):
                                                         extra={'experimental': extra['experimental']} if extra.get('experimental') else None))
         try:
             env = clean_env({'XDG_CONFIG_HOME': xdg, 'XDG_DATA_HOME': data, 'XDG_CACHE_HOME': cache, **extra.get('env', {})})
-            argv = [binary, '--standalone', 'run', '--auto', '--archived', '--model', 'bench/bench-model',
-                    '--format', 'json', PROMPT]
+            try:
+                probe = subprocess.run([binary, '--standalone', 'run', '--help'], capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL)
+                helptext = probe.stdout + probe.stderr
+                legacy = 'opencode run [message..]' in helptext and 'opencode completion' not in helptext
+            except Exception: legacy = False
+            argv = ([binary, '--standalone', 'run', '--auto', '--archived'] if legacy else [binary, 'run', '--auto']) + [
+                '--model', 'bench/bench-model', '--format', 'json', PROMPT]
             rows.append((label, run_harness('opencode:' + label, argv, env, mode, runs=runs)))
         finally:
             home.stop_daemon(); remove(xdg); remove(data); remove(cache)

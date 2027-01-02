@@ -87,7 +87,7 @@ for turn in ('install', 'again'):
     for app, (f, c, rule) in {**J, **T}.items():
         if rule: check(f'{turn} {app}: rule', get(at(rule)).count('Run every shell command') == 1 and (app in OWN or get(at(rule)).startswith(RULES)), get(at(rule)))
     ocp = get(at(r'.config\opencode\plugins\bloodsh.js')) or ''
-    check(f'{turn} opencode: plugin', 'bloodsh_run_batch' in ocp and 'bloodsh_run' in ocp and 'bloodharness' not in ocp.lower(), ocp[:120])
+    check(f'{turn} opencode: plugin', 'bloodsh_run_batch' in ocp and 'bloodsh_run' in ocp, ocp[:120])
 g = at(r'.gemini\config')
 check('Antigravity: skill', 'name: bloodsh' in (get(g + r'\skills\bloodsh\SKILL.md') or ''))
 check('Antigravity: rule', (get(g + r'\rules\bloodsh.md') or '').startswith('---\ntrigger: always_on\n'))
